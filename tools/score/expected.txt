@@ -1,0 +1,5 @@
+corpus       files  unopened  crashed   pages  rendered  refused
+verapdf       2701         0        0    2726         0     2726
+pdf20            7         0        0       8         0        8
+pdfjs         1133        11        0    2002         0     2002
+total         3841        11        0    4736         0     4736

@@ -1,0 +1,56 @@
+[
+ {
+  "id": "result-two-codes-one-string",
+  "file": "core/core.c",
+  "find": "return \"Out of memory\";",
+  "replace": "return \"Invalid argument\";",
+  "tests": [
+   "testCore"
+  ]
+ },
+ {
+  "id": "result-missing-code",
+  "file": "core/core.c",
+  "find": "return \"Out of memory\";",
+  "replace": "return \"Unknown error\";",
+  "tests": [
+   "testCore"
+  ]
+ },
+ {
+  "id": "render-null-list",
+  "file": "render/render.c",
+  "find": "!doc || !list",
+  "replace": "!doc",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-past-the-last-page",
+  "file": "render/render.c",
+  "find": "  if (result != GPDF_OK) {",
+  "replace": "  if (result != GPDF_OK && result != GPDF_ERR_INVALID) {",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-reading-error-lost",
+  "file": "render/render.c",
+  "find": "    return from_pdf(result);",
+  "replace": "    return GPDFSCENE_ERR_INVALID;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-claims-success",
+  "file": "render/render.c",
+  "find": "  return GPDFSCENE_ERR_UNSUPPORTED;\n}",
+  "replace": "  return GPDFSCENE_OK;\n}",
+  "tests": [
+   "testRender"
+  ]
+ }
+]

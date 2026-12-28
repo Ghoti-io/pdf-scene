@@ -1,0 +1,6 @@
+# name, kind, url, commit, patterns (tab-separated); see tools/pins.py.
+# The Isartor files inside the veraPDF corpus are left out: their terms allow
+# checking PDF/A validators only.
+verapdf	git	https://github.com/veraPDF/veraPDF-corpus.git	bb75f4f0073d9350dfd058c0162a367e6fadf25e	/README.md,*.pdf,!/Isartor test files/**
+pdf20	git	https://github.com/pdf-association/pdf20examples.git	c20f2c17bfcc4baab7cfe62e70fae64caf14d5fa	/LICENSE.md,/*.pdf
+pdfjs	git	https://github.com/mozilla/pdf.js.git	7204814331937410c6ba1b45f4fdc4c9aace24f9	/LICENSE,/test/pdfs/*.pdf
