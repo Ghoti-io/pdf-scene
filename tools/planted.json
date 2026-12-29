@@ -1555,5 +1555,50 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "text-actual-repeated",
+    "file": "render/render.c",
+    "find": "in->replaced[i] = true;",
+    "replace": "in->replaced[i] = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-form-unplaced",
+    "file": "render/render.c",
+    "find": "in->outer = multiply(m, outside);",
+    "replace": "in->outer = outside;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-form-reused",
+    "file": "render/render.c",
+    "find": "for (drawing = in->collect ? NULL : form->drawings; drawing;",
+    "replace": "for (drawing = form->drawings; drawing;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-tounicode-no-step",
+    "file": "text/cmap.c",
+    "find": "unit = (unit + (code - m->low)) & 0xFFFF;",
+    "replace": "unit = unit & 0xFFFF;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-surrogates-apart",
+    "file": "text/cmap.c",
+    "find": "out[count++] = 0x10000 + ((unit - 0xD800) << 10) + (second - 0xDC00);",
+    "replace": "out[count++] = unit;",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

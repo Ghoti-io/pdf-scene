@@ -64,6 +64,25 @@ uint32_t gpdfscene_cmap_next(const gpdfscene_Cmap * cmap,
 /** Whether the CMap writes downwards. */
 bool gpdfscene_cmap_vertical(const gpdfscene_Cmap * cmap);
 
+/** A `/ToUnicode` CMap: the characters of each code. */
+typedef struct gpdfscene_ToUnicode gpdfscene_ToUnicode;
+
+/** The most characters one code is given. */
+#define GPDFSCENE_MOST_CHARACTERS 16
+
+/** Parse a ToUnicode program.  `*out` is NULL, with success, for one that
+ * maps nothing. */
+GPDFSCENE_Result gpdfscene_tounicode_parse(const GPDF_Allocator * allocator,
+    const uint8_t * data, size_t length, gpdfscene_ToUnicode ** out);
+
+/** The characters of `code` into `out`, which has room for
+ * ::GPDFSCENE_MOST_CHARACTERS; 0 where the map says nothing of it. */
+size_t gpdfscene_tounicode_lookup(
+    const gpdfscene_ToUnicode * map, uint32_t code, uint32_t * out);
+
+void gpdfscene_tounicode_destroy(
+    const GPDF_Allocator * allocator, gpdfscene_ToUnicode * map);
+
 void gpdfscene_cmap_destroy(
     const GPDF_Allocator * allocator, gpdfscene_Cmap * cmap);
 

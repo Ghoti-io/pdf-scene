@@ -86,6 +86,14 @@ struct gpdfscene_Font {
   const GPDF_Object * procs;
   const GPDF_Object * resources;
   double matrix[6];
+
+  /* For reading the text: the map the font states, the glyph names a simple
+   * font's codes have, and the reach of its glyphs. */
+  gpdfscene_ToUnicode * to_unicode;
+  char (*encoded)[NAME_SIZE];
+  bool dingbats;
+  double ascent;
+  double descent;
 };
 
 /* What the font dictionary's `/Encoding` states. */
@@ -547,6 +555,27 @@ const char * gpdfscene_font_substituted(const gpdfscene_Font * font) {
   return font->substituted ? font->name : NULL;
 }
 
+static GPDFSCENE_Result read_reach(
+    GPDF_Doc * doc, const GPDF_Object * descriptor, gpdfscene_Font * font) {
+  const GPDF_Object * value = NULL;
+  double ascent = 0;
+  double descent = 0;
+  GPDFSCENE_Result result = entry(doc, descriptor, "Ascent", &value);
+
+  if (result == GPDFSCENE_OK) {
+    (void)gpdf_object_number(value, &ascent);
+    result = entry(doc, descriptor, "Descent", &value);
+  }
+  (void)gpdf_object_number(value, &descent);
+  if (ascent > 0 && ascent < 3000) {
+    font->ascent = ascent;
+  }
+  if (descent < 0 && descent > -2000) {
+    font->descent = descent;
+  }
+  return result;
+}
+
 /* ---- Composite fonts (9.7) ---------------------------------------------- */
 
 static GPDFSCENE_Result add_metrics(
@@ -744,6 +773,9 @@ static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
   if (result == GPDFSCENE_OK) {
     result = entry(doc, child, "FontDescriptor", &descriptor);
   }
+  if (result == GPDFSCENE_OK) {
+    result = read_reach(doc, descriptor, font);
+  }
   for (i = 0; result == GPDFSCENE_OK && i < 3 &&
        gpdf_object_type(program) != GPDF_OBJECT_STREAM;
        i++) {
@@ -755,6 +787,96 @@ static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
         doc, store, program, NULL, false, false, true, font);
   }
   return result;
+}
+
+/* `/ToUnicode`, where it is a stream that maps something. */
+static GPDFSCENE_Result read_to_unicode(GPDF_Doc * doc,
+    const GPDF_Allocator * allocator, const GPDF_Object * object,
+    gpdfscene_Font * font) {
+  const GPDF_Object * value = NULL;
+  GPDF_Decoded data;
+  GPDF_Result read;
+  GPDFSCENE_Result result = entry(doc, object, "ToUnicode", &value);
+
+  if (result != GPDFSCENE_OK ||
+      gpdf_object_type(value) != GPDF_OBJECT_STREAM) {
+    return result;
+  }
+  read = gpdf_doc_stream_decode(doc, value, &data);
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  result = gpdfscene_tounicode_parse(
+      allocator, data.data, data.length, &font->to_unicode);
+  gpdf_decoded_clear(&data, gpdf_doc_allocator(doc));
+  return result;
+}
+
+/* The names of a simple font's codes. */
+static GPDFSCENE_Result keep_names(const GPDF_Allocator * allocator,
+    const Encoding * encoding, gpdfscene_Font * font) {
+  unsigned code;
+  font->encoded =
+      allocator->calloc_fn(allocator->ctx, 256, sizeof *font->encoded);
+  if (!font->encoded) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  for (code = 0; code < 256; code++) {
+    const char * name = stated_name(encoding, code);
+    if (name && strlen(name) < NAME_SIZE) {
+      memcpy(font->encoded[code], name, strlen(name) + 1);
+    }
+  }
+  return GPDFSCENE_OK;
+}
+
+size_t gpdfscene_font_characters(const gpdfscene_Font * font,
+    const gpdfscene_Code * code, uint32_t * out,
+    GPDFSCENE_Text_Source * source) {
+  const char * name = NULL;
+  char * made = NULL;
+  GFNT_Error error;
+  size_t count = 0;
+
+  *source = GPDFSCENE_TEXT_UNKNOWN;
+  if (font->to_unicode) {
+    count = gpdfscene_tounicode_lookup(font->to_unicode, code->code, out);
+    if (count) {
+      *source = GPDFSCENE_TEXT_TO_UNICODE;
+      return count;
+    }
+  }
+  if (font->cmap || code->code > 255) {
+    return 0;
+  }
+  if (font->names) {
+    name = font->names[code->code];
+  }
+  else if (font->encoded && font->encoded[code->code][0]) {
+    name = font->encoded[code->code];
+  }
+  else if (font->program &&
+      gfnt_face_glyph_name(
+          font->program, code->glyph, NULL, &made, NULL, &error) == GFNT_OK) {
+    /* The program's own encoding chose the glyph: its name says which. */
+    name = made;
+  }
+  if (name && name[0] &&
+      gfnt_glyph_name_to_unicode(name, font->dingbats, out,
+          GPDFSCENE_MOST_CHARACTERS, &count, &error) != GFNT_OK) {
+    count = 0;
+  }
+  gfnt_glyph_name_free(NULL, made);
+  if (count) {
+    *source = GPDFSCENE_TEXT_GLYPH_NAME;
+  }
+  return count;
+}
+
+void gpdfscene_font_reach(
+    const gpdfscene_Font * font, double * ascent, double * descent) {
+  *ascent = font->ascent;
+  *descent = font->descent;
 }
 
 const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font) {
@@ -774,13 +896,14 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
   memset(out, 0, sizeof *out);
   if (font->names) {
     const uint8_t code = bytes[(*at)++];
-    out->glyph = code;
+    out->glyph = out->code = code;
     out->advance = font->width[code] * font->matrix[0] * 1000;
     out->spaced = code == ' ';
     return;
   }
   if (!font->cmap) {
     const uint8_t code = bytes[(*at)++];
+    out->code = code;
     out->glyph = font->glyph[code];
     out->advance = font->width[code];
     out->spaced = code == ' ';
@@ -790,6 +913,9 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     const size_t start = *at;
     cid = gpdfscene_cmap_next(font->cmap, bytes, length, at, &size);
     out->spaced = size == 1 && bytes[start] == ' ';
+    for (size_t b = start; b < *at; b++) {
+      out->code = (out->code << 8) | bytes[b];
+    }
   }
   if (font->cid_keyed) {
     GFNT_Error error;
@@ -920,7 +1046,12 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
   if (!font) {
     return GPDFSCENE_ERR_OOM;
   }
-  result = entry(doc, object, "Subtype", &subtype);
+  font->ascent = 800;
+  font->descent = -200;
+  result = read_to_unicode(doc, allocator, object, font);
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, object, "Subtype", &subtype);
+  }
   if (result == GPDFSCENE_OK && is_name(subtype, "Type0")) {
     result = load_composite(doc, store, allocator, object, font);
   }
@@ -944,14 +1075,29 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
       result = entry(doc, descriptor, "Flags", &flags);
       (void)gpdf_object_number(flags, &bits);
     }
-    if (result == GPDFSCENE_OK &&
-        (gpdf_object_type(program) == GPDF_OBJECT_STREAM || find_font)) {
+    if (result == GPDFSCENE_OK) {
+      result = read_reach(doc, descriptor, font);
+    }
+    if (result == GPDFSCENE_OK) {
       const bool symbolic = bits >= 0 && bits < 4294967296.0 &&
           ((uint32_t)bits & SYMBOLIC);
+      const GPDF_Object * base_font = NULL;
       encoding =
           allocator->calloc_fn(allocator->ctx, 1, sizeof *encoding);
       result = encoding ? read_encoding(doc, object, encoding)
                         : GPDFSCENE_ERR_OOM;
+      if (result == GPDFSCENE_OK) {
+        result = keep_names(allocator, encoding, font);
+      }
+      if (result == GPDFSCENE_OK) {
+        const uint8_t * bytes = NULL;
+        size_t length = 0;
+        result = entry(doc, object, "BaseFont", &base_font);
+        font->dingbats =
+            gpdf_object_name(base_font, &bytes, &length) == GPDF_OK &&
+            length >= 12 &&
+            memcmp(bytes + length - 12, "ZapfDingbats", 12) == 0;
+      }
       if (result == GPDFSCENE_OK &&
           gpdf_object_type(program) == GPDF_OBJECT_STREAM) {
         result = load_program(doc, store, program, encoding, symbolic,
@@ -980,6 +1126,10 @@ void gpdfscene_font_destroy(
     gshscene_resource_release(font->face);
     gfnt_scene_font_destroy(font->scene);
     gpdfscene_cmap_destroy(allocator, font->cmap);
+    gpdfscene_tounicode_destroy(allocator, font->to_unicode);
+    if (font->encoded) {
+      allocator->free_fn(allocator->ctx, font->encoded);
+    }
     if (font->names) {
       allocator->free_fn(allocator->ctx, font->names);
     }

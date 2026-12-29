@@ -41,6 +41,7 @@
 #include <ghoti.io/shape-geometry/path.h>
 #include <ghoti.io/shape-scene/clip_union.h>
 #include <ghoti.io/shape-scene/list.h>
+#include <ghoti.io/pdf/text.h>
 #include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/pattern.h>
 #include <ghoti.io/pdf-scene/function.h>
@@ -56,7 +57,9 @@
 
 #include "../color/color.h"
 #include "../image/image.h"
+#include "../extract/extract.h"
 #include "../shading/shading.h"
+#include "../text/cmap.h"
 #include "../text/font.h"
 #include "operators.h"
 
@@ -278,6 +281,14 @@ struct gpdfscene_Interpreter {
   size_t marks_too_deep;
   size_t hidden; /* Open sequences that hide. */
   size_t sampled; /* Function-based shadings read. */
+  /* Where the page's text is gathered, NULL while drawing only; what places
+   * the content in hand on the page; and each open sequence's content id and
+   * replacement text. */
+  GPDFSCENE_Text * collect;
+  Matrix outer;
+  int32_t mcids[MOST_MARKS];
+  const GPDF_Object * actual[MOST_MARKS];
+  bool replaced[MOST_MARKS]; /* Its text has been given out. */
 
   size_t boxed;          /* Placeholders with a box so far. */
   bool loose_xobject;    /* A form, or an image, without one. */
@@ -1438,6 +1449,9 @@ static void open_mark(Interpreter * in, bool hides) {
     note(in, GPDFSCENE_SKIPPED_DAMAGE);
     return;
   }
+  in->mcids[in->mark_count] = -1;
+  in->actual[in->mark_count] = NULL;
+  in->replaced[in->mark_count] = false;
   in->marks[in->mark_count++] = hides;
   in->hidden += hides;
 }
@@ -1451,13 +1465,58 @@ static void close_mark(Interpreter * in) {
   }
 }
 
+/* The content id and replacement text of the sequence just opened. */
+static GPDFSCENE_Result read_properties(
+    Interpreter * in, const GPDF_Object * value) {
+  const GPDF_Object * id = NULL;
+  const GPDF_Object * text = NULL;
+  double number = -1;
+  size_t open = in->mark_count;
+  GPDF_Result read;
+
+  if (!open || in->marks_too_deep) {
+    return GPDFSCENE_OK;
+  }
+  if (gpdf_object_type(value) == GPDF_OBJECT_NAME) {
+    const GPDF_Object * properties = NULL;
+    size_t length = 0;
+    const char * key = name_of(value, &length);
+    read = gpdf_doc_dictionary_get(
+        in->doc, in->resources, "Properties", &properties);
+    if (read == GPDF_ERR_OOM) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    if (read != GPDF_OK ||
+        gpdf_doc_get(in->doc,
+            gpdf_dictionary_find_bytes(properties, key, length),
+            &value) != GPDF_OK) {
+      return GPDFSCENE_OK;
+    }
+  }
+  if (gpdf_object_type(value) != GPDF_OBJECT_DICTIONARY) {
+    return GPDFSCENE_OK;
+  }
+  read = gpdf_doc_dictionary_get(in->doc, value, "MCID", &id);
+  if (read == GPDF_OK && gpdf_object_number(id, &number) == GPDF_OK &&
+      number >= 0 && number <= 2147483647.0) {
+    in->mcids[open - 1] = (int32_t)number;
+  }
+  if (read != GPDF_ERR_OOM) {
+    read = gpdf_doc_dictionary_get(in->doc, value, "ActualText", &text);
+  }
+  if (read == GPDF_OK && gpdf_object_type(text) == GPDF_OBJECT_STRING) {
+    in->actual[open - 1] = text;
+  }
+  return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+}
+
 static GPDFSCENE_Result marked(Interpreter * in, const GPDF_Operation * op) {
   const GPDF_Object * value = op->operands[1];
   bool visible = true;
   GPDFSCENE_Result result = GPDFSCENE_OK;
   if (!is_name(op->operands[0], "OC")) {
     open_mark(in, false);
-    return GPDFSCENE_OK;
+    return in->collect ? read_properties(in, value) : GPDFSCENE_OK;
   }
   if (gpdf_object_type(value) == GPDF_OBJECT_NAME) {
     const GPDF_Object * properties = NULL;
@@ -2026,6 +2085,122 @@ static GPDFSCENE_Result draw_glyph(Interpreter * in,
 
 /* `Tj` and `TJ`: show the strings of `array`, or `string` alone, moving by the
  * font's widths and the numbers between them (9.4.3 and 9.4.4). */
+/* The characters of a sequence's replacement text. */
+static GPDFSCENE_Result replacement(Interpreter * in,
+    const GPDF_Object * object, uint32_t ** out, size_t * count) {
+  const uint8_t * bytes = NULL;
+  size_t length = 0;
+  char * utf8 = NULL;
+  size_t size = 0;
+  size_t i = 0;
+  uint32_t * characters;
+  GPDF_Result read;
+
+  *out = NULL;
+  *count = 0;
+  if (gpdf_object_string(object, &bytes, &length) != GPDF_OK) {
+    return GPDFSCENE_OK;
+  }
+  read = gpdf_text_decode(in->allocator, bytes, length, &utf8, &size);
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  characters = in->allocator->malloc_fn(
+      in->allocator->ctx, (size + 1) * sizeof *characters);
+  while (characters && i < size) {
+    const uint8_t first = (uint8_t)utf8[i++];
+    uint32_t value = first;
+    unsigned more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : first >= 0xC0;
+    if (more) {
+      value = first & (0x3Fu >> more);
+      for (; more && i < size; more--) {
+        value = (value << 6) | ((uint8_t)utf8[i++] & 0x3F);
+      }
+    }
+    characters[(*count)++] = value;
+  }
+  in->allocator->free_fn(in->allocator->ctx, utf8);
+  *out = characters;
+  return characters ? GPDFSCENE_OK : GPDFSCENE_ERR_OOM;
+}
+
+/* Give the collector the glyph of `code`, whose box begins `at` along the
+ * writing direction, is `width` wide, and for vertical writing `down` long. */
+static GPDFSCENE_Result collect_glyph(Interpreter * in,
+    const gpdfscene_Font * font, const gpdfscene_Code * code, double at,
+    double width, double down) {
+  const State * state = &in->states[in->depth];
+  const double size = state->size;
+  const bool vertical = gpdfscene_font_vertical(font);
+  const Matrix m = multiply(
+      multiply(multiply(in->text, state->ctm), in->page), in->outer);
+  uint32_t characters[GPDFSCENE_MOST_CHARACTERS];
+  uint32_t * whole = NULL;
+  const uint32_t * said = characters;
+  const uint32_t unknown = 0xFFFD;
+  GPDFSCENE_Text_Glyph glyph;
+  double x[2], y[2];
+  double ascent, descent;
+  size_t count;
+  size_t i;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+
+  memset(&glyph, 0, sizeof glyph);
+  gpdfscene_font_reach(font, &ascent, &descent);
+  if (vertical) {
+    x[0] = code->x / 1000 * size * state->scale;
+    x[1] = x[0] + width;
+    y[0] = state->rise + at + down;
+    y[1] = state->rise + at;
+  }
+  else {
+    x[0] = at;
+    x[1] = at + width;
+    y[0] = state->rise + descent / 1000 * size;
+    y[1] = state->rise + ascent / 1000 * size;
+  }
+  for (i = 0; i < 4; i++) {
+    const double px = x[i >= 2];
+    const double py = y[i == 1 || i == 2];
+    glyph.quad[2 * i] = m.a * px + m.c * py + m.e;
+    glyph.quad[2 * i + 1] = m.b * px + m.d * py + m.f;
+  }
+  glyph.size = size;
+  glyph.code = code->code;
+  glyph.mode = (unsigned)state->text_mode;
+  glyph.hidden = in->hidden != 0;
+  glyph.mcid = -1;
+  for (i = in->mark_count; i > 0 && glyph.mcid < 0; i--) {
+    glyph.mcid = in->mcids[i - 1];
+  }
+  /* The outermost replacement stands for everything inside it. */
+  for (i = 0; i < in->mark_count && !in->actual[i]; i++) {
+  }
+  if (i < in->mark_count) {
+    glyph.source = GPDFSCENE_TEXT_ACTUAL_TEXT;
+    count = 0;
+    if (!in->replaced[i]) {
+      in->replaced[i] = true;
+      result = replacement(in, in->actual[i], &whole, &count);
+      said = whole;
+    }
+  }
+  else {
+    count = gpdfscene_font_characters(font, code, characters, &glyph.source);
+    if (!count) {
+      said = &unknown;
+      count = 1;
+    }
+  }
+  if (result == GPDFSCENE_OK) {
+    result = gpdfscene_text_add(in->collect, &glyph, said, count);
+  }
+  if (whole) {
+    in->allocator->free_fn(in->allocator->ctx, whole);
+  }
+  return result;
+}
+
 static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
     const GPDF_Object * array) {
   const State * state = &in->states[in->depth];
@@ -2096,8 +2271,20 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       double step;
       gpdfscene_font_next(font, bytes, length, &j, &code);
       if (procs && visible && size != 0 && state->scale != 0) {
+        GPDFSCENE_Text * const collect = in->collect;
+        in->collect = NULL;
         result = draw_glyph(in, font, (uint8_t)code.glyph,
             (Matrix){size * state->scale, 0, 0, size, at, state->rise});
+        in->collect = collect;
+        if (result != GPDFSCENE_OK) {
+          break;
+        }
+      }
+      if (in->collect) {
+        const double one_step = code.advance / 1000 * size;
+        result = collect_glyph(in, font, &code, at,
+            vertical ? size * state->scale : one_step * state->scale,
+            vertical ? one_step : 0);
         if (result != GPDFSCENE_OK) {
           break;
         }
@@ -3164,7 +3351,12 @@ static GPDFSCENE_Result set_tile(Interpreter * in, Color * color,
     in->uncolored = paint_type == 2;
     /* The tile is recorded whole, wherever it is named. */
     in->hidden = 0;
-    result = record_form(in, form, &drawing);
+    {
+      GPDFSCENE_Text * const collect = in->collect;
+      in->collect = NULL;
+      result = record_form(in, form, &drawing);
+      in->collect = collect;
+    }
     in->hidden = hidden;
     in->uncolored = uncolored;
     if (drawing) {
@@ -3238,7 +3430,9 @@ static GPDFSCENE_Result draw_form(
         multiply(multiply(state->stroke.base, in->page), inverse(m));
   }
   state->zoom += power_of(m);
-  for (drawing = form->drawings; drawing; drawing = drawing->next) {
+  /* Text has to be met at every use. */
+  for (drawing = in->collect ? NULL : form->drawings; drawing;
+       drawing = drawing->next) {
     if (same_inherited(&drawing->inherited, state)) {
       break;
     }
@@ -3251,7 +3445,10 @@ static GPDFSCENE_Result draw_form(
     }
   }
   else {
+    const Matrix outside = in->outer;
+    in->outer = multiply(m, outside);
     result = record_form(in, form, &drawing);
+    in->outer = outside;
   }
   *state = outer;
   if (result == GPDFSCENE_OK && drawing) {
@@ -3341,7 +3538,10 @@ static GPDFSCENE_Result load_mask(
     }
   }
   if (!drawing) {
+    GPDFSCENE_Text * const collect = in->collect;
+    in->collect = NULL;
     result = record_form(in, form, &drawing);
+    in->collect = collect;
   }
   *state = saved;
   state->mask = NULL;
@@ -4024,10 +4224,10 @@ static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
   return unwind(in, result);
 }
 
-GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
+static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     GSHSCENE_Store * store, GSHSCENE_List * list,
-    const GPDFSCENE_Render_Options * options,
-    GPDFSCENE_Page_Report * report) {
+    const GPDFSCENE_Render_Options * options, GPDFSCENE_Page_Report * report,
+    GPDFSCENE_Text * text) {
   const GPDF_Allocator * allocator = options ? options->allocator : NULL;
   GPDF_Page found;
   GPDF_Decoded data;
@@ -4074,6 +4274,8 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     in->page = page_matrix(&found, &width, &height);
     in->clip_rule = -1;
     initial_state(&in->states[0]);
+    in->collect = text;
+    in->outer = (Matrix){1, 0, 0, 1, 0, 0};
     result = gpdfscene_colors_create(doc, allocator,
         options ? options->cmyk_profile : NULL,
         options ? options->cmyk_profile_size : 0, &in->colors);
@@ -4091,7 +4293,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     if (result == GPDFSCENE_OK) {
       result = draw(in, content, width, height);
     }
-    if (result == GPDFSCENE_OK && options && options->annotations) {
+    if (result == GPDFSCENE_OK && options && options->annotations && !text) {
       result =
           draw_annotations(in, page, found.rotate, width, height);
     }
@@ -4114,6 +4316,19 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
   gpdf_decoded_clear(&data, allocator);
   allocator->free_fn(allocator->ctx, in);
   return result;
+}
+
+GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
+    GSHSCENE_Store * store, GSHSCENE_List * list,
+    const GPDFSCENE_Render_Options * options,
+    GPDFSCENE_Page_Report * report) {
+  return render(doc, page, store, list, options, report, NULL);
+}
+
+GPDFSCENE_Result gpdfscene_collect_page(GPDF_Doc * doc, size_t page,
+    GSHSCENE_Store * store, GSHSCENE_List * list,
+    const GPDFSCENE_Render_Options * options, GPDFSCENE_Text * text) {
+  return render(doc, page, store, list, options, NULL, text);
 }
 
 const char * gpdfscene_feature_string(GPDFSCENE_Feature feature) {

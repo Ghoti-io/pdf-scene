@@ -30,6 +30,7 @@
 
 #include <ghoti.io/pdf-scene/core.h>
 #include <ghoti.io/pdf-scene/render.h>
+#include <ghoti.io/pdf-scene/text.h>
 #include <ghoti.io/pdf/doc.h>
 #include <ghoti.io/shape-scene/resource.h>
 
@@ -47,6 +48,7 @@ typedef struct gpdfscene_Code {
   double x;       /**< Where the glyph's origin is from the position, */
   double y;       /**< in thousandths; (0, 0) for horizontal writing. */
   bool spaced;    /**< Word space applies: the single byte 32. */
+  uint32_t code;  /**< The code as the string has it. */
 } gpdfscene_Code;
 
 /**
@@ -90,6 +92,20 @@ const GPDF_Object * gpdfscene_font_glyph_resources(
 GPDFSCENE_Result gpdfscene_font_glyph_stream(GPDF_Doc * doc,
     const gpdfscene_Font * font, uint8_t code, const GPDF_Object ** out,
     GPDF_Ref * ref);
+
+/**
+ * The characters of a code, into `out`, which has room for
+ * ::GPDFSCENE_MOST_CHARACTERS; `*source` receives what said so.  0 where
+ * nothing does.
+ */
+size_t gpdfscene_font_characters(const gpdfscene_Font * font,
+    const gpdfscene_Code * code, uint32_t * out,
+    GPDFSCENE_Text_Source * source);
+
+/** How far the font's glyphs reach above and below the baseline, in
+ * thousandths; descent is negative. */
+void gpdfscene_font_reach(
+    const gpdfscene_Font * font, double * ascent, double * descent);
 
 void gpdfscene_font_destroy(
     const GPDF_Allocator * allocator, gpdfscene_Font * font);

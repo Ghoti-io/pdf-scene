@@ -26,6 +26,7 @@
 
 #include <ghoti.io/pdf-scene/appearance.h>
 #include <ghoti.io/pdf-scene/render.h>
+#include <ghoti.io/pdf-scene/text.h>
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/color/icc.h>
 #include <ghoti.io/pdf/annotation.h>
@@ -2981,4 +2982,114 @@ TEST(Report, EveryFeatureHasAName) {
     ASSERT_NE(name, nullptr) << i;
     EXPECT_STRNE(name, "unknown") << i;
   }
+}
+
+namespace {
+
+struct Extracted {
+  Loaded l;
+  GPDFSCENE_Text * text = nullptr;
+  const GPDFSCENE_Text_Glyph * glyphs = nullptr;
+  const uint32_t * characters = nullptr;
+  size_t count = 0;
+
+  explicit Extracted(const string & pdf) : l(pdf) {
+    EXPECT_EQ(gpdfscene_extract_text(l.doc, 0, nullptr, &text), GPDFSCENE_OK);
+    glyphs = gpdfscene_text_glyphs(text, &count);
+    characters = gpdfscene_text_characters(text, nullptr);
+  }
+  ~Extracted() {
+    gpdfscene_text_free(text);
+  }
+  string said() const {
+    string out;
+    for (size_t i = 0; i < count; i++) {
+      for (size_t j = 0; j < glyphs[i].count; j++) {
+        const uint32_t c = characters[glyphs[i].first + j];
+        out += c < 128 ? string(1, (char)c) : "<" + std::to_string(c) + ">";
+      }
+    }
+    return out;
+  }
+};
+
+/* A page with a font /F that embeds nothing. */
+string text_page(const string & content, const string & font,
+    std::vector<string> more = {}, const string & resources = "") {
+  std::vector<string> objects = {font};
+  objects.insert(objects.end(), more.begin(), more.end());
+  return file_with(content, "/Font <</F 5 0 R>> " + resources, objects);
+}
+
+const char * const PLAIN =
+    "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+    " /Encoding /WinAnsiEncoding /FirstChar 65 /Widths [500 600]>>";
+
+} // namespace
+
+TEST(Text, AGlyphHasItsCharacterAndItsBox) {
+  Extracted e(text_page("BT /F 10 Tf 2 3 Td (AB) Tj ET", PLAIN));
+  ASSERT_EQ(e.count, 2u);
+  EXPECT_EQ(e.said(), "AB");
+  EXPECT_EQ(e.glyphs[0].source, GPDFSCENE_TEXT_GLYPH_NAME);
+  EXPECT_EQ(e.glyphs[0].code, 65u);
+  EXPECT_EQ(e.glyphs[0].mcid, -1);
+  /* The page is 10 high and y runs down; the reach is 800 and -200. */
+  const double * q = e.glyphs[1].quad;
+  EXPECT_NEAR(q[0], 7, 1e-9);
+  EXPECT_NEAR(q[1], 9, 1e-9);
+  EXPECT_NEAR(q[3], -1, 1e-9);
+  EXPECT_NEAR(q[4], 13, 1e-9);
+}
+
+TEST(Text, TheFontsOwnMapComesFirst) {
+  const string map =
+      "beginbfchar <41> <005A> endbfchar\n"
+      "beginbfrange <42> <43> <D835DC00> endbfrange\n"
+      "beginbfrange <44> <45> [<00660069> <0078>] endbfrange\n"
+      "beginbfrange <47> <48> <0061> endbfrange";
+  Extracted e(text_page("BT /F 10 Tf (ABCDEFGH) Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+      " /Encoding /WinAnsiEncoding /ToUnicode 6 0 R>>",
+      {stream_of("", map)}));
+  EXPECT_EQ(e.said(), "Z<119808><119809>fixFab");
+  EXPECT_EQ(e.glyphs[0].source, GPDFSCENE_TEXT_TO_UNICODE);
+  EXPECT_EQ(e.glyphs[5].source, GPDFSCENE_TEXT_GLYPH_NAME);
+}
+
+TEST(Text, WhatNothingNamesIsTheReplacementCharacter) {
+  Extracted e(text_page("BT /F 10 Tf <00> Tj ET", PLAIN));
+  EXPECT_EQ(e.said(), "<65533>");
+  EXPECT_EQ(e.glyphs[0].source, GPDFSCENE_TEXT_UNKNOWN);
+}
+
+TEST(Text, MarkedContentGivesItsIdAndItsReplacement) {
+  Extracted e(text_page(
+      "/P <</MCID 4>> BDC /Span /R BDC BT /F 10 Tf (AB) Tj ET EMC EMC"
+      " BT /F 10 Tf (A) Tj ET",
+      PLAIN, {}, "/Properties <</R <</ActualText <FEFF00680069>>>>>>"));
+  ASSERT_EQ(e.count, 3u);
+  EXPECT_EQ(e.said(), "hiA");
+  EXPECT_EQ(e.glyphs[0].source, GPDFSCENE_TEXT_ACTUAL_TEXT);
+  EXPECT_EQ(e.glyphs[0].mcid, 4);
+  EXPECT_EQ(e.glyphs[1].count, 0u);
+  EXPECT_EQ(e.glyphs[2].mcid, -1);
+}
+
+TEST(Text, AFormIsReadWhereverItIsDrawn) {
+  Extracted e(text_page("/X Do q 1 0 0 1 10 0 cm /X Do Q", PLAIN,
+      {stream_of("/Type /XObject /Subtype /Form /BBox [0 0 20 10]",
+          "BT /F 10 Tf 0 2 Td (A) Tj ET")},
+      "/XObject <</X 6 0 R>>"));
+  ASSERT_EQ(e.count, 2u);
+  EXPECT_NEAR(e.glyphs[0].quad[0], 0, 1e-9);
+  EXPECT_NEAR(e.glyphs[1].quad[0], 10, 1e-9);
+  EXPECT_NEAR(e.glyphs[1].quad[1], 10, 1e-9);
+}
+
+TEST(Text, InvisibleTextIsReadAndSaysSo) {
+  Extracted e(text_page("BT /F 10 Tf 3 Tr (A) Tj ET", PLAIN));
+  ASSERT_EQ(e.count, 1u);
+  EXPECT_EQ(e.glyphs[0].mode, 3u);
+  EXPECT_FALSE(e.glyphs[0].hidden);
 }

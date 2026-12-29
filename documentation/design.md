@@ -253,6 +253,23 @@ A tiling pattern's cell is recorded once as a picture, from the state a
 content stream starts with, and repeated by a pattern paint at its steps; an
 uncolored one is given the color it is named with as a tint.
 
+## Reading a page's text
+
+`gpdfscene_extract_text()` runs the interpreter that draws the page and gives
+a collector every glyph it shows, so a glyph is read where it is drawn.  Text
+of forms is read at each place the form is drawn; text of patterns, soft
+masks, Type 3 glyph descriptions and annotations is not read.  A glyph's box
+runs along its advance, between the descriptor's `Ascent` and `Descent` (800
+and -200 thousandths where it states none).
+
+A glyph's characters come from the first of these that says: the
+`/ActualText` of the outermost marked sequence around it, given once to the
+sequence's first glyph; the font's `/ToUnicode`; the name of the code's glyph.
+A glyph nothing names is U+FFFD, and every glyph says which source was used.
+A composite font with no `/ToUnicode` is not named at all, and the program's
+own character map is not read backwards.  Optional content that is off and
+invisible text are read, and say so.
+
 ## Annotations
 
 With the `annotations` option, each annotation's normal appearance is drawn

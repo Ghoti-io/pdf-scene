@@ -110,6 +110,7 @@ static Token next(Scan * s) {
   t.kind = OTHER;
   if (c == '<' && s->at < s->length && s->data[s->at] != '<') {
     unsigned digits = 0;
+    t.text = s->data + s->at;
     while (s->at < s->length && s->data[s->at] != '>') {
       int v = digit(s->data[s->at++]);
       if (v >= 0) {
@@ -117,6 +118,7 @@ static Token next(Scan * s) {
         digits++;
       }
     }
+    t.length = (size_t)(s->data + s->at - t.text);
     s->at += s->at < s->length;
     t.kind = HEX;
     t.width = digits && digits <= 8 ? (digits + 1) / 2 : 0;
@@ -432,5 +434,213 @@ void gpdfscene_cmap_destroy(
       allocator->free_fn(allocator->ctx, cmap->ranges);
     }
     allocator->free_fn(allocator->ctx, cmap);
+  }
+}
+
+/* ---- ToUnicode (9.10.3) -------------------------------------------------- */
+
+typedef struct Meaning {
+  uint32_t low;
+  uint32_t high;
+  uint32_t first; /* Of its UTF-16 units, */
+  uint32_t count; /* the last of which rises along the range. */
+  uint32_t order;
+} Meaning;
+
+struct gpdfscene_ToUnicode {
+  Meaning * ranges;
+  size_t count;
+  size_t room;
+  uint16_t * units;
+  size_t unit_count;
+  size_t unit_room;
+};
+
+/* The UTF-16 units a hex string writes, into `out`; how many. */
+static size_t units_of(const Token * t, uint16_t * out, size_t most) {
+  uint32_t unit = 0;
+  unsigned digits = 0;
+  size_t count = 0;
+  size_t i;
+  for (i = 0; i < t->length && count < most; i++) {
+    const int v = digit(t->text[i]);
+    if (v < 0) {
+      continue;
+    }
+    unit = (unit << 4) | (uint32_t)v;
+    if (++digits == 4) {
+      out[count++] = (uint16_t)unit;
+      unit = 0;
+      digits = 0;
+    }
+  }
+  /* A short string is one unit: <41> is what some writers put. */
+  if (digits && !count && most) {
+    out[count++] = (uint16_t)unit;
+  }
+  return count;
+}
+
+static GPDFSCENE_Result meaning(const GPDF_Allocator * allocator,
+    gpdfscene_ToUnicode * map, uint32_t low, uint32_t high, const Token * to) {
+  uint16_t units[2 * GPDFSCENE_MOST_CHARACTERS];
+  const size_t n = units_of(to, units, sizeof units / sizeof units[0]);
+  Meaning * one;
+
+  if (!n || high < low || map->count >= MOST_RANGES) {
+    return GPDFSCENE_OK;
+  }
+  if (map->count == map->room) {
+    size_t room = map->room ? map->room * 2 : 64;
+    Meaning * grown = allocator->realloc_fn(
+        allocator->ctx, map->ranges, room * sizeof *grown);
+    if (!grown) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    map->ranges = grown;
+    map->room = room;
+  }
+  if (map->unit_room - map->unit_count < n) {
+    size_t room = map->unit_room ? map->unit_room * 2 : 256;
+    uint16_t * grown = allocator->realloc_fn(
+        allocator->ctx, map->units, room * sizeof *grown);
+    if (!grown) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    map->units = grown;
+    map->unit_room = room;
+  }
+  one = &map->ranges[map->count];
+  *one = (Meaning){low, high, (uint32_t)map->unit_count, (uint32_t)n,
+      (uint32_t)map->count};
+  map->count++;
+  memcpy(map->units + map->unit_count, units, n * sizeof *units);
+  map->unit_count += n;
+  return GPDFSCENE_OK;
+}
+
+static int by_meaning(const void * a, const void * b) {
+  const Meaning * x = a;
+  const Meaning * y = b;
+  if (x->low != y->low) {
+    return x->low < y->low ? -1 : 1;
+  }
+  return x->order < y->order ? -1 : 1;
+}
+
+GPDFSCENE_Result gpdfscene_tounicode_parse(const GPDF_Allocator * allocator,
+    const uint8_t * data, size_t length, gpdfscene_ToUnicode ** out) {
+  Scan scan = {data, length, 0};
+  gpdfscene_ToUnicode * map =
+      allocator->calloc_fn(allocator->ctx, 1, sizeof *map);
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+
+  *out = NULL;
+  if (!map) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  while (result == GPDFSCENE_OK) {
+    Token t = next(&scan);
+    bool single;
+    if (t.kind == END) {
+      break;
+    }
+    if (t.kind != WORD ||
+        (!is(&t, "beginbfchar") && !is(&t, "beginbfrange"))) {
+      continue;
+    }
+    single = is(&t, "beginbfchar");
+    while (result == GPDFSCENE_OK) {
+      Token low = next(&scan);
+      Token high;
+      Token to;
+      if (low.kind != HEX) {
+        break;
+      }
+      high = single ? low : next(&scan);
+      to = next(&scan);
+      if (high.kind != HEX) {
+        break;
+      }
+      if (to.kind == HEX) {
+        result = meaning(allocator, map, low.value, high.value, &to);
+      }
+      else if (!single && to.kind == OTHER && scan.data[scan.at - 1] == '[') {
+        /* One string for each code of the range. */
+        uint32_t code = low.value;
+        for (;;) {
+          Token each = next(&scan);
+          if (each.kind != HEX) {
+            break;
+          }
+          if (result == GPDFSCENE_OK && code <= high.value) {
+            result = meaning(allocator, map, code, code, &each);
+            code++;
+          }
+        }
+      }
+    }
+  }
+  if (result != GPDFSCENE_OK || !map->count) {
+    gpdfscene_tounicode_destroy(allocator, map);
+    return result;
+  }
+  qsort(map->ranges, map->count, sizeof *map->ranges, by_meaning);
+  *out = map;
+  return GPDFSCENE_OK;
+}
+
+size_t gpdfscene_tounicode_lookup(
+    const gpdfscene_ToUnicode * map, uint32_t code, uint32_t * out) {
+  size_t low = 0;
+  size_t high = map->count;
+  const Meaning * m;
+  size_t count = 0;
+  size_t i;
+
+  while (low < high) {
+    size_t middle = low + (high - low) / 2;
+    if (map->ranges[middle].low <= code) {
+      low = middle + 1;
+    }
+    else {
+      high = middle;
+    }
+  }
+  if (!low || code > map->ranges[low - 1].high) {
+    return 0;
+  }
+  m = &map->ranges[low - 1];
+  for (i = 0; i < m->count && count < GPDFSCENE_MOST_CHARACTERS; i++) {
+    uint32_t unit = map->units[m->first + i];
+    if (i + 1 == m->count) {
+      unit = (unit + (code - m->low)) & 0xFFFF;
+    }
+    if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < m->count) {
+      uint32_t second = map->units[m->first + i + 1];
+      if (i + 2 == m->count) {
+        second = (second + (code - m->low)) & 0xFFFF;
+      }
+      if (second >= 0xDC00 && second <= 0xDFFF) {
+        out[count++] = 0x10000 + ((unit - 0xD800) << 10) + (second - 0xDC00);
+        i++;
+        continue;
+      }
+    }
+    out[count++] = unit >= 0xD800 && unit <= 0xDFFF ? 0xFFFD : unit;
+  }
+  return count;
+}
+
+void gpdfscene_tounicode_destroy(
+    const GPDF_Allocator * allocator, gpdfscene_ToUnicode * map) {
+  if (map) {
+    if (map->ranges) {
+      allocator->free_fn(allocator->ctx, map->ranges);
+    }
+    if (map->units) {
+      allocator->free_fn(allocator->ctx, map->units);
+    }
+    allocator->free_fn(allocator->ctx, map);
   }
 }
