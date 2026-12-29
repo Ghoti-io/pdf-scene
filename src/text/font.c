@@ -77,6 +77,12 @@ struct gpdfscene_Font {
   uint8_t * gids; /* `/CIDToGIDMap`, two bytes to a CID, or NULL. */
   size_t gid_count;
   bool cid_keyed;
+
+  /* A Type 3 font: glyph names by code, their streams, and where they are. */
+  char (*names)[NAME_SIZE];
+  const GPDF_Object * procs;
+  const GPDF_Object * resources;
+  double matrix[6];
 };
 
 /* What the font dictionary's `/Encoding` states. */
@@ -688,6 +694,13 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
   const Metrics * m;
 
   memset(out, 0, sizeof *out);
+  if (font->names) {
+    const uint8_t code = bytes[(*at)++];
+    out->glyph = code;
+    out->advance = font->width[code] * font->matrix[0] * 1000;
+    out->spaced = code == ' ';
+    return;
+  }
   if (!font->cmap) {
     const uint8_t code = bytes[(*at)++];
     out->glyph = font->glyph[code];
@@ -726,6 +739,88 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
   }
 }
 
+static GPDFSCENE_Result load_type3(GPDF_Doc * doc,
+    const GPDF_Allocator * allocator, const GPDF_Object * object,
+    gpdfscene_Font * font) {
+  const GPDF_Object * matrix = NULL;
+  Encoding * encoding;
+  bool stated = false;
+  unsigned i;
+  GPDFSCENE_Result result = entry(doc, object, "CharProcs", &font->procs);
+
+  if (result != GPDFSCENE_OK ||
+      gpdf_object_type(font->procs) != GPDF_OBJECT_DICTIONARY) {
+    return result;
+  }
+  result = entry(doc, object, "Resources", &font->resources);
+  if (gpdf_object_type(font->resources) != GPDF_OBJECT_DICTIONARY) {
+    font->resources = NULL;
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, object, "FontMatrix", &matrix);
+  }
+  font->matrix[0] = font->matrix[3] = 0.001;
+  if (result == GPDFSCENE_OK && gpdf_array_count(matrix) == 6) {
+    for (i = 0; result == GPDFSCENE_OK && i < 6; i++) {
+      const GPDF_Object * value = NULL;
+      result = item(doc, matrix, i, &value);
+      (void)gpdf_object_number(value, &font->matrix[i]);
+    }
+  }
+  if (result == GPDFSCENE_OK) {
+    result = read_widths(doc, object, NULL, font->width, &stated);
+  }
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  encoding = allocator->calloc_fn(allocator->ctx, 1, sizeof *encoding);
+  if (!encoding) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  result = read_encoding(doc, object, encoding);
+  if (result == GPDFSCENE_OK) {
+    font->names =
+        allocator->calloc_fn(allocator->ctx, 256, sizeof *font->names);
+    if (font->names) {
+      memcpy(font->names, encoding->differences, sizeof encoding->differences);
+    }
+    else {
+      result = GPDFSCENE_ERR_OOM;
+    }
+  }
+  allocator->free_fn(allocator->ctx, encoding);
+  return result;
+}
+
+const double * gpdfscene_font_glyph_matrix(const gpdfscene_Font * font) {
+  return font->names ? font->matrix : NULL;
+}
+
+const GPDF_Object * gpdfscene_font_glyph_resources(
+    const gpdfscene_Font * font) {
+  return font->resources;
+}
+
+GPDFSCENE_Result gpdfscene_font_glyph_stream(GPDF_Doc * doc,
+    const gpdfscene_Font * font, uint8_t code, const GPDF_Object ** out,
+    GPDF_Ref * ref) {
+  const GPDF_Object * written;
+  GPDF_Result read;
+  const size_t length = strlen(font->names[code]);
+
+  *out = NULL;
+  if (!length) {
+    return GPDFSCENE_OK;
+  }
+  written = gpdf_dictionary_find_bytes(font->procs, font->names[code], length);
+  read = gpdf_doc_get(doc, written, out);
+  if (read != GPDF_OK || gpdf_object_type(*out) != GPDF_OBJECT_STREAM ||
+      gpdf_object_reference(written, ref) != GPDF_OK) {
+    *out = NULL;
+  }
+  return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+}
+
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     gpdfscene_Font ** out) {
@@ -749,6 +844,9 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
   result = entry(doc, object, "Subtype", &subtype);
   if (result == GPDFSCENE_OK && is_name(subtype, "Type0")) {
     result = load_composite(doc, store, allocator, object, font);
+  }
+  else if (result == GPDFSCENE_OK && is_name(subtype, "Type3")) {
+    result = load_type3(doc, allocator, object, font);
   }
   else if (result == GPDFSCENE_OK && (is_name(subtype, "Type1") ||
                                     is_name(subtype, "MMType1") ||
@@ -798,6 +896,9 @@ void gpdfscene_font_destroy(
     gshscene_resource_release(font->face);
     gfnt_scene_font_destroy(font->scene);
     gpdfscene_cmap_destroy(allocator, font->cmap);
+    if (font->names) {
+      allocator->free_fn(allocator->ctx, font->names);
+    }
     if (font->widths.items) {
       allocator->free_fn(allocator->ctx, font->widths.items);
     }

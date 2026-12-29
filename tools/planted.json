@@ -279,24 +279,6 @@
   ]
  },
  {
-  "id": "render-text-clip-ignored",
-  "file": "render/render.c",
-  "find": "      result = clip_everything(in);\n    }\n    break;\n  case OP_XOBJECT:",
-  "replace": "      result = GPDFSCENE_OK;\n    }\n    break;\n  case OP_XOBJECT:",
-  "tests": [
-   "testRender"
-  ]
- },
- {
-  "id": "render-text-clip-any-mode",
-  "file": "render/render.c",
-  "find": "in->text_clips |= !in->hidden && state->text_mode >= 4;",
-  "replace": "in->text_clips |= !in->hidden && state->text_mode >= 3;",
-  "tests": [
-   "testRender"
-  ]
- },
- {
   "id": "write-even-odd",
   "file": "write/sink.c",
   "find": "\"f*\\n\" : \"f\\n\"",
@@ -407,8 +389,8 @@
  {
   "id": "form-matrix-ignored",
   "file": "render/render.c",
-  "find": "m = multiply(multiply(form->matrix, in->states[in->depth].ctm), in->page);",
-  "replace": "m = multiply(in->states[in->depth].ctm, in->page);",
+  "find": "return draw_form(in, form, form->matrix);",
+  "replace": "return draw_form(in, form, (Matrix){1, 0, 0, 1, 0, 0});",
   "tests": [
    "testRender"
   ]
@@ -641,7 +623,7 @@
   {
     "id": "text-mode-3-paints",
     "file": "render/render.c",
-    "find": "!in->hidden && state->text_mode != 3",
+    "find": "!in->hidden && state->text_mode % 4 != 3",
     "replace": "!in->hidden",
     "tests": [
       "testRender"
@@ -740,7 +722,7 @@
   {
     "id": "text-clip-silent",
     "file": "render/render.c",
-    "find": "(!in->hidden && state->text_mode >= 4)) {",
+    "find": "(clips && in->clip_lost)) {",
     "replace": "0) {",
     "tests": [
       "testRender"
@@ -868,6 +850,87 @@
     "file": "text/font.c",
     "find": "  font->scene = scene;\n",
     "replace": "  gfnt_scene_font_destroy(scene);\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-clip-ignored",
+    "file": "render/render.c",
+    "find": "      result = clip_to_text(in);\n",
+    "replace": "      drop_members(in);\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-clip-any-mode",
+    "file": "render/render.c",
+    "find": "const bool clips = state->text_mode >= 4;",
+    "replace": "const bool clips = state->text_mode >= 3;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-clip-hidden-dropped",
+    "file": "render/render.c",
+    "find": "  const bool clips = mode >= 4;",
+    "replace": "  const bool clips = !in->hidden && mode >= 4;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-clip-lost-clips",
+    "file": "render/render.c",
+    "find": "if (in->clip_lost) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-clip-not-popped",
+    "file": "render/render.c",
+    "find": "      in->states[in->depth].clips++;\n    }\n  }\n  gshscene_resource_release(clip);",
+    "replace": "    }\n  }\n  gshscene_resource_release(clip);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "type3-matrix-ignored",
+    "file": "text/font.c",
+    "find": "out->advance = font->width[code] * font->matrix[0] * 1000;",
+    "replace": "out->advance = font->width[code];",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "type3-uncolored-recolored",
+    "file": "render/render.c",
+    "find": "return GPDFSCENE_OK; /* The glyph takes the color it is shown in. */",
+    "replace": "(void)0; /* The glyph takes the color it is shown in. */",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "type3-recursion",
+    "file": "render/render.c",
+    "find": "if (!form || form->open) {",
+    "replace": "if (!form) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "type3-unseen-drawn",
+    "file": "render/render.c",
+    "find": "if (procs && visible && size != 0",
+    "replace": "if (procs && size != 0",
     "tests": [
       "testRender"
     ]

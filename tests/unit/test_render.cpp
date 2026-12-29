@@ -115,13 +115,14 @@ struct Loaded {
     return gpdfscene_render_page(doc, 0, store, list, &options, &report);
   }
 
-  /** Render, close the list and draw it, one pixel to a point. */
-  void draw(const string & cmyk = "") {
+  /** Render, close the list and draw it, `scale` pixels to a point. */
+  void draw(const string & cmyk = "", int scale = 1) {
     double w = 0, h = 0;
     ASSERT_EQ(render(nullptr, cmyk), GPDFSCENE_OK);
     ASSERT_EQ(gshscene_list_close(list), GSHSCENE_OK);
     ASSERT_EQ(gpdfscene_page_size(doc, 0, &w, &h), GPDFSCENE_OK);
-    width = static_cast<int>(w);
+    width = static_cast<int>(w) * scale;
+    h *= scale;
     GIMG_Pixel_Format format = GIMG_PIXEL_RGBA8;
     ASSERT_EQ(gimg_raster_create(width, static_cast<int>(h), &format,
                   GIMG_RASTER_OWNED, nullptr, 0, &raster),
@@ -137,6 +138,7 @@ struct Loaded {
     request.list = list;
     request.target = &target;
     request.report = drawn;
+    ASSERT_EQ(gshgeom_map_scale(2, scale, scale, 1.0, &target.map), GSHGEOM_OK);
     EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_OK);
     gshscene_report_destroy(drawn);
     gshscene_sink_destroy(sink);
@@ -163,6 +165,11 @@ const char * const BLUE = "0000ffff";
 const char * const NONE = "00000000";
 
 } // namespace
+
+string stream_object(const string & data) {
+  return "<</Length " + std::to_string(data.size()) + ">>\nstream\n" + data +
+      "\nendstream";
+}
 
 TEST(Render, APathIsFilledWithItsColorAndYPointsUp) {
   Loaded l(file("1 0 0 rg 0 0 10 5 re f"));
@@ -1377,7 +1384,7 @@ TEST(Text, RenderingModesFillStrokeAndHide) {
         fonts::type1()));
     l.draw();
     EXPECT_EQ(glyph_at(l, 0), 0) << mode;
-    EXPECT_EQ(gpdfscene_report_complete(&l.report), string(mode) == "3") << mode;
+    EXPECT_TRUE(gpdfscene_report_complete(&l.report)) << mode;
   }
 }
 
@@ -1441,16 +1448,152 @@ TEST(Text, ATrueTypeFontsGlyphsComeThroughItsCharacterMaps) {
   EXPECT_EQ(truetype_glyph({}, "", "4"), 0);
 }
 
-TEST(Text, ClippingTextIsReportedUntilItClips) {
-  Loaded l(text_file("BT /F 10 Tf 7 Tr (A) Tj ET", TYPE1, fonts::type1()));
+TEST(Text, ClippingModesClipToTheTextAfterIt) {
+  /* The fill after `ET` lands only where the glyphs were, in every clipping
+   * mode, and `Q` ends it. */
+  for (const char * mode : {"4", "5", "6", "7"}) {
+    Loaded l(text_file("q BT /F 10 Tf " + string(mode) +
+        " Tr (A) Tj ET 1 0 0 rg 0 0 10 10 re f Q", TYPE1, fonts::type1()));
+    l.draw();
+    EXPECT_EQ(l.at(2, 7), RED) << mode;
+    EXPECT_EQ(l.at(9, 1), NONE) << mode;
+    EXPECT_TRUE(gpdfscene_report_complete(&l.report)) << mode;
+  }
+  Loaded over(text_file("q BT /F 10 Tf 7 Tr (A) Tj ET Q 0 0 10 10 re f",
+      TYPE1, fonts::type1()));
+  over.draw();
+  EXPECT_EQ(over.at(9, 1), BLACK);
+}
+
+TEST(Text, AClipToTextIsDrawnAtTheTargetsScale) {
+  Loaded l(text_file("BT /F 10 Tf 7 Tr (A) Tj ET 0 0 20 10 re f", TYPE1,
+      fonts::type1()));
+  l.draw("", 2);
+  EXPECT_EQ(l.at(4, 15), BLACK);
+  EXPECT_EQ(l.at(4, 5), NONE) << "above the glyph";
+  EXPECT_EQ(l.at(15, 15), NONE) << "beside it";
+}
+
+TEST(Text, AllTheTextOfAnObjectClipsTogether) {
+  Loaded l(text_file("BT /F 10 Tf 7 Tr (A) Tj 5 0 Td (A) Tj ET "
+      "0 0 10 10 re f", TYPE1, fonts::type1()));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK);
+  EXPECT_EQ(l.at(7, 7), BLACK);
+  /* The next object starts afresh. */
+  Loaded two(text_file("BT /F 10 Tf 7 Tr (A) Tj ET BT /F 10 Tf 3 Tr (A) Tj ET "
+      "0 0 10 10 re f", TYPE1, fonts::type1()));
+  two.draw();
+  EXPECT_EQ(two.at(2, 7), BLACK);
+  EXPECT_EQ(two.at(9, 1), NONE);
+}
+
+TEST(Text, HiddenTextStillClips) {
+  Loaded l(objects_file(
+      "BT /F 10 Tf 4 Tr /OC /Off BDC (A) Tj EMC ET 0 0 10 10 re f",
+      "/Resources <</Font <</F 8 0 R>> /Properties <</Off 6 0 R>>>>",
+      {form_object(""), "<</Type /OCG /Name (off)>>", "null",
+          "<</Type /Font " + string(TYPE1) + " /FontDescriptor 9 0 R>>",
+          "<</Type /FontDescriptor /FontFile 10 0 R>>",
+          stream_object(fonts::type1())},
+      LAYERS));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK) << "the fill, inside the glyph";
+  EXPECT_EQ(l.at(9, 1), NONE);
+}
+
+TEST(Text, ClippingToTextThatCannotBeHadPaintsNothingAfterIt) {
+  Loaded l(text_file("BT /F 10 Tf 7 Tr (A) Tj ET 0 0 10 10 re f", TYPE1,
+      "not a font"));
   ASSERT_EQ(l.render(), GPDFSCENE_OK);
   EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+  l.draw();
+  EXPECT_EQ(l.at(9, 1), NONE);
+}
+
+/* A page showing `content` with a Type 3 font at `/T`, whose `A` is drawn by
+ * `glyph`, in a glyph space of 100 to the em. */
+string type3_file(const string & content, const string & glyph,
+    const string & entries = "") {
+  return objects_file(content, "/Resources <</Font <</T 5 0 R>>>>",
+      {"<</Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] "
+       "/FontMatrix [0.01 0 0 0.01 0 0] /CharProcs <</box 6 0 R>> "
+       "/Encoding <</Differences [65 /box]>> /FirstChar 65 /Widths [50] " +
+              entries + ">>",
+          stream_object(glyph)});
+}
+
+TEST(Type3, AGlyphIsItsStreamDrawnInTheEm) {
+  Loaded l(type3_file("BT /T 10 Tf (A) Tj ET", "50 0 d0 0 0 50 50 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK);
+  EXPECT_EQ(l.at(7, 7), NONE);
+  EXPECT_EQ(l.at(2, 2), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Type3, TheFontsWidthsMoveByItsMatrix) {
+  Loaded l(type3_file("BT /T 10 Tf (AA) Tj ET", "50 0 d0 0 0 20 20 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(0, 9), BLACK);
+  EXPECT_EQ(l.at(3, 9), NONE);
+  EXPECT_EQ(l.at(5, 9), BLACK) << "half an em on";
+}
+
+TEST(Type3, AColoredGlyphKeepsItsColorAndAnUncoloredOneTakesTheTexts) {
+  Loaded colored(type3_file("0 1 0 rg BT /T 10 Tf (A) Tj ET",
+      "50 0 d0 1 0 0 rg 0 0 50 50 re f"));
+  colored.draw();
+  EXPECT_EQ(colored.at(2, 7), RED);
+  Loaded plain(type3_file("1 0 0 rg BT /T 10 Tf (A) Tj ET",
+      "50 0 0 0 50 50 d1 0 1 0 rg 0 0 50 50 re f"));
+  plain.draw();
+  EXPECT_EQ(plain.at(2, 7), RED);
+}
+
+TEST(Type3, AnUncoloredGlyphStrokesInTheColorItIsFilledIn) {
+  Loaded l(type3_file("1 0 0 rg 0 1 0 RG BT /T 10 Tf (A) Tj ET",
+      "50 0 0 0 50 50 d1 20 w 25 25 m 25 25 l 0 25 m 50 25 l S"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+}
+
+TEST(Type3, AGlyphInTwoColorsIsDrawnInBoth) {
+  Loaded l(type3_file(
+      "BT /T 10 Tf 1 0 0 rg (A) Tj 0 0 0 rg (A) Tj ET",
+      "50 0 0 0 50 50 d1 0 0 50 50 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+  EXPECT_EQ(l.at(7, 7), BLACK);
+}
+
+TEST(Type3, AGlyphThatShowsItselfIsReported) {
+  Loaded l(type3_file("BT /T 10 Tf (A) Tj ET",
+      "50 0 d0 BT /T 10 Tf (AA) Tj ET 0 0 50 50 re f",
+      "/Resources <</Font <</T 5 0 R>>>>"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 2u) << "once a code, no deeper";
+}
+
+TEST(Type3, AGlyphPaintsNothingWhenItsTextIsUnseen) {
+  Loaded l(type3_file("BT /T 10 Tf 3 Tr (A) Tj ET", "50 0 d0 0 0 50 50 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Type3, ClippingToItsGlyphsIsReported) {
+  Loaded l(type3_file("BT /T 10 Tf 4 Tr (A) Tj ET 0 0 10 10 re f",
+      "50 0 d0 0 0 50 50 re f"));
+  l.draw();
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+  EXPECT_EQ(l.at(9, 1), NONE) << "nothing is painted";
 }
 
 TEST(Text, TextInAFontNotDrawnIsReportedAndStillTakesItsRoom) {
   const string widths = " /FirstChar 65 /Widths [500]";
-  for (const string & font :
-      {string("/Subtype /Type3") + widths, TYPE1 + widths}) {
+  for (const string & font : {TYPE1 + widths}) {
     Loaded l(text_file("BT /F 10 Tf (A) Tj (A) Tj ET", font, "not a font"));
     ASSERT_EQ(l.render(), GPDFSCENE_OK);
     EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 2u) << font;
@@ -1492,10 +1635,6 @@ string composite_file(const string & content, const string & encoding,
           nine, ten});
 }
 
-string stream_object(const string & data) {
-  return "<</Length " + std::to_string(data.size()) + ">>\nstream\n" + data +
-      "\nendstream";
-}
 
 TEST(Composite, IdentityCodesAreTheGlyphs) {
   Loaded l(composite_file("BT /F 10 Tf <00010002> Tj ET", "/Identity-H"));

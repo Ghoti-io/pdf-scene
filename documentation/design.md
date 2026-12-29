@@ -187,9 +187,17 @@ leading bytes has, and is CID 0.
 
 A glyph stored out of order in a TrueType program is still read.
 
-Not yet drawn, and reported: fonts that are not embedded, the other predefined
-CMaps, Type 3 fonts, and any clipping rendering mode (what follows it on the
-page is lost).
+A Type 3 glyph is a content stream, recorded as a form is and placed by the
+font's matrix.  One that begins with `d1` takes the color the text is filled
+in, for its strokes too, and its own color operators are ignored.
+
+The clipping modes gather the text object's glyph runs, and `ET` clips to all
+of them together.  Text that cannot be had, a Type 3 glyph's among it, is
+reported, and nothing is painted after it until `Q`, since painting all over
+what it would have clipped is worse.
+
+Not yet drawn, and reported: fonts that are not embedded, and the other
+predefined CMaps.
 
 ## Testing
 

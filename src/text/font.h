@@ -67,6 +67,25 @@ bool gpdfscene_font_vertical(const gpdfscene_Font * font);
 void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     size_t length, size_t * at, gpdfscene_Code * out);
 
+/**
+ * For a Type 3 font, the map from its glyph space to text space, as a PDF
+ * matrix; NULL for any other font.  Its glyphs are content streams, and
+ * ::gpdfscene_Code's `glyph` is the code itself.
+ */
+const double * gpdfscene_font_glyph_matrix(const gpdfscene_Font * font);
+
+/** The resources a Type 3 font gives its glyphs, or NULL. */
+const GPDF_Object * gpdfscene_font_glyph_resources(
+    const gpdfscene_Font * font);
+
+/**
+ * The stream that draws a Type 3 font's glyph of `code`: `*out` is NULL, and
+ * `ref` untouched, where it has none.
+ */
+GPDFSCENE_Result gpdfscene_font_glyph_stream(GPDF_Doc * doc,
+    const gpdfscene_Font * font, uint8_t code, const GPDF_Object ** out,
+    GPDF_Ref * ref);
+
 void gpdfscene_font_destroy(
     const GPDF_Allocator * allocator, gpdfscene_Font * font);
 

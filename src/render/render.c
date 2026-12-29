@@ -38,6 +38,7 @@
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-geometry/map.h>
 #include <ghoti.io/shape-geometry/path.h>
+#include <ghoti.io/shape-scene/clip_union.h>
 #include <ghoti.io/shape-scene/list.h>
 #include <ghoti.io/shape-scene/report.h>
 #include <ghoti.io/shape-scene/resource.h>
@@ -143,6 +144,7 @@ typedef struct Form {
   GPDF_Decoded content;
   double box[4];
   Matrix matrix;
+  bool glyph; /* A Type 3 font's: it has no box to clip to. */
   Drawing * drawings;
   bool open; /* Being drawn, so that drawing it again would not end. */
 } Form;
@@ -181,7 +183,15 @@ struct gpdfscene_Interpreter {
   int clip_rule; /* A `W` or `W*` waiting for the path to end; -1 for none. */
 
   unsigned compatibility; /* `BX` levels open. */
-  bool text_clips; /* The text object in hand shows text that clips. */
+  /* The text object in hand: whether it shows text that clips, whether any
+   * of that cannot be had, and the runs that make the clip. */
+  bool text_clips;
+  bool clip_lost;
+  GSHSCENE_Clip_Member * members;
+  size_t member_count;
+  size_t member_room;
+  bool in_glyph;  /* The content in hand draws a Type 3 glyph, */
+  bool uncolored; /* one that `d1` says takes the color it is drawn in. */
 
   const GPDF_Allocator * allocator;
   Form * forms[FORM_BUCKETS];
@@ -1226,13 +1236,89 @@ static GPDFSCENE_Result outline_in_user_space(Interpreter * in,
   return result;
 }
 
+static void drop_members(Interpreter * in) {
+  while (in->member_count) {
+    gshscene_resource_release(in->members[--in->member_count].resource);
+  }
+}
+
+static void destroy_members(Interpreter * in) {
+  drop_members(in);
+  if (in->members) {
+    in->allocator->free_fn(in->allocator->ctx, in->members);
+    in->members = NULL;
+  }
+  in->member_room = 0;
+}
+
+/* Add a run to what the text object in hand clips to. */
+static GPDFSCENE_Result add_member(Interpreter * in,
+    const GSHSCENE_Resource * run, const GSHGEOM_Map * map) {
+  if (in->member_count == in->member_room) {
+    size_t room = in->member_room ? 2 * in->member_room : 8;
+    GSHSCENE_Clip_Member * grown = in->allocator->realloc_fn(
+        in->allocator->ctx, in->members, room * sizeof *grown);
+    if (!grown) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    in->members = grown;
+    in->member_room = room;
+  }
+  memset(&in->members[in->member_count], 0, sizeof *in->members);
+  in->members[in->member_count].resource = gshscene_resource_retain(run);
+  in->members[in->member_count].map = *map;
+  in->members[in->member_count].rule = GSHGEOM_FILL_NONZERO;
+  in->member_count++;
+  return GPDFSCENE_OK;
+}
+
+/* `ET`: clip to all the clipping text of the object together (9.3.6).  Where
+ * some of it cannot be had, painting over all of it would be wrong, so
+ * nothing is painted. */
+static GPDFSCENE_Result clip_to_text(Interpreter * in) {
+  const double linear[4] = {1, 0, 0, 1};
+  const double move[2] = {0, 0};
+  const GSHSCENE_Resource * clip = NULL;
+  GSHSCENE_Result made = GSHSCENE_OK;
+  GSHGEOM_Map identity;
+
+  if (in->clip_lost) {
+    drop_members(in);
+    return clip_everything(in);
+  }
+  if (in->member_count &&
+      gshgeom_map_from_matrix(2, linear, move, &identity) == GSHGEOM_OK) {
+    made = gshscene_store_intern_clip_union(
+        in->store, in->members, in->member_count, &clip);
+    if (made == GSHSCENE_OK) {
+      made = gshscene_list_clip_push(
+          in->list, clip, &identity, GSHGEOM_FILL_NONZERO, 0, 0.0);
+    }
+    if (made == GSHSCENE_OK) {
+      in->states[in->depth].clips++;
+    }
+  }
+  gshscene_resource_release(clip);
+  drop_members(in);
+  if (made == GSHSCENE_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (made != GSHSCENE_OK) {
+    note(in, GPDFSCENE_SKIPPED_TEXT);
+  }
+  return GPDFSCENE_OK;
+}
+
 /* Paint a run of glyphs, whose space `to_text` carries into text space, as
  * the rendering mode says (9.3.6). */
 static GPDFSCENE_Result paint_run(Interpreter * in,
     const GSHSCENE_Glyph * glyphs, size_t count, Matrix to_text) {
   const State * state = &in->states[in->depth];
-  const bool fills = state->text_mode % 4 == 0 || state->text_mode % 4 == 2;
-  const bool strokes = state->text_mode % 4 == 1 || state->text_mode % 4 == 2;
+  const uint32_t mode = state->text_mode;
+  const bool fills = !in->hidden && (mode % 4 == 0 || mode % 4 == 2);
+  const bool strokes = !in->hidden && (mode % 4 == 1 || mode % 4 == 2);
+  /* Hidden text paints nothing, and still clips (8.11.3.3). */
+  const bool clips = mode >= 4;
   const Matrix to_user = multiply(to_text, in->text);
   const GSHSCENE_Resource * run = NULL;
   const GSHSCENE_Resource * outline = NULL;
@@ -1244,7 +1330,7 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   const double linear[4] = {m.a, m.c, m.b, m.d};
   const double move[2] = {m.e, m.f};
 
-  if ((!fills && !strokes) ||
+  if ((!fills && !strokes && !clips) ||
       gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
     return GPDFSCENE_OK;
   }
@@ -1257,6 +1343,9 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   content.glyphs = glyphs;
   result = from_scene(
       in, gshscene_store_intern_glyph_run(in->store, &content, &run));
+  if (result == GPDFSCENE_OK && run && clips) {
+    result = add_member(in, run, &map);
+  }
   if (result == GPDFSCENE_OK && run && fills) {
     result = fill_path(in, run, &map, GSHGEOM_FILL_NONZERO);
   }
@@ -1278,6 +1367,9 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   return result;
 }
 
+static GPDFSCENE_Result draw_glyph(Interpreter * in,
+    const gpdfscene_Font * font, uint8_t code, Matrix to_text);
+
 /* `Tj` and `TJ`: show the strings of `array`, or `string` alone, moving by the
  * font's widths and the numbers between them (9.4.3 and 9.4.4). */
 static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
@@ -1288,9 +1380,12 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   const size_t parts = array ? gpdf_array_count(array) : 1;
   const double size = state->size;
   const double sign = size < 0 ? -1 : 1;
-  const bool visible = !in->hidden && state->text_mode != 3;
+  const double * procs = font ? gpdfscene_font_glyph_matrix(font) : NULL;
+  const bool visible = !in->hidden && state->text_mode % 4 != 3;
+  const bool clips = state->text_mode >= 4;
   const bool drawable = font && gpdfscene_font_face(font) && size != 0 &&
       state->scale != 0;
+  const bool outlined = drawable && (visible || clips);
   GSHSCENE_Glyph * glyphs = NULL;
   size_t count = 0;
   size_t room = 0;
@@ -1298,11 +1393,14 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   size_t i;
   GPDFSCENE_Result result = GPDFSCENE_OK;
 
-  in->text_clips |= !in->hidden && state->text_mode >= 4;
-  /* What a clipping mode shows is not yet clipped to, so what follows it is
-   * lost: the page is not complete. */
-  if ((visible && (!font || !gpdfscene_font_face(font))) ||
-      (!in->hidden && state->text_mode >= 4)) {
+  in->text_clips |= clips;
+  /* What text that cannot be had would clip to, a Type 3 glyph's among it,
+   * is not painted: the page is not complete. */
+  if (clips && (!font || !gpdfscene_font_face(font))) {
+    in->clip_lost = true;
+  }
+  if ((visible && (!font || (!gpdfscene_font_face(font) && !procs))) ||
+      (clips && in->clip_lost)) {
     note(in, GPDFSCENE_SKIPPED_TEXT);
   }
   for (i = 0; i < parts; i++) {
@@ -1328,7 +1426,7 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       note(in, GPDFSCENE_SKIPPED_DAMAGE);
       continue;
     }
-    if (drawable && visible && length > room - count) {
+    if (outlined && length > room - count) {
       size_t wanted = count + length > 2 * room ? count + length : 2 * room;
       GSHSCENE_Glyph * grown = in->allocator->realloc_fn(
           in->allocator->ctx, glyphs, wanted * sizeof *glyphs);
@@ -1343,7 +1441,14 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       gpdfscene_Code code;
       double step;
       gpdfscene_font_next(font, bytes, length, &j, &code);
-      if (drawable && visible) {
+      if (procs && visible && size != 0 && state->scale != 0) {
+        result = draw_glyph(in, font, (uint8_t)code.glyph,
+            (Matrix){size * state->scale, 0, 0, size, at, state->rise});
+        if (result != GPDFSCENE_OK) {
+          break;
+        }
+      }
+      if (outlined) {
         const double along = vertical ? 0 : at;
         const double down = vertical ? at : 0;
         memset(&glyphs[count], 0, sizeof glyphs[count]);
@@ -1384,7 +1489,8 @@ typedef enum {
   OP_CHAR_SPACE, OP_WORD_SPACE, OP_SCALE, OP_LEADING, OP_FONT, OP_RISE,
   OP_MOVE_TEXT, OP_MOVE_TEXT_LEADING, OP_TEXT_MATRIX, OP_NEXT_LINE,
   OP_LINE_SHOW, OP_SPACED_SHOW, OP_SHOW_ARRAY, OP_XOBJECT, OP_IMAGE, OP_SHADING, OP_BEGIN_MARK, OP_MARKED, OP_END_MARK, OP_BEGIN_COMPATIBILITY,
-  OP_END_COMPATIBILITY, OP_TEXT_MODE, OP_BEGIN_TEXT, OP_END_TEXT
+  OP_END_COMPATIBILITY, OP_TEXT_MODE, OP_BEGIN_TEXT, OP_END_TEXT,
+  OP_UNCOLORED
 } Action;
 
 /* Every operator of ISO 32000-1 Annex A.  `documentation/operators.md` lists
@@ -1439,16 +1545,15 @@ static const struct {
     {{"scn", "*", "Applied in the space in force."}, OP_COLOR_FILL},
     {{"SCN", "*", "Applied in the space in force."}, OP_COLOR_STROKE},
     {{"BT", "", "Begins a text object."}, OP_BEGIN_TEXT},
-    {{"ET", "", "After text shown in a clipping mode, nothing more is drawn until "
-                 "`Q`: its outlines are not yet clipped to."},
-        OP_END_TEXT},
+    {{"ET", "", "Clips to the text shown in a clipping mode."}, OP_END_TEXT},
     {{"Tc", "n", "Applied."}, OP_CHAR_SPACE},
     {{"Tw", "n", "Applied."}, OP_WORD_SPACE},
     {{"Tz", "n", "Applied."}, OP_SCALE},
     {{"TL", "n", "Applied."}, OP_LEADING},
     {{"Tf", "Nn", "An embedded Type 1, TrueType or CFF font, simple or "
-                  "composite; text in any other is reported."}, OP_FONT},
-    {{"Tr", "n", "Applied, but for clipping."}, OP_TEXT_MODE},
+         "composite, or a Type 3 font; text in any other is reported."},
+        OP_FONT},
+    {{"Tr", "n", "Applied."}, OP_TEXT_MODE},
     {{"Ts", "n", "Applied."}, OP_RISE},
     {{"Td", "nn", "Applied."}, OP_MOVE_TEXT},
     {{"TD", "nn", "Applied."}, OP_MOVE_TEXT_LEADING},
@@ -1458,10 +1563,10 @@ static const struct {
     {{"'", "s", "Drawn."}, OP_LINE_SHOW},
     {{"\"", "nns", "Drawn."}, OP_SPACED_SHOW},
     {{"TJ", "a", "Drawn."}, OP_SHOW_ARRAY},
-    {{"d0", "nn", "A glyph's metrics, outside a page's content: ignored."},
-        OP_IGNORED},
-    {{"d1", "nnnnnn", "A glyph's metrics, outside a page's content: ignored."},
-        OP_IGNORED},
+    {{"d0", "nn", "A colored Type 3 glyph; ignored elsewhere."}, OP_IGNORED},
+    {{"d1", "nnnnnn",
+         "A Type 3 glyph in the color it is shown in; ignored elsewhere."},
+        OP_UNCOLORED},
     {{"Do", "N", "Forms drawn; images reported."}, OP_XOBJECT},
     {{"BI", "?", "Not drawn: reported."}, OP_IMAGE},
     {{"sh", "N", "Not drawn: reported."}, OP_SHADING},
@@ -1523,6 +1628,9 @@ static GPDFSCENE_Result perform(
   for (i = 0; i < op->count && i < 6; i++) {
     p[i] = number(op, i);
   }
+  if (in->uncolored && action >= OP_GRAY_FILL && action <= OP_COLOR_STROKE) {
+    return GPDFSCENE_OK; /* The glyph takes the color it is shown in. */
+  }
   switch (action) {
   case OP_SAVE:
     if (in->too_deep || in->depth + 1 == MOST_STATES) {
@@ -1566,6 +1674,13 @@ static GPDFSCENE_Result perform(
     set_dashes(in, op->operands[0], p[1]);
     break;
   case OP_IGNORED:
+    break;
+  case OP_UNCOLORED:
+    if (in->in_glyph && !in->uncolored) {
+      /* Strokes take the color the text is filled in, too. */
+      state->stroke = state->fill;
+      in->uncolored = true;
+    }
     break;
   case OP_INTENT:
     set_intent(in, op->operands[0]);
@@ -1738,15 +1853,14 @@ static GPDFSCENE_Result perform(
     }
     break;
   case OP_BEGIN_TEXT:
-    in->text_clips = false;
+    in->text_clips = in->clip_lost = false;
+    drop_members(in);
     in->text = in->line = (Matrix){1, 0, 0, 1, 0, 0};
     break;
   case OP_END_TEXT:
-    /* The clip is the text's outlines; painting over all of it would be
-     * wrong, so nothing is painted. */
     if (in->text_clips) {
       in->text_clips = false;
-      result = clip_everything(in);
+      result = clip_to_text(in);
     }
     break;
   case OP_XOBJECT:
@@ -1851,17 +1965,24 @@ static void destroy_forms(Interpreter * in) {
 /* The form at `ref`, read if this is the first use of it.  `*out` is NULL for
  * one that cannot be drawn. */
 static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
-    const GPDF_Object * object, Form ** out) {
+    const GPDF_Object * object, const GPDF_Object * glyph_resources,
+    Form ** out) {
+  const bool glyph = glyph_resources != NULL;
   Form ** bucket = &in->forms[ref.number % FORM_BUCKETS];
   const GPDF_Object * resources = NULL;
   Form * form;
   double m[6] = {1, 0, 0, 1, 0, 0};
   double box[4];
   GPDF_Result matrix_read = GPDF_OK;
-  GPDF_Result read = gpdf_doc_dictionary_get(
-      in->doc, object, "Resources", &resources);
+  GPDF_Result read = GPDF_OK;
 
   *out = NULL;
+  if (glyph) {
+    resources = glyph_resources;
+  }
+  else {
+    read = gpdf_doc_dictionary_get(in->doc, object, "Resources", &resources);
+  }
   if (read == GPDF_ERR_OOM) {
     return GPDFSCENE_ERR_OOM;
   }
@@ -1873,16 +1994,19 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
   for (form = *bucket; form; form = form->next) {
     if (form->ref.number == ref.number &&
         form->ref.generation == ref.generation &&
-        form->resources == resources) {
+        form->resources == resources && form->glyph == glyph) {
       *out = form;
       return GPDFSCENE_OK;
     }
   }
   read = GPDF_OK;
-  if (!numbers_of(in, object, "BBox", box, 4, &read)) {
+  if (glyph) {
+    memset(box, 0, sizeof box);
+  }
+  else if (!numbers_of(in, object, "BBox", box, 4, &read)) {
     return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
   }
-  if (!numbers_of(in, object, "Matrix", m, 6, &matrix_read)) {
+  if (!glyph && !numbers_of(in, object, "Matrix", m, 6, &matrix_read)) {
     const double identity[6] = {1, 0, 0, 1, 0, 0};
     memcpy(m, identity, sizeof m);
   }
@@ -1900,6 +2024,7 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
     return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
   }
   form->ref = ref;
+  form->glyph = glyph;
   form->resources = resources;
   memcpy(form->box, box, sizeof box);
   form->matrix = (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]};
@@ -1944,22 +2069,25 @@ static GPDFSCENE_Result run_form(Interpreter * in, const Form * form) {
   if (read != GPDF_OK) {
     return from_pdf(read);
   }
-  result = move_to(in, x, y);
-  if (result == GPDFSCENE_OK && in->has_current) {
-    result = line_to(in, x + w, y);
-  }
-  if (result == GPDFSCENE_OK && in->has_current) {
-    result = line_to(in, x + w, y + h);
-  }
-  if (result == GPDFSCENE_OK && in->has_current) {
-    result = line_to(in, x, y + h);
-  }
-  if (result == GPDFSCENE_OK) {
-    result = close_subpath(in);
-  }
-  if (result == GPDFSCENE_OK) {
-    in->clip_rule = GSHGEOM_FILL_NONZERO;
-    result = end_path(in, -1, false);
+  result = GPDFSCENE_OK;
+  if (!form->glyph) {
+    result = move_to(in, x, y);
+    if (result == GPDFSCENE_OK && in->has_current) {
+      result = line_to(in, x + w, y);
+    }
+    if (result == GPDFSCENE_OK && in->has_current) {
+      result = line_to(in, x + w, y + h);
+    }
+    if (result == GPDFSCENE_OK && in->has_current) {
+      result = line_to(in, x, y + h);
+    }
+    if (result == GPDFSCENE_OK) {
+      result = close_subpath(in);
+    }
+    if (result == GPDFSCENE_OK) {
+      in->clip_rule = GSHGEOM_FILL_NONZERO;
+      result = end_path(in, -1, false);
+    }
   }
   if (result == GPDFSCENE_OK) {
     result = run(in, content);
@@ -1984,6 +2112,12 @@ static GPDFSCENE_Result record_form(
   const size_t marks_too_deep = in->marks_too_deep;
   const unsigned compatibility = in->compatibility;
   const bool text_clips = in->text_clips;
+  const bool clip_lost = in->clip_lost;
+  GSHSCENE_Clip_Member * const members = in->members;
+  const size_t member_count = in->member_count;
+  const size_t member_room = in->member_room;
+  const bool in_glyph = in->in_glyph;
+  const bool uncolored = in->uncolored;
   const Matrix text = in->text;
   const Matrix line = in->line;
   uint32_t before[GPDFSCENE_FEATURE_COUNT];
@@ -2017,6 +2151,15 @@ static GPDFSCENE_Result record_form(
     in->marks_too_deep = 0;
     in->compatibility = 0;
     in->form_depth++;
+    /* A form's text object is its own. */
+    in->members = NULL;
+    in->member_count = in->member_room = 0;
+    in->text_clips = in->clip_lost = false;
+    if (form->glyph) {
+      in->in_glyph = true;
+      in->uncolored = false;
+      state->text_mode = 0;
+    }
     form->open = true;
     result = run_form(in, form);
     form->open = false;
@@ -2043,7 +2186,14 @@ static GPDFSCENE_Result record_form(
     in->too_deep = too_deep;
     in->marks_too_deep = marks_too_deep;
     in->compatibility = compatibility;
+    destroy_members(in);
+    in->members = members;
+    in->member_count = member_count;
+    in->member_room = member_room;
     in->text_clips = text_clips;
+    in->clip_lost = clip_lost;
+    in->in_glyph = in_glyph;
+    in->uncolored = uncolored;
     in->text = text;
     in->line = line;
     if (result == GPDFSCENE_OK) {
@@ -2069,7 +2219,9 @@ static GPDFSCENE_Result record_form(
   return GPDFSCENE_OK;
 }
 
-static GPDFSCENE_Result draw_form(Interpreter * in, Form * form) {
+/* Draw a form that `matrix` carries into user space. */
+static GPDFSCENE_Result draw_form(
+    Interpreter * in, Form * form, Matrix matrix) {
   const State * state = &in->states[in->depth];
   Drawing * drawing;
   GSHGEOM_Map map;
@@ -2095,7 +2247,7 @@ static GPDFSCENE_Result draw_form(Interpreter * in, Form * form) {
       return result;
     }
   }
-  m = multiply(multiply(form->matrix, in->states[in->depth].ctm), in->page);
+  m = multiply(multiply(matrix, in->states[in->depth].ctm), in->page);
   {
     const double linear[4] = {m.a, m.c, m.b, m.d};
     const double move[2] = {m.e, m.f};
@@ -2153,7 +2305,7 @@ static GPDFSCENE_Result do_xobject(
         note(in, GPDFSCENE_SKIPPED_DAMAGE);
         return GPDFSCENE_OK;
       }
-      result = find_form(in, ref, object, &form);
+      result = find_form(in, ref, object, NULL, &form);
       if (result != GPDFSCENE_OK) {
         return result;
       }
@@ -2163,11 +2315,45 @@ static GPDFSCENE_Result do_xobject(
         return GPDFSCENE_OK;
       }
       if (form) {
-        return draw_form(in, form);
+        return draw_form(in, form, form->matrix);
       }
     }
   }
   return left_xobject(in, object);
+}
+
+/* One glyph of a Type 3 font: its stream drawn as a form is, at `to_text`
+ * from the glyph's own space (9.6.5). */
+static GPDFSCENE_Result draw_glyph(Interpreter * in,
+    const gpdfscene_Font * font, uint8_t code, Matrix to_text) {
+  const double * m = gpdfscene_font_glyph_matrix(font);
+  const GPDF_Object * resources = gpdfscene_font_glyph_resources(font);
+  const GPDF_Object * stream = NULL;
+  GPDF_Ref ref = {0, 0};
+  Form * form = NULL;
+  GPDFSCENE_Result result =
+      gpdfscene_font_glyph_stream(in->doc, font, code, &stream, &ref);
+
+  if (result != GPDFSCENE_OK || !stream) {
+    return result;
+  }
+  if (in->form_depth >= MOST_FORMS || in->depth + 1 >= MOST_STATES) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  /* A font with no resources of its own uses the page's. */
+  result = find_form(
+      in, ref, stream, resources ? resources : in->resources, &form);
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (!form || form->open) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  return draw_form(in, form,
+      multiply(multiply((Matrix){m[0], m[1], m[2], m[3], m[4], m[5]}, to_text),
+          in->text));
 }
 
 /* ---- The page ----------------------------------------------------------- */
@@ -2320,6 +2506,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
       result = draw(in, content, width, height);
     }
     drop_path(in);
+    destroy_members(in);
     destroy_forms(in);
     gpdfscene_colors_destroy(in->colors);
     destroy_fonts(in);
