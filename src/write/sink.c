@@ -1,0 +1,1516 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io PDF Scene.
+ *
+ * Ghoti.io PDF Scene is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License version 3 as
+ * published by the Free Software Foundation.
+ *
+ * Ghoti.io PDF Scene is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * The writer sink: a walk of a list in paint order, written as page content.
+ *
+ * The walk keeps a stack of frames.  The first is the page.  A group opens one,
+ * which becomes a transparency group XObject when the group is popped; a
+ * picture placed by an instance opens one, which becomes a form XObject that a
+ * later placement draws again without walking it.
+ */
+
+#include "internal.h"
+
+#include <ghoti.io/color/color.h>
+#include <ghoti.io/color/transform.h>
+#include <ghoti.io/shape-geometry/stroke_curves.h>
+#include <ghoti.io/shape-scene/glyph.h>
+#include <ghoti.io/shape-scene/list.h>
+#include <ghoti.io/shape-scene/paint.h>
+#include <ghoti.io/shape-scene/resource.h>
+#include <ghoti.io/shape-scene/stroke.h>
+
+#include <ghoti.io/math/math.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#define NAME "pdf"
+
+/* A form's box: further than any page. */
+#define FAR 1.0e7
+
+/* A graphics state parameter dictionary the page uses. */
+typedef struct {
+  double fill_alpha;
+  double stroke_alpha;
+  uint32_t composite;
+  GPDF_Ref ref;
+} Gpdfw_State;
+
+/* A form XObject of the page, and for a picture's the key it is found by. */
+typedef struct {
+  GPDF_Ref ref;
+  uint64_t picture; /* 0 for a group's. */
+  int scale;
+} Gpdfw_Form;
+
+typedef struct {
+  uint32_t * items;
+  size_t count;
+  size_t capacity;
+} Gpdfw_Set;
+
+typedef struct {
+  Gpdfw_Buffer content;
+  Gpdfw_Set states;
+  Gpdfw_Set forms;
+  size_t level;       /* The chain length of the item that opened it. */
+  size_t base;        /* Chain levels already applied by placing the frame. */
+  int is_form;        /* A picture's; otherwise the page or a group. */
+  uint64_t picture;   /* A picture's key. */
+  int scale;
+  double scaling;     /* Target units per unit of the frame's content. */
+  GSHGEOM_Map placement; /* A picture's, in its parent. */
+  double opacity;     /* A group's. */
+  uint32_t composite;
+  int isolated;
+  int knockout;
+} Gpdfw_Frame;
+
+typedef struct Gpdfw_Sink {
+  GPDF_Allocator allocator;
+  Gpdfw_Config config;
+} Gpdfw_Sink;
+
+typedef struct {
+  Gpdfw_Sink * sink;
+  GSHSCENE_Job * job;
+  Gpdfw_Document own; /* A render to a stream's. */
+  Gpdfw_Document * document;
+  GSHSCENE_Expansion walk;
+  void * walk_memory;
+  GSHGEOM_Map * maps;
+  GSHGEOM_Map target_map;
+  GSHGEOM_Map identity;
+  size_t * stop;
+  size_t stop_count;
+  Gpdfw_Frame * frames;
+  size_t frame_count;
+  size_t frame_capacity;
+  Gpdfw_State * states;
+  size_t state_count;
+  size_t state_capacity;
+  Gpdfw_Form * forms;
+  size_t form_count;
+  size_t form_capacity;
+  GSHSCENE_Color foreground;
+  const GSHSCENE_Resource * palette;
+  int transparency;
+  size_t skip_level;
+  size_t skip_depth;
+  int skip_instance;
+  size_t processed;
+} Gpdfw_Run;
+
+static GSHSCENE_Result geometry(GSHGEOM_Result result) {
+  switch (result) {
+  case GSHGEOM_OK:
+    return GSHSCENE_OK;
+  case GSHGEOM_ERR_OOM:
+    return GSHSCENE_ERR_OOM;
+  default:
+    return GSHSCENE_ERR_LIMIT;
+  }
+}
+
+/* Room for one more element of `size` bytes. */
+static void * grow(Gpdfw_Run * run, void * items, size_t count,
+    size_t * capacity, size_t size) {
+  if (count < *capacity) {
+    return items;
+  }
+  size_t wanted = *capacity ? *capacity * 2 : 8;
+  void * grown = run->sink->allocator.realloc_fn(
+      run->sink->allocator.ctx, items, wanted * size);
+  if (grown) {
+    *capacity = wanted;
+  }
+  return grown;
+}
+
+static GSHSCENE_Result set_add(Gpdfw_Run * run, Gpdfw_Set * set, uint32_t item) {
+  for (size_t i = 0; i < set->count; i++) {
+    if (set->items[i] == item) {
+      return GSHSCENE_OK;
+    }
+  }
+  uint32_t * grown =
+      grow(run, set->items, set->count, &set->capacity, sizeof *grown);
+  if (!grown) {
+    return GSHSCENE_ERR_OOM;
+  }
+  set->items = grown;
+  set->items[set->count++] = item;
+  return GSHSCENE_OK;
+}
+
+static Gpdfw_Frame * top(Gpdfw_Run * run) {
+  return &run->frames[run->frame_count - 1];
+}
+
+static Gpdfw_Buffer * content(Gpdfw_Run * run) {
+  return &top(run)->content;
+}
+
+static GSHSCENE_Result frame_push(Gpdfw_Run * run, size_t level, size_t base) {
+  Gpdfw_Frame * grown = grow(run, run->frames, run->frame_count,
+      &run->frame_capacity, sizeof *grown);
+  if (!grown) {
+    return GSHSCENE_ERR_OOM;
+  }
+  run->frames = grown;
+  Gpdfw_Frame * frame = &run->frames[run->frame_count++];
+  memset(frame, 0, sizeof *frame);
+  frame->content.allocator = &run->sink->allocator;
+  frame->content.limit = run->sink->config.max_content_bytes;
+  frame->level = level;
+  frame->base = base;
+  frame->scaling = 1.0;
+  return GSHSCENE_OK;
+}
+
+static void frame_free(Gpdfw_Run * run, Gpdfw_Frame * frame) {
+  const GPDF_Allocator * a = &run->sink->allocator;
+  gpdfw_free(&frame->content);
+  if (frame->states.items) {
+    a->free_fn(a->ctx, frame->states.items);
+  }
+  if (frame->forms.items) {
+    a->free_fn(a->ctx, frame->forms.items);
+  }
+}
+
+/* The names /G0, /G1, ... and /X0, /X1, ... with their objects. */
+static GSHSCENE_Result named(Gpdfw_Run * run, const Gpdfw_Set * set, char letter,
+    int states, const GPDF_Object ** out) {
+  const GPDF_Allocator * a = &run->sink->allocator;
+  Gpdfw_Document * document = run->document;
+  const GPDF_Object ** parts =
+      a->malloc_fn(a->ctx, (set->count + 1) * 2 * sizeof *parts);
+  if (!parts) {
+    return GSHSCENE_ERR_OOM;
+  }
+  const GPDF_Object ** values = parts + set->count + 1;
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (size_t i = 0; i < set->count && result == GSHSCENE_OK; i++) {
+    char name[16];
+    uint32_t index = set->items[i];
+    snprintf(name, sizeof name, "%c%u", letter, (unsigned)index);
+    result = gpdfw_name(document, name, &parts[i]);
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(gpdf_object_new_reference(document->arena,
+          states ? run->states[index].ref : run->forms[index].ref, &values[i]));
+    }
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_dictionary(
+        document->arena, parts, values, set->count, out));
+  }
+  a->free_fn(a->ctx, parts);
+  return result;
+}
+
+static GSHSCENE_Result resources(
+    Gpdfw_Run * run, const Gpdfw_Frame * frame, const GPDF_Object ** out) {
+  const GPDF_Object * values[2] = {0};
+  static const char * const keys[2] = {"ExtGState", "XObject"};
+  GSHSCENE_Result result = named(run, &frame->states, 'G', 1, &values[0]);
+  if (result == GSHSCENE_OK) {
+    result = named(run, &frame->forms, 'X', 0, &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(run->document, keys, values, 2, out);
+  }
+  return result;
+}
+
+static const char * blend_name(uint32_t composite) {
+  switch (composite) {
+  case GSHSCENE_COMPOSITE_SRC_OVER:
+    return "Normal";
+  case GSHSCENE_COMPOSITE_SCREEN:
+    return "Screen";
+  case GSHSCENE_COMPOSITE_OVERLAY:
+    return "Overlay";
+  case GSHSCENE_COMPOSITE_DARKEN:
+    return "Darken";
+  case GSHSCENE_COMPOSITE_LIGHTEN:
+    return "Lighten";
+  case GSHSCENE_COMPOSITE_COLOR_DODGE:
+    return "ColorDodge";
+  case GSHSCENE_COMPOSITE_COLOR_BURN:
+    return "ColorBurn";
+  case GSHSCENE_COMPOSITE_HARD_LIGHT:
+    return "HardLight";
+  case GSHSCENE_COMPOSITE_SOFT_LIGHT:
+    return "SoftLight";
+  case GSHSCENE_COMPOSITE_DIFFERENCE:
+    return "Difference";
+  case GSHSCENE_COMPOSITE_EXCLUSION:
+    return "Exclusion";
+  case GSHSCENE_COMPOSITE_MULTIPLY:
+    return "Multiply";
+  case GSHSCENE_COMPOSITE_HUE:
+    return "Hue";
+  case GSHSCENE_COMPOSITE_SATURATION:
+    return "Saturation";
+  case GSHSCENE_COMPOSITE_COLOR:
+    return "Color";
+  case GSHSCENE_COMPOSITE_LUMINOSITY:
+    return "Luminosity";
+  default:
+    return NULL;
+  }
+}
+
+/* `/Gn gs`, with the state made if the page has none like it. */
+static GSHSCENE_Result use_state(
+    Gpdfw_Run * run, double fill, double stroke, uint32_t composite) {
+  size_t index = 0;
+  while (index < run->state_count &&
+      !(run->states[index].fill_alpha == fill &&
+          run->states[index].stroke_alpha == stroke &&
+          run->states[index].composite == composite)) {
+    index++;
+  }
+  if (index == run->state_count) {
+    Gpdfw_State * grown = grow(run, run->states, run->state_count,
+        &run->state_capacity, sizeof *grown);
+    if (!grown) {
+      return GSHSCENE_ERR_OOM;
+    }
+    run->states = grown;
+    Gpdfw_Document * document = run->document;
+    const GPDF_Object * values[4] = {0};
+    static const char * const keys[4] = {"Type", "ca", "CA", "BM"};
+    GSHSCENE_Result result = gpdfw_name(document, "ExtGState", &values[0]);
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(
+          gpdf_object_new_real(document->arena, fill, &values[1]));
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(
+          gpdf_object_new_real(document->arena, stroke, &values[2]));
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_name(document, blend_name(composite), &values[3]);
+    }
+    const GPDF_Object * dictionary = NULL;
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_dictionary(document, keys, values, 4, &dictionary);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(
+          gpdf_doc_add(document->doc, dictionary, &run->states[index].ref));
+    }
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+    run->states[index].fill_alpha = fill;
+    run->states[index].stroke_alpha = stroke;
+    run->states[index].composite = composite;
+    run->state_count++;
+  }
+  run->transparency = 1;
+  char text[24];
+  snprintf(text, sizeof text, "/G%u gs\n", (unsigned)index);
+  gpdfw_text(content(run), text);
+  return set_add(run, &top(run)->states, (uint32_t)index);
+}
+
+/* `/Xn Do` in the frame on top. */
+static GSHSCENE_Result draw_form(Gpdfw_Run * run, size_t index) {
+  char text[24];
+  snprintf(text, sizeof text, "/X%u Do\n", (unsigned)index);
+  gpdfw_text(content(run), text);
+  return set_add(run, &top(run)->forms, (uint32_t)index);
+}
+
+/* Make the frame on top a form XObject, take it off, and give its number. */
+static GSHSCENE_Result frame_to_form(Gpdfw_Run * run, size_t * out_index) {
+  Gpdfw_Frame * frame = top(run);
+  Gpdfw_Document * document = run->document;
+  if (frame->content.failed != GSHSCENE_OK) {
+    return frame->content.failed;
+  }
+  Gpdfw_Form * grown = grow(run, run->forms, run->form_count,
+      &run->form_capacity, sizeof *grown);
+  if (!grown) {
+    return GSHSCENE_ERR_OOM;
+  }
+  run->forms = grown;
+
+  /* A group drawn straight on the page is as large as the page; anywhere else
+   * it is in a picture's space, where the page is not known. */
+  int on_page = !frame->is_form;
+  for (size_t i = 0; i < run->frame_count; i++) {
+    on_page = on_page && !run->frames[i].is_form;
+  }
+  double width = FAR;
+  double height = FAR;
+  double x = -FAR;
+  double y = -FAR;
+  if (on_page && run->target_map.kind == 0) {
+    x = 0;
+    y = 0;
+    width = run->sink->config.width;
+    height = run->sink->config.height;
+  }
+
+  const GPDF_Object * values[5] = {0};
+  static const char * const keys[5] = {
+      "Type", "Subtype", "BBox", "Resources", "Group"};
+  GSHSCENE_Result result = gpdfw_name(document, "XObject", &values[0]);
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Form", &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_box(document, x, y, width, height, &values[2]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = resources(run, frame, &values[3]);
+  }
+  if (result == GSHSCENE_OK && !frame->is_form) {
+    const GPDF_Object * group[4] = {0};
+    static const char * const group_keys[4] = {"S", "CS", "I", "K"};
+    result = gpdfw_name(document, "Transparency", &group[0]);
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_name(document, "DeviceRGB", &group[1]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(gpdf_object_new_boolean(
+          document->arena, frame->isolated != 0, &group[2]));
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(gpdf_object_new_boolean(
+          document->arena, frame->knockout != 0, &group[3]));
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_dictionary(document, group_keys, group, 4, &values[4]);
+    }
+    run->transparency = 1;
+  }
+  const GPDF_Object * dictionary = NULL;
+  const GPDF_Object * stream = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(
+        document, keys, values, frame->is_form ? 4 : 5, &dictionary);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_stream(document->arena, dictionary,
+        frame->content.data, frame->content.length, &stream));
+  }
+  Gpdfw_Form * form = &run->forms[run->form_count];
+  memset(form, 0, sizeof *form);
+  if (result == GSHSCENE_OK) {
+    result =
+        gpdfw_result(gpdf_doc_add(document->doc, stream, &form->ref));
+  }
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  form->picture = frame->picture;
+  form->scale = frame->scale;
+  *out_index = run->form_count++;
+  frame_free(run, frame);
+  run->frame_count--;
+  return GSHSCENE_OK;
+}
+
+/* Finish a picture's frame and draw it where its instance put it. */
+static GSHSCENE_Result close_picture(Gpdfw_Run * run) {
+  GSHGEOM_Map placement = top(run)->placement;
+  size_t index = 0;
+  GSHSCENE_Result result = frame_to_form(run, &index);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  gpdfw_text(content(run), "q\n");
+  gpdfw_matrix(content(run), &placement);
+  result = draw_form(run, index);
+  gpdfw_text(content(run), "Q\n");
+  return result;
+}
+
+static GSHSCENE_Result close_group(Gpdfw_Run * run) {
+  double opacity = top(run)->opacity;
+  uint32_t composite = top(run)->composite;
+  size_t index = 0;
+  GSHSCENE_Result result = frame_to_form(run, &index);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  gpdfw_text(content(run), "q\n");
+  result = use_state(run, opacity, opacity, composite);
+  if (result == GSHSCENE_OK) {
+    result = draw_form(run, index);
+  }
+  gpdfw_text(content(run), "Q\n");
+  return result;
+}
+
+static void skip_begin(
+    Gpdfw_Run * run, const GSHSCENE_Item * item, size_t count) {
+  if (item->kind == GSHSCENE_ITEM_CLIP_PUSH ||
+      item->kind == GSHSCENE_ITEM_GROUP_PUSH ||
+      item->kind == GSHSCENE_ITEM_INSTANCE) {
+    run->skip_level = count;
+    run->skip_depth = 0;
+    run->skip_instance = item->kind == GSHSCENE_ITEM_INSTANCE;
+  }
+}
+
+static int skip_step(
+    Gpdfw_Run * run, const GSHSCENE_Item * item, size_t count) {
+  if (!run->skip_level) {
+    return 0;
+  }
+  if (count > run->skip_level) {
+    return 1;
+  }
+  if (run->skip_instance || count < run->skip_level) {
+    run->skip_level = 0;
+    return 0;
+  }
+  if (item->kind == GSHSCENE_ITEM_CLIP_PUSH ||
+      item->kind == GSHSCENE_ITEM_GROUP_PUSH) {
+    run->skip_depth++;
+  } else if (item->kind == GSHSCENE_ITEM_CLIP_POP ||
+      item->kind == GSHSCENE_ITEM_GROUP_POP) {
+    if (run->skip_depth == 0) {
+      run->skip_level = 0;
+    } else {
+      run->skip_depth--;
+    }
+  }
+  return 1;
+}
+
+static GSHSCENE_Result refuse_here(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const size_t * chain, size_t count, GSHSCENE_Reason reason) {
+  GSHSCENE_Result r = gshscene_job_report(
+      run->job, GSHSCENE_ENTRY_REFUSED, reason, chain, count);
+  if (r != GSHSCENE_OK) {
+    return r;
+  }
+  if (gshscene_job_request(run->job)->flags & GSHSCENE_RENDER_STRICT) {
+    memcpy(run->stop, chain, count * sizeof *chain);
+    run->stop_count = count;
+    return GSHSCENE_ERR_REFUSED;
+  }
+  skip_begin(run, item, count);
+  return GSHSCENE_OK;
+}
+
+/* The maps of the instances above a unit. */
+static GSHSCENE_Result instance_maps(Gpdfw_Run * run, size_t count) {
+  for (size_t i = 0; i + 1 < count; i++) {
+    const GSHSCENE_Item * instance = NULL;
+    GSHSCENE_Result result = gshscene_list_item(
+        run->walk.lists[i], run->walk.chain[i], &instance);
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+    run->maps[i] = instance->map;
+  }
+  return GSHSCENE_OK;
+}
+
+/* From a unit's local space to the content it is written into. */
+static GSHSCENE_Result unit_map(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    size_t count, GSHGEOM_Map * out) {
+  size_t base = 0;
+  for (size_t i = run->frame_count; i > 0; i--) {
+    if (run->frames[i - 1].is_form) {
+      base = run->frames[i - 1].base;
+      break;
+    }
+  }
+  run->maps[count - 1] = item->map;
+  return geometry(gshgeom_map_compose_chain(run->maps + base, count - base,
+      base == 0 ? &run->target_map : &run->identity, out));
+}
+
+/* The largest a map can stretch a length, or a bound above it. */
+static double stretch(const GSHGEOM_Map * map) {
+  double sum = 0.0;
+  for (int i = 0; i < 2; i++) {
+    for (int j = 0; j < 2; j++) {
+      sum += map->m[i][j] < 0 ? -map->m[i][j] : map->m[i][j];
+    }
+  }
+  return sum;
+}
+
+/* The tolerance in the space a map starts from, for content in this frame. */
+static double local_tolerance(Gpdfw_Run * run, const GSHGEOM_Map * map) {
+  double scale = stretch(map) * top(run)->scaling;
+  double tolerance = run->sink->config.tolerance;
+  return scale > 0.0 && tolerance / scale > 0.0 ? tolerance / scale : tolerance;
+}
+
+/* A path of the list, lowered and written through `map`, or as it is when
+ * `apply` is 0. */
+static GSHSCENE_Result write_path(Gpdfw_Run * run, const GSHGEOM_Path * path,
+    const GSHGEOM_Map * map, int apply, GSHGEOM_Path ** keep) {
+  GSHGEOM_Path * lowered = NULL;
+  GSHSCENE_Result result = gpdfw_lower(&run->sink->allocator, path,
+      local_tolerance(run, map), &lowered);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  if (keep) {
+    *keep = lowered;
+    return GSHSCENE_OK;
+  }
+  gpdfw_path(content(run), lowered, apply ? map : NULL);
+  gshgeom_path_destroy(lowered);
+  return GSHSCENE_OK;
+}
+
+/* A resource's outline: its path, or a glyph run's placed outlines.  `owned`
+ * is what to destroy. */
+static GSHSCENE_Result outline_of(Gpdfw_Run * run,
+    const GSHSCENE_Resource * resource, const GSHGEOM_Path ** out,
+    GSHGEOM_Path ** owned) {
+  *owned = NULL;
+  *out = gshscene_resource_path(resource);
+  if (*out) {
+    return GSHSCENE_OK;
+  }
+  GSHSCENE_Glyph_Run glyphs;
+  if (gshscene_resource_kind(resource) != GSHSCENE_RESOURCE_GLYPH_RUN ||
+      gshscene_resource_glyph_run(resource, &glyphs) != GSHSCENE_OK ||
+      glyphs.source != GSHSCENE_GLYPHS_FROM_OUTLINES) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  GSHSCENE_Glyph_Note * notes = run->sink->allocator.calloc_fn(
+      run->sink->allocator.ctx, glyphs.glyph_count ? glyphs.glyph_count : 1,
+      sizeof *notes);
+  if (!notes) {
+    return GSHSCENE_ERR_OOM;
+  }
+  GSHSCENE_Result result = gshscene_glyph_run_centerline(
+      resource, &run->sink->allocator, NULL, owned, notes);
+  run->sink->allocator.free_fn(run->sink->allocator.ctx, notes);
+  *out = *owned;
+  return result;
+}
+
+static double channel(double value) {
+  return value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+}
+
+/* A paint's color as sRGB, which is what DeviceRGB is taken to be. */
+static GSHSCENE_Result paint_rgba(
+    Gpdfw_Run * run, const GSHSCENE_Paint * paint, double rgba[4]) {
+  GSHSCENE_Color color;
+  GSHSCENE_Result result = gshscene_paint_resolve(
+      paint, &run->foreground, run->palette, &color);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  memcpy(rgba, color.rgba, sizeof color.rgba);
+  if (!gshscene_color_space_is_target(&color.space) &&
+      !(color.space.primaries == GCOL_PRIMARIES_SRGB &&
+          color.space.transfer == GCOL_TRANSFER_SRGB)) {
+    GCOL_Color_Info from;
+    GCOL_Color_Info to;
+    memset(&from, 0, sizeof from);
+    memset(&to, 0, sizeof to);
+    if (!gcol_color_info_set_gamut(&from, color.space.primaries) ||
+        !gcol_color_info_set_gamut(&to, GCOL_PRIMARIES_SRGB)) {
+      return GSHSCENE_ERR_REFUSED;
+    }
+    from.transfer = color.space.transfer;
+    from.gamma_value = color.space.gamma;
+    to.transfer = GCOL_TRANSFER_SRGB;
+    GCOL_Transform * transform = NULL;
+    GCOL_Result made = gcol_transform_create(&run->sink->allocator, &from, &to,
+        GCOL_INTENT_RELATIVE_COLORIMETRIC, 0, &transform);
+    if (made != GCOL_OK) {
+      return made == GCOL_ERR_OOM ? GSHSCENE_ERR_OOM : GSHSCENE_ERR_REFUSED;
+    }
+    GCOL_Sample_Layout layout;
+    memset(&layout, 0, sizeof layout);
+    layout.type = GCOL_SAMPLE_FLOAT64;
+    layout.channel_count = 3;
+    double converted[3];
+    made = gcol_transform_apply(
+        transform, &layout, color.rgba, &layout, converted, 1);
+    gcol_transform_free(transform);
+    if (made != GCOL_OK) {
+      return GSHSCENE_ERR_REFUSED;
+    }
+    memcpy(rgba, converted, sizeof converted);
+  }
+  for (int i = 0; i < 4; i++) {
+    rgba[i] = channel(rgba[i]);
+  }
+  return GSHSCENE_OK;
+}
+
+static void write_color(
+    Gpdfw_Run * run, const double rgba[4], const char * operator_name) {
+  for (int i = 0; i < 3; i++) {
+    gpdfw_number(content(run), rgba[i], 6);
+  }
+  gpdfw_text(content(run), operator_name);
+}
+
+static int solid(const GSHSCENE_Paint * paint) {
+  return paint->kind == GSHSCENE_PAINT_SOLID ||
+      paint->kind == GSHSCENE_PAINT_FOREGROUND ||
+      paint->kind == GSHSCENE_PAINT_PALETTE;
+}
+
+static GSHSCENE_Reason paint_reason(const GSHSCENE_Paint * paint) {
+  switch (paint->kind) {
+  case GSHSCENE_PAINT_GRADIENT:
+    return GSHSCENE_REASON_GRADIENT;
+  case GSHSCENE_PAINT_IMAGE:
+    return GSHSCENE_REASON_IMAGE;
+  case GSHSCENE_PAINT_PATTERN:
+    return GSHSCENE_REASON_PATTERN;
+  case GSHSCENE_PAINT_HATCH:
+    return GSHSCENE_REASON_HATCH;
+  default:
+    return GSHSCENE_REASON_PALETTE_ENTRY;
+  }
+}
+
+static const char * fill_operator(GSHGEOM_Fill_Rule rule) {
+  return rule == GSHGEOM_FILL_EVEN_ODD ? "f*\n" : "f\n";
+}
+
+/* Fill a path, already known to be drawable, in one color. */
+static GSHSCENE_Result fill_path(Gpdfw_Run * run, const GSHGEOM_Path * path,
+    const GSHGEOM_Map * map, GSHGEOM_Fill_Rule rule, const double rgba[4]) {
+  if (gshgeom_path_element_count(path) == 0) {
+    return GSHSCENE_OK;
+  }
+  GSHSCENE_Result result = GSHSCENE_OK;
+  gpdfw_text(content(run), "q\n");
+  if (rgba[3] < 1.0) {
+    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);
+  }
+  if (result == GSHSCENE_OK) {
+    write_color(run, rgba, "rg\n");
+    result = write_path(run, path, map, 1, NULL);
+    gpdfw_text(content(run), fill_operator(rule));
+  }
+  gpdfw_text(content(run), "Q\n");
+  return result;
+}
+
+static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const size_t * chain, size_t count) {
+  if (gshscene_paint_notice(
+          item, run->maps, count - 1, &gshscene_job_request(run->job)->target->map)) {
+    return GSHSCENE_OK;
+  }
+  if (!solid(&item->paint)) {
+    return refuse_here(run, item, chain, count, paint_reason(&item->paint));
+  }
+  double rgba[4];
+  GSHSCENE_Result result = paint_rgba(run, &item->paint, rgba);
+  if (result != GSHSCENE_OK) {
+    return result == GSHSCENE_ERR_OOM
+        ? result
+        : refuse_here(run, item, chain, count, GSHSCENE_REASON_PALETTE_ENTRY);
+  }
+  GSHGEOM_Map map;
+  const GSHGEOM_Path * path = NULL;
+  GSHGEOM_Path * owned = NULL;
+  result = unit_map(run, item, count, &map);
+  if (result == GSHSCENE_OK) {
+    result = outline_of(run, item->resource, &path, &owned);
+  }
+  if (result == GSHSCENE_OK) {
+    result = fill_path(run, path, &map, item->fill_rule, rgba);
+  }
+  gshgeom_path_destroy(owned);
+  if (result == GSHSCENE_ERR_REFUSED || result == GSHSCENE_ERR_LIMIT) {
+    return refuse_here(run, item, chain, count,
+        result == GSHSCENE_ERR_LIMIT ? GSHSCENE_REASON_RESOURCE_LIMIT
+                                     : GSHSCENE_REASON_REGION);
+  }
+  return result;
+}
+
+static GSHSCENE_Result clip_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const size_t * chain, size_t count) {
+  GSHGEOM_Map map;
+  const GSHGEOM_Path * path = NULL;
+  GSHGEOM_Path * owned = NULL;
+  GSHSCENE_Result result = unit_map(run, item, count, &map);
+  if (result == GSHSCENE_OK) {
+    result = outline_of(run, item->resource, &path, &owned);
+  }
+  if (result == GSHSCENE_OK) {
+    gpdfw_text(content(run), "q\n");
+    if (gshgeom_path_element_count(path) == 0) {
+      gpdfw_text(content(run), "0 0 0 0 re\n");
+    } else {
+      result = write_path(run, path, &map, 1, NULL);
+    }
+    gpdfw_text(content(run),
+        item->fill_rule == GSHGEOM_FILL_EVEN_ODD ? "W* n\n" : "W n\n");
+  }
+  gshgeom_path_destroy(owned);
+  if (result == GSHSCENE_ERR_REFUSED || result == GSHSCENE_ERR_LIMIT) {
+    return refuse_here(run, item, chain, count,
+        result == GSHSCENE_ERR_LIMIT ? GSHSCENE_REASON_RESOURCE_LIMIT
+                                     : GSHSCENE_REASON_REGION);
+  }
+  return result;
+}
+
+/* ---- Strokes ----------------------------------------------------------- */
+
+/* Whether a subpath that draws something never leaves its start. */
+static int has_dot(const GSHGEOM_Path * path) {
+  size_t count = gshgeom_path_element_count(path);
+  GSHGEOM_Point start = {0, 0, 0};
+  int draws = 0;
+  int extent = 0;
+  int dot = 0;
+  for (size_t i = 0; i <= count; i++) {
+    GSHGEOM_Element element;
+    int have = i < count && gshgeom_path_element(path, i, &element) == GSHGEOM_OK;
+    if (!have || element.verb == GSHGEOM_VERB_MOVE) {
+      dot = dot || (draws && !extent);
+      if (!have) {
+        break;
+      }
+      start = element.curve.p[0];
+      draws = 0;
+      extent = 0;
+      continue;
+    }
+    draws = 1;
+    int points = element.verb == GSHGEOM_VERB_CUBIC ? 4 : 2;
+    for (int k = 1; k < points; k++) {
+      extent = extent || element.curve.p[k].x != start.x ||
+          element.curve.p[k].y != start.y;
+    }
+  }
+  return dot;
+}
+
+/* A lowered path's subpaths as PDF must be given them to draw what the style
+ * says: a subpath of zero length is left out, or written as the one-point line
+ * that PDF draws as a dot with a round cap. */
+static void write_centerline(Gpdfw_Run * run, const GSHGEOM_Path * path,
+    const GSHGEOM_Map * map, int dots) {
+  size_t count = gshgeom_path_element_count(path);
+  GSHGEOM_Path * one = NULL;
+  size_t first = 0;
+  while (first < count) {
+    size_t end = first + 1;
+    GSHGEOM_Element element;
+    while (end < count) {
+      if (gshgeom_path_element(path, end, &element) != GSHGEOM_OK ||
+          element.verb == GSHGEOM_VERB_MOVE) {
+        break;
+      }
+      end++;
+    }
+    GSHGEOM_Element move;
+    if (gshgeom_path_element(path, first, &move) != GSHGEOM_OK) {
+      content(run)->failed = GSHSCENE_ERR_INTERNAL;
+      break;
+    }
+    int extent = 0;
+    int draws = 0;
+    for (size_t i = first + 1; i < end; i++) {
+      if (gshgeom_path_element(path, i, &element) != GSHGEOM_OK) {
+        continue;
+      }
+      draws = 1;
+      int points = element.verb == GSHGEOM_VERB_CUBIC ? 4 : 2;
+      for (int k = 1; k < points; k++) {
+        extent = extent || element.curve.p[k].x != move.curve.p[0].x ||
+            element.curve.p[k].y != move.curve.p[0].y;
+      }
+    }
+    if (extent) {
+      if (gshgeom_path_create(&run->sink->allocator, NULL, 2, &one) !=
+          GSHGEOM_OK) {
+        content(run)->failed = GSHSCENE_ERR_OOM;
+        break;
+      }
+      GSHGEOM_Result made = gshgeom_path_move_to(one, move.curve.p[0]);
+      for (size_t i = first + 1; i < end && made == GSHGEOM_OK; i++) {
+        if (gshgeom_path_element(path, i, &element) != GSHGEOM_OK) {
+          continue;
+        }
+        if (element.verb == GSHGEOM_VERB_LINE) {
+          made = gshgeom_path_line_to(one, element.curve.p[1]);
+        } else if (element.verb == GSHGEOM_VERB_CUBIC) {
+          made = gshgeom_path_cubic_to(
+              one, element.curve.p[1], element.curve.p[2], element.curve.p[3]);
+        } else {
+          made = gshgeom_path_close(one);
+        }
+      }
+      if (made != GSHGEOM_OK) {
+        content(run)->failed = geometry(made);
+      } else {
+        gpdfw_path(content(run), one, map);
+      }
+      gshgeom_path_destroy(one);
+      one = NULL;
+    } else if (draws && dots) {
+      GSHGEOM_Point p = move.curve.p[0];
+      if (map && gshgeom_map_apply_point(map, p, &p) != GSHGEOM_OK) {
+        content(run)->failed = GSHSCENE_ERR_LIMIT;
+        break;
+      }
+      for (int i = 0; i < 2; i++) {
+        gpdfw_number(content(run), p.x, 6);
+        gpdfw_number(content(run), p.y, 6);
+        gpdfw_text(content(run), i == 0 ? "m\n" : "l\n");
+      }
+    }
+    first = end;
+  }
+}
+
+/* The stroke as PDF's own operators. */
+static GSHSCENE_Result stroke_native(Gpdfw_Run * run,
+    const GSHSCENE_Stroke_Style * style, const GSHGEOM_Path * path,
+    const GSHGEOM_Map * map, const double rgba[4]) {
+  int device = style->width_space == GSHSCENE_STROKE_WIDTH_DEVICE;
+  double scale = device
+      ? gshscene_stroke_pixel_size(gshscene_job_request(run->job)->target->unit)
+      : 1.0;
+  GSHGEOM_Path * lowered = NULL;
+  GSHSCENE_Result result = write_path(run, path, map, 0, &lowered);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  gpdfw_text(content(run), "q\n");
+  if (rgba[3] < 1.0) {
+    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);
+  }
+  if (result == GSHSCENE_OK) {
+    static const char * const caps[3] = {"0 J\n", "1 J\n", "2 J\n"};
+    static const char * const joins[3] = {"0 j\n", "1 j\n", "2 j\n"};
+    write_color(run, rgba, "RG\n");
+    if (!device) {
+      gpdfw_matrix(content(run), map);
+    }
+    gpdfw_number(content(run), style->width * scale, 6);
+    gpdfw_text(content(run), "w\n");
+    gpdfw_text(content(run), caps[style->cap]);
+    gpdfw_text(content(run), joins[style->join]);
+    gpdfw_number(content(run), style->miter_limit, 6);
+    gpdfw_text(content(run), "M\n");
+    if (style->dash_count) {
+      double period = 0.0;
+      gpdfw_text(content(run), "[");
+      for (size_t i = 0; i < style->dash_count; i++) {
+        gpdfw_number(content(run), style->dashes[i] * scale, 6);
+        period += style->dashes[i];
+      }
+      if (style->dash_count % 2) {
+        period *= 2.0;
+      }
+      /* PDF takes no negative phase. */
+      double phase = gmath_fmod(style->dash_offset, period);
+      if (phase < 0.0) {
+        phase += period;
+      }
+      gpdfw_text(content(run), "] ");
+      gpdfw_number(content(run), phase * scale, 6);
+      gpdfw_text(content(run), "d\n");
+    }
+    int dots = style->degenerate == GSHSCENE_STROKE_DEGENERATE_DRAW &&
+        style->cap == GSHSCENE_STROKE_CAP_ROUND;
+    write_centerline(run, lowered, device ? map : NULL, dots);
+    gpdfw_text(content(run), "S\n");
+  }
+  gpdfw_text(content(run), "Q\n");
+  gshgeom_path_destroy(lowered);
+  return result;
+}
+
+/* The stroke as the filled outline of its region. */
+static GSHSCENE_Result stroke_outline(Gpdfw_Run * run,
+    const GSHSCENE_Item * item, const GSHGEOM_Path * path,
+    const GSHGEOM_Map * map, const double rgba[4], size_t count) {
+  GSHGEOM_Stroke stroke;
+  GSHSCENE_Result result =
+      gshscene_resource_stroke_geometry(item->style, &stroke);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  double * dashes = NULL;
+  if (stroke.width_space == GSHGEOM_STROKE_WIDTH_DEVICE) {
+    double pixel = gshscene_stroke_pixel_size(
+        gshscene_job_request(run->job)->target->unit);
+    stroke.width *= pixel;
+    stroke.dash_offset *= pixel;
+    if (stroke.dash_count) {
+      dashes = run->sink->allocator.malloc_fn(
+          run->sink->allocator.ctx, stroke.dash_count * sizeof *dashes);
+      if (!dashes) {
+        return GSHSCENE_ERR_OOM;
+      }
+      for (size_t i = 0; i < stroke.dash_count; i++) {
+        dashes[i] = stroke.dashes[i] * pixel;
+      }
+      stroke.dashes = dashes;
+    }
+  }
+  double tolerance = run->sink->config.tolerance / top(run)->scaling;
+  tolerance = tolerance < GSHGEOM_STROKE_CURVES_MIN_TOLERANCE
+      ? GSHGEOM_STROKE_CURVES_MIN_TOLERANCE
+      : tolerance > GSHGEOM_STROKE_CURVES_MAX_TOLERANCE
+      ? GSHGEOM_STROKE_CURVES_MAX_TOLERANCE
+      : tolerance;
+  GSHGEOM_Stroke_Curves * outline = NULL;
+  result = geometry(gshgeom_stroke_curves_expand(path, &stroke, map, tolerance,
+      GSHGEOM_STROKE_CURVES_CUBIC, &run->sink->allocator, NULL, &outline));
+  if (dashes) {
+    run->sink->allocator.free_fn(run->sink->allocator.ctx, dashes);
+  }
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  const GSHGEOM_Path * body = gshgeom_stroke_curves_body(outline);
+  const GSHGEOM_Path * aligned = gshgeom_stroke_curves_aligned(outline);
+  const GSHGEOM_Path * clip = gshgeom_stroke_curves_clip(outline);
+  int drawn = gshgeom_stroke_curves_status(outline) == GSHGEOM_STROKE_DRAWN;
+  int complement = gshgeom_stroke_curves_clip_complement(outline);
+  GSHGEOM_Fill_Rule rule = gshgeom_stroke_curves_clip_rule(outline);
+  if (!drawn) {
+    gshgeom_stroke_curves_destroy(outline);
+    return GSHSCENE_OK;
+  }
+  int clipped = aligned && clip && gshgeom_path_element_count(aligned);
+  if (clipped && complement && rule != GSHGEOM_FILL_EVEN_ODD) {
+    /* PDF clips to the inside of a path, and outside of it is stated only by
+     * even-odd. */
+    gshgeom_stroke_curves_destroy(outline);
+    return GSHSCENE_ERR_REFUSED;
+  }
+
+  double paint[4] = {rgba[0], rgba[1], rgba[2], rgba[3]};
+  int grouped = clipped && paint[3] < 1.0;
+  if (grouped) {
+    /* The two parts are one region: a translucent paint must not fall twice
+     * where they meet. */
+    result = frame_push(run, count, top(run)->base);
+    if (result == GSHSCENE_OK) {
+      Gpdfw_Frame * frame = top(run);
+      frame->scaling = run->frames[run->frame_count - 2].scaling;
+      frame->opacity = paint[3];
+      frame->composite = GSHSCENE_COMPOSITE_SRC_OVER;
+      frame->isolated = 1;
+      paint[3] = 1.0;
+    }
+  }
+  GSHGEOM_Map identity = run->identity;
+  if (result == GSHSCENE_OK && body) {
+    result = fill_path(run, body, &identity, GSHGEOM_FILL_NONZERO, paint);
+  }
+  if (result == GSHSCENE_OK && clipped) {
+    gpdfw_text(content(run), "q\n");
+    if (complement) {
+      gpdfw_text(content(run), "-10000000 -10000000 20000000 20000000 re\n");
+    }
+    result = write_path(run, clip, &identity, 0, NULL);
+    gpdfw_text(content(run),
+        rule == GSHGEOM_FILL_EVEN_ODD ? "W* n\n" : "W n\n");
+    if (result == GSHSCENE_OK) {
+      result = fill_path(run, aligned, &identity, GSHGEOM_FILL_NONZERO, paint);
+    }
+    gpdfw_text(content(run), "Q\n");
+  }
+  if (result == GSHSCENE_OK && grouped) {
+    result = close_group(run);
+  }
+  gshgeom_stroke_curves_destroy(outline);
+  return result;
+}
+
+static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const size_t * chain, size_t count) {
+  const GSHGEOM_Map * target = &gshscene_job_request(run->job)->target->map;
+  if (gshscene_stroke_notice(item, run->maps, count - 1, target)) {
+    return GSHSCENE_OK;
+  }
+  if (!solid(&item->paint)) {
+    return refuse_here(run, item, chain, count, paint_reason(&item->paint));
+  }
+  double rgba[4];
+  GSHSCENE_Result result = paint_rgba(run, &item->paint, rgba);
+  if (result != GSHSCENE_OK) {
+    return result == GSHSCENE_ERR_OOM
+        ? result
+        : refuse_here(run, item, chain, count, GSHSCENE_REASON_PALETTE_ENTRY);
+  }
+  GSHSCENE_Stroke_Style style;
+  result = gshscene_resource_stroke_style(item->style, &style);
+  GSHGEOM_Map map;
+  const GSHGEOM_Path * path = NULL;
+  GSHGEOM_Path * owned = NULL;
+  if (result == GSHSCENE_OK) {
+    result = unit_map(run, item, count, &map);
+  }
+  if (result == GSHSCENE_OK) {
+    result = outline_of(run, item->resource, &path, &owned);
+  }
+  if (result == GSHSCENE_OK) {
+    uint32_t required =
+        gshscene_stroke_required(item, run->maps, count - 1, target);
+    int expand = (required & ~gshscene_job_caps(run->job)->stroke_native) != 0;
+    /* PDF draws a subpath of zero length only as a round dot, and not
+     * through dashes. */
+    if (!expand && style.degenerate == GSHSCENE_STROKE_DEGENERATE_DRAW &&
+        (style.cap == GSHSCENE_STROKE_CAP_SQUARE || style.dash_count)) {
+      expand = has_dot(path);
+    }
+    result = expand
+        ? stroke_outline(run, item, path, &map, rgba, count)
+        : stroke_native(run, &style, path, &map, rgba);
+  }
+  gshgeom_path_destroy(owned);
+  if (result == GSHSCENE_ERR_REFUSED || result == GSHSCENE_ERR_LIMIT) {
+    return refuse_here(run, item, chain, count,
+        result == GSHSCENE_ERR_LIMIT ? GSHSCENE_REASON_RESOURCE_LIMIT
+                                     : GSHSCENE_REASON_STROKE_STYLE);
+  }
+  return result;
+}
+
+/* ---- Instances --------------------------------------------------------- */
+
+/* Whether a picture's content is the same wherever it is placed.  A width in
+ * device units is not: a form's matrix would scale it. */
+static int reusable(const GSHSCENE_List * list) {
+  size_t count = gshscene_list_count(list);
+  for (size_t i = 0; i < count; i++) {
+    const GSHSCENE_Item * item = NULL;
+    if (gshscene_list_item(list, i, &item) != GSHSCENE_OK) {
+      return 0;
+    }
+    if (item->kind == GSHSCENE_ITEM_STROKE) {
+      GSHSCENE_Stroke_Style style;
+      if (gshscene_resource_stroke_style(item->style, &style) != GSHSCENE_OK ||
+          style.width_space == GSHSCENE_STROKE_WIDTH_DEVICE) {
+        return 0;
+      }
+    } else if (item->kind == GSHSCENE_ITEM_INSTANCE) {
+      const GSHSCENE_List * picture =
+          gshscene_resource_picture(item->resource);
+      if (!picture || !reusable(picture)) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+static GSHSCENE_Result instance_unit(
+    Gpdfw_Run * run, const GSHSCENE_Item * item, size_t count) {
+  const GSHSCENE_List * picture = gshscene_resource_picture(item->resource);
+  if (!picture || !reusable(picture)) {
+    return GSHSCENE_OK; /* The walk goes in, and writes it in place. */
+  }
+  GSHGEOM_Map placement;
+  GSHSCENE_Result result = unit_map(run, item, count, &placement);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  double scaling = stretch(&placement) * top(run)->scaling;
+  if (!(scaling > 0.0)) {
+    return GSHSCENE_OK;
+  }
+  /* The curves of a form are as fine as its largest placement so far needs, in
+   * steps of a factor of four. */
+  int scale = 0;
+  for (double s = 1.0; s < scaling && scale < 32; s *= 4.0) {
+    scale++;
+  }
+  uint64_t key = gshscene_resource_id(item->resource);
+  for (size_t i = 0; i < run->form_count; i++) {
+    if (run->forms[i].picture == key && run->forms[i].scale == scale) {
+      gpdfw_text(content(run), "q\n");
+      gpdfw_matrix(content(run), &placement);
+      result = draw_form(run, i);
+      gpdfw_text(content(run), "Q\n");
+      skip_begin(run, item, count);
+      return result;
+    }
+  }
+  result = frame_push(run, count, count);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  Gpdfw_Frame * frame = top(run);
+  frame->is_form = 1;
+  frame->picture = key;
+  frame->scale = scale;
+  frame->placement = placement;
+  frame->scaling = scaling;
+  return GSHSCENE_OK;
+}
+
+/* ---- The walk ---------------------------------------------------------- */
+
+static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const size_t * chain, size_t count) {
+  /* A picture ends where the walk comes back out of it. */
+  while (run->frame_count > 1 && top(run)->is_form && count <= top(run)->level) {
+    GSHSCENE_Result result = close_picture(run);
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+  }
+  if (skip_step(run, item, count)) {
+    return GSHSCENE_OK;
+  }
+  GSHSCENE_Result result = instance_maps(run, count);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  GSHSCENE_Disposition disposition = gshscene_caps_disposition(
+      gshscene_job_caps(run->job), item, run->maps, count - 1,
+      &gshscene_job_request(run->job)->target->map,
+      gshscene_job_target_space(run->job), run->palette);
+  if (item->kind == GSHSCENE_ITEM_PLACEHOLDER) {
+    return GSHSCENE_OK; /* The plan wrote the entry. */
+  }
+  if (disposition.entry_class == GSHSCENE_ENTRY_REFUSED) {
+    skip_begin(run, item, count);
+    return GSHSCENE_OK;
+  }
+  switch (item->kind) {
+  case GSHSCENE_ITEM_FILL:
+    return fill_unit(run, item, chain, count);
+  case GSHSCENE_ITEM_STROKE:
+    return stroke_unit(run, item, chain, count);
+  case GSHSCENE_ITEM_CLIP_PUSH:
+    return clip_unit(run, item, chain, count);
+  case GSHSCENE_ITEM_CLIP_POP:
+    gpdfw_text(content(run), "Q\n");
+    return GSHSCENE_OK;
+  case GSHSCENE_ITEM_GROUP_PUSH: {
+    double scaling = top(run)->scaling;
+    result = frame_push(run, count, top(run)->base);
+    if (result == GSHSCENE_OK) {
+      Gpdfw_Frame * frame = top(run);
+      frame->scaling = scaling;
+      frame->opacity = item->group.opacity;
+      frame->composite = item->group.composite;
+      frame->isolated =
+          item->group.isolation == GSHSCENE_ISOLATION_ISOLATED;
+      frame->knockout = item->group.knockout != 0;
+    }
+    return result;
+  }
+  case GSHSCENE_ITEM_GROUP_POP:
+    return run->frame_count > 1 ? close_group(run) : GSHSCENE_ERR_INTERNAL;
+  case GSHSCENE_ITEM_INSTANCE:
+    return instance_unit(run, item, count);
+  default:
+    return GSHSCENE_ERR_INTERNAL;
+  }
+}
+
+/* ---- The job ----------------------------------------------------------- */
+
+typedef struct {
+  const GSHSCENE_Writer * writer;
+  GSHSCENE_Result failed;
+} Gpdfw_Stream;
+
+static GPDF_Result stream_write(
+    void * context, const void * bytes, size_t length) {
+  Gpdfw_Stream * stream = context;
+  stream->failed =
+      stream->writer->write(stream->writer->ctx, bytes, length);
+  return stream->failed == GSHSCENE_OK ? GPDF_OK : GPDF_ERR_IO;
+}
+
+static double points_per_unit(uint32_t unit_of_target) {
+  switch (unit_of_target) {
+  case GSHSCENE_UNIT_PIXEL:
+    return 0.75;
+  case GSHSCENE_UNIT_INCH:
+    return 72.0;
+  case GSHSCENE_UNIT_MILLIMETER:
+    return 72.0 / 25.4;
+  default:
+    return 1.0;
+  }
+}
+
+/* The page, from the finished first frame. */
+static GSHSCENE_Result finish_page(Gpdfw_Run * run) {
+  while (run->frame_count > 1 && top(run)->is_form) {
+    GSHSCENE_Result result = close_picture(run);
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+  }
+  if (run->frame_count != 1) {
+    return GSHSCENE_ERR_INTERNAL;
+  }
+  Gpdfw_Frame * page = top(run);
+  if (page->content.failed != GSHSCENE_OK) {
+    return page->content.failed;
+  }
+  double unit_size =
+      points_per_unit(gshscene_job_request(run->job)->target->unit);
+  double width = run->sink->config.width * unit_size;
+  double height = run->sink->config.height * unit_size;
+
+  Gpdfw_Buffer whole = {0};
+  whole.allocator = &run->sink->allocator;
+  whole.limit = page->content.limit + 256;
+  /* The list's y is down and a page's is up. */
+  gpdfw_number(&whole, unit_size, 9);
+  gpdfw_text(&whole, "0 0 ");
+  gpdfw_number(&whole, -unit_size, 9);
+  gpdfw_text(&whole, "0 ");
+  gpdfw_number(&whole, height, 6);
+  gpdfw_text(&whole, "cm\n");
+  if (page->content.length) {
+    char * grown = run->sink->allocator.realloc_fn(run->sink->allocator.ctx,
+        whole.data, whole.length + page->content.length);
+    if (grown) {
+      whole.data = grown;
+      whole.capacity = whole.length + page->content.length;
+      memcpy(grown + whole.length, page->content.data, page->content.length);
+      whole.length = whole.capacity;
+    } else {
+      whole.failed = GSHSCENE_ERR_OOM;
+    }
+  }
+  GSHSCENE_Result result = whole.failed;
+  const GPDF_Object * used = NULL;
+  if (result == GSHSCENE_OK) {
+    result = resources(run, page, &used);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_add_page(run->document, width, height, whole.data,
+        whole.length, used, run->transparency != 0);
+  }
+  gpdfw_free(&whole);
+  if (result != GSHSCENE_OK || run->sink->config.document) {
+    return result;
+  }
+  GPDF_SaveOptions options;
+  memset(&options, 0, sizeof options);
+  options.mode = GPDF_SAVE_REWRITE;
+  options.compress_streams = !run->sink->config.uncompressed;
+  options.structure = run->sink->config.uncompressed ? GPDF_STRUCTURE_TABLE
+                                                     : GPDF_STRUCTURE_AUTO;
+  Gpdfw_Stream stream = {
+      gshscene_job_request(run->job)->target->surface, GSHSCENE_OK};
+  result = gpdfw_result(
+      gpdf_doc_save(run->document->doc, &options, stream_write, &stream));
+  return stream.failed != GSHSCENE_OK ? stream.failed : result;
+}
+
+static void run_free(Gpdfw_Run * run) {
+  const GPDF_Allocator a = run->sink->allocator;
+  while (run->frame_count) {
+    frame_free(run, &run->frames[--run->frame_count]);
+  }
+  void * owned[] = {run->frames, run->states, run->forms, run->maps,
+      run->walk_memory, run->stop};
+  for (size_t i = 0; i < sizeof owned / sizeof owned[0]; i++) {
+    if (owned[i]) {
+      a.free_fn(a.ctx, owned[i]);
+    }
+  }
+  gpdfw_document_clear(&run->own);
+  a.free_fn(a.ctx, run);
+}
+
+static void finish(Gpdfw_Run * run, GSHSCENE_Result result) {
+  /* A cancelled or refused render writes nothing: a page is whole or not at
+   * all. */
+  if (result == GSHSCENE_OK) {
+    result = finish_page(run);
+  }
+  GSHSCENE_Job * job = run->job;
+  const char * reason = result == GSHSCENE_OK ? NULL
+      : result == GSHSCENE_ERR_CANCELLED ? "cancelled between units"
+      : result == GSHSCENE_ERR_REFUSED   ? "strict: refused while drawing"
+      : result == GSHSCENE_ERR_IO        ? "the stream refused a write"
+                                         : "the PDF sink failed";
+  size_t stop[64];
+  size_t stop_count = run->stop_count < 64 ? run->stop_count : 64;
+  memcpy(stop, run->stop, stop_count * sizeof *stop);
+  run_free(run);
+  gshscene_job_complete(job, result, stop, stop_count, reason);
+}
+
+static GSHSCENE_Result run_init(Gpdfw_Run * run) {
+  const GPDF_Allocator * a = &run->sink->allocator;
+  const GSHSCENE_Render_Request * request = gshscene_job_request(run->job);
+  run->document = run->sink->config.document;
+  if (!run->document) {
+    GSHSCENE_Result made = gpdfw_document_init(&run->own, a);
+    if (made != GSHSCENE_OK) {
+      return made;
+    }
+    run->document = &run->own;
+  }
+  size_t bytes = gshscene_expansion_bytes(request->list);
+  run->walk_memory = a->malloc_fn(a->ctx, bytes ? bytes : 1);
+  if (!run->walk_memory ||
+      gshscene_expansion_init(
+          &run->walk, request->list, run->walk_memory, bytes) != GSHSCENE_OK) {
+    return GSHSCENE_ERR_OOM;
+  }
+  run->maps = a->calloc_fn(a->ctx, run->walk.capacity + 1, sizeof *run->maps);
+  run->stop = a->calloc_fn(a->ctx, run->walk.capacity + 1, sizeof *run->stop);
+  if (!run->maps || !run->stop) {
+    return GSHSCENE_ERR_OOM;
+  }
+  if (gshgeom_map_identity(2, &run->identity) != GSHGEOM_OK) {
+    return GSHSCENE_ERR_INTERNAL;
+  }
+  run->target_map =
+      request->target->map.dim ? request->target->map : run->identity;
+  gshscene_color_init(&run->foreground);
+  GSHSCENE_Result result =
+      gshscene_list_foreground(request->list, &run->foreground);
+  run->palette = gshscene_list_palette(request->list);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  return frame_push(run, 0, 0);
+}
+
+static GSHSCENE_Result op_caps(void * impl, const GSHSCENE_Target * target,
+    GSHSCENE_Sink_Caps * out) {
+  (void)impl;
+  if (target->kind != GSHSCENE_TARGET_STREAM) {
+    return GSHSCENE_ERR_UNSUPPORTED;
+  }
+  memset(out, 0, sizeof *out);
+  out->item_kinds = (UINT32_C(1) << GSHSCENE_ITEM_FILL) |
+      (UINT32_C(1) << GSHSCENE_ITEM_CLIP_PUSH) |
+      (UINT32_C(1) << GSHSCENE_ITEM_CLIP_POP) |
+      (UINT32_C(1) << GSHSCENE_ITEM_GROUP_PUSH) |
+      (UINT32_C(1) << GSHSCENE_ITEM_GROUP_POP) |
+      (UINT32_C(1) << GSHSCENE_ITEM_INSTANCE) |
+      (UINT32_C(1) << GSHSCENE_ITEM_STROKE);
+  for (uint32_t op = 0; op < GSHSCENE_COMPOSITE_COUNT; op++) {
+    if (blend_name(op)) {
+      out->composites |= UINT32_C(1) << op;
+    }
+  }
+  out->stroke_native = GSHSCENE_STROKE_NATIVE_JOIN_MITER |
+      GSHSCENE_STROKE_NATIVE_JOIN_ROUND | GSHSCENE_STROKE_NATIVE_JOIN_BEVEL |
+      GSHSCENE_STROKE_NATIVE_CAP_BUTT | GSHSCENE_STROKE_NATIVE_CAP_ROUND |
+      GSHSCENE_STROKE_NATIVE_CAP_SQUARE | GSHSCENE_STROKE_NATIVE_WIDTH_LOCAL |
+      GSHSCENE_STROKE_NATIVE_WIDTH_LOCAL_ANISOTROPIC |
+      GSHSCENE_STROKE_NATIVE_WIDTH_DEVICE | GSHSCENE_STROKE_NATIVE_DASH |
+      GSHSCENE_STROKE_NATIVE_DEGENERATE_DRAW;
+  out->flags = GSHSCENE_CAP_CAN_BLOCK | GSHSCENE_CAP_CLIP_AA |
+      GSHSCENE_CAP_STROKE_EXPAND | GSHSCENE_CAP_GROUP_NON_ISOLATED |
+      GSHSCENE_CAP_GROUP_KNOCKOUT;
+  out->cancel_unit = GSHSCENE_CANCEL_BETWEEN_UNITS;
+  out->cancel_work_bound = 1;
+  out->work_measure = "units";
+  return GSHSCENE_OK;
+}
+
+static GSHSCENE_Result op_begin(void * impl, GSHSCENE_Job * job) {
+  Gpdfw_Sink * sink = impl;
+  Gpdfw_Run * run = sink->allocator.calloc_fn(
+      sink->allocator.ctx, 1, sizeof *run);
+  if (!run) {
+    return GSHSCENE_ERR_OOM;
+  }
+  run->sink = sink;
+  run->job = job;
+  GSHSCENE_Result result = run_init(run);
+  if (result != GSHSCENE_OK) {
+    run_free(run);
+    return result;
+  }
+  const GSHSCENE_Item * item;
+  const size_t * chain;
+  size_t count;
+  while (gshscene_expansion_next(&run->walk, &item, &chain, &count)) {
+    gshscene_job_work(job, 1);
+    result = unit(run, item, chain, count);
+    if (result == GSHSCENE_OK) {
+      result = content(run)->failed;
+    }
+    if (result != GSHSCENE_OK) {
+      break;
+    }
+    run->processed++;
+    if (gshscene_job_unit(job, run->processed, 0)) {
+      result = GSHSCENE_ERR_CANCELLED;
+      break;
+    }
+  }
+  finish(run, result);
+  return GSHSCENE_OK;
+}
+
+static void op_destroy(void * impl) {
+  Gpdfw_Sink * sink = impl;
+  GPDF_Allocator a = sink->allocator;
+  a.free_fn(a.ctx, sink);
+}
+
+GSHSCENE_Result gpdfw_sink_create(const GPDF_Allocator * allocator,
+    const GSHSCENE_Limits * limits, const Gpdfw_Config * config,
+    GSHSCENE_Sink ** out, Gpdfw_Config ** out_config) {
+  Gpdfw_Sink * sink = allocator->calloc_fn(allocator->ctx, 1, sizeof *sink);
+  if (!sink) {
+    return GSHSCENE_ERR_OOM;
+  }
+  sink->allocator = *allocator;
+  sink->config = *config;
+  GSHSCENE_Sink_Ops ops;
+  memset(&ops, 0, sizeof ops);
+  ops.name = NAME;
+  ops.caps = op_caps;
+  ops.begin = op_begin;
+  ops.destroy = op_destroy;
+  GSHSCENE_Result result =
+      gshscene_sink_create(&sink->allocator, limits, &ops, sink, out);
+  if (result != GSHSCENE_OK) {
+    op_destroy(sink);
+    return result;
+  }
+  if (out_config) {
+    *out_config = &sink->config;
+  }
+  return GSHSCENE_OK;
+}

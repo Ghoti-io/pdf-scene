@@ -1,0 +1,155 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io PDF Scene.
+ *
+ * Ghoti.io PDF Scene is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License version 3 as
+ * published by the Free Software Foundation.
+ *
+ * Ghoti.io PDF Scene is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * Display lists written as PDF pages.
+ *
+ * This half of the library includes no header of the half that reads page
+ * content.
+ *
+ * A list is in the units of its target, y down, with the page's top left corner
+ * at the origin.  Paths, strokes, fills and clips in solid colors, groups with
+ * their opacity and blend mode, and pictures placed more than once (written as
+ * form XObjects) are written as PDF operators.  A stroke PDF cannot state is
+ * written as the filled outline of the same region.  Conic arcs become cubics
+ * within the tolerance.  Gradients, images, patterns, hatches, soft masks,
+ * filters and glyphs named by a font are refused, and the render's report says
+ * so.
+ */
+
+#ifndef GHOTI_IO_GPDFSCENE_WRITE_H
+#define GHOTI_IO_GPDFSCENE_WRITE_H
+
+#include <ghoti.io/pdf-scene/macros.h>
+
+#include <ghoti.io/pdf-scene/core.h>
+#include <ghoti.io/pdf/doc.h>
+#include <ghoti.io/pdf/save.h>
+#include <ghoti.io/shape-scene/report.h>
+#include <ghoti.io/shape-scene/sink.h>
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** How far, in the list's target units, a written curve may lie from the curve
+ * it stands for, when the options give none. */
+#define GPDFSCENE_WRITE_TOLERANCE 0.01
+
+/** @brief How to write.  All zero is the default. */
+typedef struct GPDFSCENE_Write_Options {
+  /** 0 for ::GPDFSCENE_WRITE_TOLERANCE; otherwise from 2^-14 to 16. */
+  double tolerance;
+  /** Write streams as they are and objects in plain tables, so that the file
+   * can be read as text. */
+  bool uncompressed;
+  /** The most bytes of content for one page; 0 for 256 MiB. */
+  size_t max_content_bytes;
+} GPDFSCENE_Write_Options;
+
+/**
+ * Make a sink that writes a list as a PDF file of one page.
+ *
+ * It draws a ::GSHSCENE_TARGET_STREAM target and hands the file to the target's
+ * ::GSHSCENE_Writer.  The target's unit says what the list's units and the page
+ * size are: points (also the meaning of zero), pixels of 0.75 points, inches or
+ * millimeters.
+ *
+ * @param allocator For all of its memory, or NULL for the default.
+ * @param limits For the sink contract, or NULL for the defaults.
+ * @param width The page's width in target units; positive and finite.
+ * @param height Its height.
+ * @param options How to write, or NULL for the defaults.
+ * @param out Receives the sink; destroy it with gshscene_sink_destroy().
+ * @return ::GPDFSCENE_OK, ::GPDFSCENE_ERR_INVALID or ::GPDFSCENE_ERR_OOM.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_sink_create(
+    const GPDF_Allocator * allocator, const GSHSCENE_Limits * limits,
+    double width, double height, const GPDFSCENE_Write_Options * options,
+    GSHSCENE_Sink ** out);
+
+/** @brief A document being built from lists, a page each. */
+typedef struct GPDFSCENE_Writer GPDFSCENE_Writer;
+
+/**
+ * Start a document with no pages.
+ *
+ * @param allocator For all of its memory, or NULL for the default.
+ * @param options How to write, or NULL for the defaults.
+ * @param out Receives the writer; free it with gpdfscene_writer_destroy().
+ * @return ::GPDFSCENE_OK, ::GPDFSCENE_ERR_INVALID or ::GPDFSCENE_ERR_OOM.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_create(
+    const GPDF_Allocator * allocator, const GPDFSCENE_Write_Options * options,
+    GPDFSCENE_Writer ** out);
+
+/** @brief Free a writer and its document.  NULL is ignored. */
+GPDFSCENE_API void gpdfscene_writer_destroy(GPDFSCENE_Writer * writer);
+
+/**
+ * Add a page that draws a list, in points.
+ *
+ * On any result other than ::GPDFSCENE_OK no page is added.
+ *
+ * @param writer The writer.
+ * @param list A closed list.
+ * @param width The page's width in points.
+ * @param height Its height.
+ * @param flags `GSHSCENE_RENDER_STRICT`, or 0.
+ * @param report Receives what was refused or approximated, or NULL.
+ * @return ::GPDFSCENE_OK; ::GPDFSCENE_ERR_UNSUPPORTED under strict when
+ *   something was refused; ::GPDFSCENE_ERR_LIMIT, ::GPDFSCENE_ERR_OOM,
+ *   ::GPDFSCENE_ERR_INVALID or ::GPDFSCENE_ERR_INTERNAL.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_add_page(
+    GPDFSCENE_Writer * writer, const GSHSCENE_List * list, double width,
+    double height, uint32_t flags, GSHSCENE_Report * report);
+
+/**
+ * The document so far, for what this writer does not do: set its information
+ * dictionary, its metadata or its encryption.  The writer owns it, and it is
+ * valid until the writer is destroyed.
+ */
+GPDFSCENE_API GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer);
+
+/**
+ * Save the document.
+ *
+ * @param writer The writer.
+ * @param options How, or NULL for a rewrite with streams compressed as the
+ *   writer's options say.
+ * @param write Takes the bytes.
+ * @param context Passed to it.
+ * @return As gpdf_doc_save(), in this library's terms.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
+    const GPDF_SaveOptions * options, GPDF_Write write, void * context);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // GHOTI_IO_GPDFSCENE_WRITE_H

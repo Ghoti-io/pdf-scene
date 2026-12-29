@@ -1,0 +1,842 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io PDF Scene.
+ *
+ * Ghoti.io PDF Scene is free software: you can redistribute it and/or modify it under
+ * the terms of the GNU Lesser General Public License version 3 as published by
+ * the Free Software Foundation.
+ *
+ * Ghoti.io PDF Scene is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * The writer: a list written as PDF draws what the list draws.  Scenes our own
+ * reader can read are read back and drawn; every scene is also left in
+ * $GPDFSCENE_WRITE_DUMP, if set, with its own drawing, for `make write-check`
+ * to compare with other renderers.
+ */
+
+#include <ghoti.io/pdf-scene/render.h>
+#include <ghoti.io/pdf-scene/write.h>
+#include <ghoti.io/pdf/page.h>
+#include <ghoti.io/shape-cpu/shape-cpu.h>
+#include <ghoti.io/shape-geometry/arc.h>
+#include <ghoti.io/shape-geometry/map.h>
+#include <ghoti.io/shape-geometry/path.h>
+#include <ghoti.io/shape-scene/list.h>
+#include <ghoti.io/shape-scene/paint.h>
+#include <ghoti.io/shape-scene/report.h>
+#include <ghoti.io/shape-scene/resource.h>
+#include <ghoti.io/shape-scene/sink.h>
+#include <ghoti.io/shape-scene/stroke.h>
+
+#include <gtest/gtest.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace {
+
+using std::string;
+
+constexpr int WIDTH = 100;
+constexpr int HEIGHT = 80;
+constexpr int SCALE = 2;
+
+GSHGEOM_Point P(double x, double y) {
+  return GSHGEOM_Point{x, y, 0.0};
+}
+
+GSHGEOM_Map affine(double a, double b, double c, double d, double e, double f) {
+  GSHGEOM_Map m;
+  EXPECT_EQ(gshgeom_map_scale(2, 1, 1, 1, &m), GSHGEOM_OK);
+  m.m[0][0] = a;
+  m.m[1][0] = b;
+  m.m[0][1] = c;
+  m.m[1][1] = d;
+  m.t[0] = e;
+  m.t[1] = f;
+  m.kind = GSHGEOM_MAP_TRANSLATES | GSHGEOM_MAP_SCALES_NONUNIFORM;
+  return m;
+}
+
+GSHGEOM_Map move(double x, double y) {
+  GSHGEOM_Map m;
+  EXPECT_EQ(gshgeom_map_translate(2, x, y, 0, &m), GSHGEOM_OK);
+  return m;
+}
+
+GSHGEOM_Map identity() {
+  GSHGEOM_Map m;
+  gshgeom_map_identity(2, &m);
+  return m;
+}
+
+GSHSCENE_Paint rgba(double r, double g, double b, double a = 1.0) {
+  GSHSCENE_Paint paint;
+  memset(&paint, 0, sizeof paint);
+  paint.kind = GSHSCENE_PAINT_SOLID;
+  paint.rgba[0] = r;
+  paint.rgba[1] = g;
+  paint.rgba[2] = b;
+  paint.rgba[3] = a;
+  return paint;
+}
+
+/** A list under construction, with its store. */
+struct Scene {
+  GSHSCENE_Store * store = nullptr;
+  GSHSCENE_List * list = nullptr;
+  std::vector<const GSHSCENE_Resource *> held;
+
+  Scene() {
+    EXPECT_EQ(gshscene_store_create(nullptr, nullptr, &store), GSHSCENE_OK);
+    EXPECT_EQ(
+        gshscene_list_create(nullptr, nullptr, store, &list), GSHSCENE_OK);
+  }
+  ~Scene() {
+    gshscene_list_destroy(list);
+    for (const GSHSCENE_Resource * r : held) {
+      gshscene_resource_release(r);
+    }
+    gshscene_store_destroy(store);
+  }
+
+  const GSHSCENE_Resource * path(
+      const std::function<void(GSHGEOM_Path *)> & build) {
+    GSHGEOM_Path * p = nullptr;
+    EXPECT_EQ(gshgeom_path_create(nullptr, nullptr, 2, &p), GSHGEOM_OK);
+    build(p);
+    const GSHSCENE_Resource * r = nullptr;
+    EXPECT_EQ(gshscene_store_intern_path(store, p, &r), GSHSCENE_OK);
+    gshgeom_path_destroy(p);
+    held.push_back(r);
+    return r;
+  }
+  const GSHSCENE_Resource * box(double x, double y, double w, double h) {
+    return path([&](GSHGEOM_Path * p) {
+      gshgeom_path_move_to(p, P(x, y));
+      gshgeom_path_line_to(p, P(x + w, y));
+      gshgeom_path_line_to(p, P(x + w, y + h));
+      gshgeom_path_line_to(p, P(x, y + h));
+      gshgeom_path_close(p);
+    });
+  }
+  const GSHSCENE_Resource * style(
+      const std::function<void(GSHSCENE_Stroke_Style &)> & set) {
+    GSHSCENE_Stroke_Style s;
+    gshscene_stroke_style_init(&s);
+    set(s);
+    const GSHSCENE_Resource * r = nullptr;
+    EXPECT_EQ(
+        gshscene_store_intern_stroke_style(store, &s, &r), GSHSCENE_OK);
+    held.push_back(r);
+    return r;
+  }
+  void fill(const GSHSCENE_Resource * r, const GSHSCENE_Paint & paint,
+      const GSHGEOM_Map & map = identity(),
+      GSHGEOM_Fill_Rule rule = GSHGEOM_FILL_NONZERO) {
+    EXPECT_EQ(gshscene_list_fill(list, r, &map, rule, &paint, 0, 0),
+        GSHSCENE_OK);
+  }
+  void stroke(const GSHSCENE_Resource * line, const GSHSCENE_Resource * s,
+      const GSHSCENE_Paint & paint, const GSHGEOM_Map & map = identity()) {
+    EXPECT_EQ(gshscene_list_stroke(list, line, s, &map, &paint, 0, 0),
+        GSHSCENE_OK);
+  }
+  void clip(const GSHSCENE_Resource * r,
+      GSHGEOM_Fill_Rule rule = GSHGEOM_FILL_NONZERO) {
+    GSHGEOM_Map map = identity();
+    EXPECT_EQ(
+        gshscene_list_clip_push(list, r, &map, rule, 0, 0), GSHSCENE_OK);
+  }
+  void unclip() {
+    EXPECT_EQ(gshscene_list_clip_pop(list), GSHSCENE_OK);
+  }
+  void group(double opacity, GSHSCENE_Composite op = GSHSCENE_COMPOSITE_SRC_OVER) {
+    GSHSCENE_Group g;
+    memset(&g, 0, sizeof g);
+    g.opacity = opacity;
+    g.composite = op;
+    EXPECT_EQ(gshscene_list_group_push(list, &g, 0, 0), GSHSCENE_OK);
+  }
+  void ungroup() {
+    EXPECT_EQ(gshscene_list_group_pop(list), GSHSCENE_OK);
+  }
+  /** Close `picture`'s list and keep it as a picture of this scene's store. */
+  const GSHSCENE_Resource * picture(
+      const std::function<void(Scene &)> & build) {
+    Scene inner;
+    gshscene_list_destroy(inner.list);
+    gshscene_store_destroy(inner.store);
+    inner.store = store;
+    EXPECT_EQ(gshscene_list_create(nullptr, nullptr, store, &inner.list),
+        GSHSCENE_OK);
+    build(inner);
+    EXPECT_EQ(gshscene_list_close(inner.list), GSHSCENE_OK);
+    const GSHSCENE_Resource * r = nullptr;
+    EXPECT_EQ(
+        gshscene_store_intern_picture(store, inner.list, &r), GSHSCENE_OK);
+    gshscene_list_destroy(inner.list);
+    inner.list = nullptr;
+    inner.store = nullptr;
+    for (const GSHSCENE_Resource * one : inner.held) {
+      held.push_back(one);
+    }
+    inner.held.clear();
+    held.push_back(r);
+    return r;
+  }
+  void place(const GSHSCENE_Resource * r, const GSHGEOM_Map & map) {
+    EXPECT_EQ(gshscene_list_instance(list, r, &map, 0, 0), GSHSCENE_OK);
+  }
+};
+
+/** RGB rows of a list drawn by shape-cpu over white. */
+std::vector<uint8_t> draw(const GSHSCENE_List * list) {
+  GIMG_Pixel_Format format = GIMG_PIXEL_RGBA8;
+  GIMG_Raster * raster = nullptr;
+  EXPECT_EQ(gimg_raster_create(WIDTH * SCALE, HEIGHT * SCALE, &format,
+                GIMG_RASTER_OWNED, nullptr, 0, &raster),
+      GIMG_OK);
+  GSHSCENE_Sink * sink = nullptr;
+  GSHSCENE_Report * report = nullptr;
+  EXPECT_EQ(gshcpu_sink_create(nullptr, nullptr, nullptr, &sink), GSHCPU_OK);
+  EXPECT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  GSHSCENE_Target target = {};
+  target.kind = GSHSCENE_TARGET_RASTER;
+  target.surface = raster;
+  target.map = affine(SCALE, 0, 0, SCALE, 0, 0);
+  GSHSCENE_Render_Request request = {};
+  request.list = list;
+  request.target = &target;
+  request.report = report;
+  EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_OK);
+  std::vector<uint8_t> out;
+  const uint8_t * pixels =
+      static_cast<const uint8_t *>(gimg_raster_pixels_const(raster));
+  for (int y = 0; y < HEIGHT * SCALE; y++) {
+    const uint8_t * p = pixels + gimg_raster_stride_bytes(raster) * y;
+    for (int x = 0; x < WIDTH * SCALE; x++, p += 4) {
+      for (int i = 0; i < 3; i++) {
+        out.push_back(static_cast<uint8_t>(
+            (p[i] * p[3] + 255 * (255 - p[3]) + 127) / 255));
+      }
+    }
+  }
+  gshscene_report_destroy(report);
+  gshscene_sink_destroy(sink);
+  gimg_raster_destroy(raster);
+  return out;
+}
+
+GPDF_Result collect(void * context, const void * bytes, size_t length) {
+  static_cast<string *>(context)->append(
+      static_cast<const char *>(bytes), length);
+  return GPDF_OK;
+}
+
+/** The list as a one-page file, with what was refused counted. */
+string write(const GSHSCENE_List * list, size_t * refused = nullptr,
+    bool uncompressed = true) {
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = uncompressed;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  GSHSCENE_Report * report = nullptr;
+  EXPECT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, list, WIDTH, HEIGHT, 0, report),
+      GPDFSCENE_OK);
+  GSHSCENE_Report_Summary summary = {};
+  EXPECT_EQ(gshscene_report_summary(report, &summary), GSHSCENE_OK);
+  if (refused) {
+    *refused = summary.by_class[GSHSCENE_ENTRY_REFUSED];
+  } else {
+    EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 0u);
+  }
+  string out;
+  EXPECT_EQ(
+      gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+  gshscene_report_destroy(report);
+  gpdfscene_writer_destroy(writer);
+  return out;
+}
+
+/** The written file, read by this library and drawn. */
+std::vector<uint8_t> read_back(const string & bytes) {
+  GPDF_Source * source = nullptr;
+  GPDF_Doc * doc = nullptr;
+  GSHSCENE_Store * store = nullptr;
+  GSHSCENE_List * list = nullptr;
+  GPDFSCENE_Page_Report report = {};
+  GPDF_LoadOptions options = {};
+  options.strict = true;
+  EXPECT_EQ(gpdf_source_create_memory(
+                nullptr, bytes.data(), bytes.size(), &source),
+      GPDF_OK);
+  EXPECT_EQ(gpdf_doc_load(nullptr, source, &options, &doc), GPDF_OK);
+  EXPECT_EQ(gshscene_store_create(nullptr, nullptr, &store), GSHSCENE_OK);
+  EXPECT_EQ(
+      gshscene_list_create(nullptr, nullptr, store, &list), GSHSCENE_OK);
+  EXPECT_EQ(gpdfscene_render_page(doc, 0, store, list, nullptr, &report),
+      GPDFSCENE_OK);
+  EXPECT_TRUE(gpdfscene_report_complete(&report));
+  EXPECT_EQ(gshscene_list_close(list), GSHSCENE_OK);
+  std::vector<uint8_t> out = draw(list);
+  gshscene_list_destroy(list);
+  gshscene_store_destroy(store);
+  gpdf_doc_free(doc);
+  gpdf_source_destroy(source);
+  return out;
+}
+
+/** The pixels of `a` with nothing close within one pixel in `b`. */
+int unmatched(const std::vector<uint8_t> & a, const std::vector<uint8_t> & b) {
+  const int w = WIDTH * SCALE, h = HEIGHT * SCALE;
+  int count = 0;
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      bool found = false;
+      for (int dy = -1; dy <= 1 && !found; dy++) {
+        for (int dx = -1; dx <= 1 && !found; dx++) {
+          if (x + dx < 0 || x + dx >= w || y + dy < 0 || y + dy >= h) {
+            continue;
+          }
+          const uint8_t * p = &a[3 * (y * w + x)];
+          const uint8_t * q = &b[3 * ((y + dy) * w + x + dx)];
+          found = abs(p[0] - q[0]) <= 40 && abs(p[1] - q[1]) <= 40 &&
+              abs(p[2] - q[2]) <= 40;
+        }
+      }
+      count += !found;
+    }
+  }
+  return count;
+}
+
+void dump(const string & name, const string & pdf,
+    const std::vector<uint8_t> & pixels) {
+  const char * dir = getenv("GPDFSCENE_WRITE_DUMP");
+  if (!dir) {
+    return;
+  }
+  FILE * f = fopen((string(dir) + "/" + name + ".pdf").c_str(), "wb");
+  ASSERT_NE(f, nullptr);
+  fwrite(pdf.data(), 1, pdf.size(), f);
+  fclose(f);
+  f = fopen((string(dir) + "/" + name + ".ppm").c_str(), "wb");
+  ASSERT_NE(f, nullptr);
+  fprintf(f, "P6\n%d %d\n255\n", WIDTH * SCALE, HEIGHT * SCALE);
+  fwrite(pixels.data(), 1, pixels.size(), f);
+  fclose(f);
+}
+
+/** Write a scene; dump it; if `readable`, draw it back and compare. */
+string check(const string & name, Scene & scene, bool readable) {
+  EXPECT_EQ(gshscene_list_close(scene.list), GSHSCENE_OK);
+  const string pdf = write(scene.list);
+  const std::vector<uint8_t> ours = draw(scene.list);
+  dump(name, pdf, ours);
+  if (readable) {
+    EXPECT_LE(unmatched(ours, read_back(pdf)), 0) << name;
+  }
+  return pdf;
+}
+
+bool has(const string & pdf, const string & text) {
+  return pdf.find(text) != string::npos;
+}
+
+size_t times(const string & pdf, const string & text) {
+  size_t n = 0;
+  for (size_t at = pdf.find(text); at != string::npos;
+      at = pdf.find(text, at + 1)) {
+    n++;
+  }
+  return n;
+}
+
+const GSHSCENE_Resource * star(Scene & s) {
+  return s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(30, 5));
+    gshgeom_path_line_to(p, P(45, 60));
+    gshgeom_path_line_to(p, P(5, 25));
+    gshgeom_path_line_to(p, P(55, 25));
+    gshgeom_path_line_to(p, P(15, 60));
+    gshgeom_path_close(p);
+  });
+}
+
+/** A circle of conics, a cubic and a quadratic. */
+const GSHSCENE_Resource * curves(Scene & s) {
+  return s.path([](GSHGEOM_Path * p) {
+    const double w[3] = {1, 0.70710678118654757, 1};
+    gshgeom_path_move_to(p, P(95, 25));
+    gshgeom_path_rational_quadratic_to(p, P(95, 45), P(75, 45), w);
+    gshgeom_path_rational_quadratic_to(p, P(55, 45), P(55, 25), w);
+    gshgeom_path_rational_quadratic_to(p, P(55, 5), P(75, 5), w);
+    gshgeom_path_rational_quadratic_to(p, P(95, 5), P(95, 25), w);
+    gshgeom_path_close(p);
+    gshgeom_path_move_to(p, P(10, 70));
+    gshgeom_path_cubic_to(p, P(30, 40), P(50, 100), P(70, 70));
+    gshgeom_path_quadratic_to(p, P(85, 50), P(95, 75));
+  });
+}
+
+} // namespace
+
+TEST(Write, FillsKeepTheirRulesAndCurves) {
+  Scene s;
+  s.fill(star(s), rgba(1, 0, 0), identity(), GSHGEOM_FILL_EVEN_ODD);
+  s.fill(star(s), rgba(0, 0, 1), affine(0.5, 0.2, -0.2, 0.5, 60, 30));
+  s.fill(curves(s), rgba(0, 0.5, 0));
+  check("fills", s, true);
+}
+
+TEST(Write, StrokesHaveTheirCapsJoinsAndDashes) {
+  Scene s;
+  const GSHSCENE_Resource * zigzag = s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(10, 30));
+    gshgeom_path_line_to(p, P(30, 10));
+    gshgeom_path_line_to(p, P(40, 30));
+    gshgeom_path_line_to(p, P(60, 12));
+  });
+  const double dashes[2] = {7, 6};
+  s.stroke(zigzag, s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 5;
+    st.cap = GSHSCENE_STROKE_CAP_BUTT;
+    st.join = GSHSCENE_STROKE_JOIN_MITER;
+  }), rgba(0, 0, 0));
+  s.stroke(zigzag, s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 6;
+    st.cap = GSHSCENE_STROKE_CAP_ROUND;
+    st.join = GSHSCENE_STROKE_JOIN_ROUND;
+  }), rgba(1, 0, 0), move(30, 0));
+  s.stroke(zigzag, s.style([&](GSHSCENE_Stroke_Style & st) {
+    st.width = 3;
+    st.cap = GSHSCENE_STROKE_CAP_SQUARE;
+    st.join = GSHSCENE_STROKE_JOIN_BEVEL;
+    st.dashes = dashes;
+    st.dash_count = 2;
+    st.dash_offset = -4;
+  }), rgba(0, 0, 1), move(0, 25));
+  /* A local width under a map that stretches one way: the pen is an
+   * ellipse. */
+  s.stroke(s.box(0, 0, 10, 10), s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 2;
+  }), rgba(0, 0.5, 0), affine(3, 0, 0, 1.2, 55, 55));
+  const string pdf = check("strokes", s, true);
+  EXPECT_TRUE(has(pdf, "[7 6 ] 9 d"));
+}
+
+TEST(Write, WhatPdfCannotStateIsWrittenAsAnOutline) {
+  Scene s;
+  const GSHSCENE_Resource * corner = s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(10, 35));
+    gshgeom_path_line_to(p, P(20, 10));
+    gshgeom_path_line_to(p, P(30, 35));
+  });
+  s.stroke(corner, s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 6;
+    st.join = GSHSCENE_STROKE_JOIN_MITER_CLIP;
+    st.miter_limit = 1.5;
+  }), rgba(0, 0, 0));
+  s.stroke(s.box(45, 10, 20, 20), s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 4;
+    st.alignment = GSHSCENE_STROKE_ALIGN_INSIDE;
+  }), rgba(1, 0, 0, 0.5));
+  /* A square cap on a subpath of no length. */
+  const GSHSCENE_Resource * dot = s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(80, 20));
+    gshgeom_path_line_to(p, P(80, 20));
+  });
+  s.stroke(dot, s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 10;
+    st.cap = GSHSCENE_STROKE_CAP_SQUARE;
+  }), rgba(0, 0, 1));
+  s.stroke(dot, s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 10;
+    st.cap = GSHSCENE_STROKE_CAP_ROUND;
+  }), rgba(0, 0.5, 0), move(0, 30));
+  const string pdf = check("outlines", s, false);
+  EXPECT_TRUE(has(pdf, "W n"));
+}
+
+TEST(Write, ClipsNestAndEnd) {
+  Scene s;
+  s.clip(s.box(10, 10, 60, 50));
+  s.clip(star(s), GSHGEOM_FILL_EVEN_ODD);
+  s.fill(s.box(0, 0, 100, 80), rgba(1, 0, 0));
+  s.unclip();
+  s.fill(s.box(50, 40, 40, 30), rgba(0, 0, 1));
+  s.unclip();
+  s.fill(s.box(80, 5, 10, 10), rgba(0, 0, 0));
+  check("clips", s, true);
+}
+
+TEST(Write, ColorsAreBroughtToSrgb) {
+  Scene s;
+  GSHSCENE_Paint linear = rgba(0.2, 0.2, 0.2);
+  linear.space.primaries = GCOL_PRIMARIES_SRGB;
+  linear.space.transfer = GCOL_TRANSFER_LINEAR;
+  s.fill(s.box(5, 5, 30, 30), linear);
+  GSHSCENE_Paint p3 = rgba(0.8, 0.3, 0.2);
+  p3.space.primaries = GCOL_PRIMARIES_DISPLAY_P3;
+  p3.space.transfer = GCOL_TRANSFER_SRGB;
+  s.fill(s.box(40, 5, 30, 30), p3);
+  check("colors", s, true);
+}
+
+TEST(Write, TranslucentPaintAndGroups) {
+  Scene s;
+  s.fill(s.box(0, 0, 100, 40), rgba(0.9, 0.8, 0.2));
+  s.fill(s.box(10, 10, 30, 40), rgba(1, 0, 0, 0.25));
+  s.group(0.5);
+  s.fill(s.box(30, 20, 30, 30), rgba(0, 0, 1));
+  s.fill(s.box(45, 30, 30, 30), rgba(0, 0.6, 0));
+  s.ungroup();
+  s.group(1.0, GSHSCENE_COMPOSITE_MULTIPLY);
+  s.fill(s.box(60, 10, 30, 40), rgba(0.2, 0.7, 0.9));
+  s.ungroup();
+  s.clip(s.box(0, 50, 50, 30));
+  s.group(0.75, GSHSCENE_COMPOSITE_DIFFERENCE);
+  s.fill(s.box(5, 35, 60, 40), rgba(0.5, 0.5, 0.5));
+  s.ungroup();
+  s.unclip();
+  const string pdf = check("groups", s, false);
+  EXPECT_TRUE(has(pdf, "/Multiply"));
+  EXPECT_TRUE(has(pdf, "/Difference"));
+  EXPECT_TRUE(has(pdf, "/Transparency"));
+  /* The translucent fill's alpha, and two groups' opacities. */
+  EXPECT_TRUE(has(pdf, "/ca 0.25"));
+  EXPECT_TRUE(has(pdf, "/ca 0.5"));
+  EXPECT_TRUE(has(pdf, "/ca 0.75"));
+}
+
+TEST(Write, APicturePlacedAgainIsWrittenOnce) {
+  Scene s;
+  const GSHSCENE_Resource * tree = s.picture([](Scene & inner) {
+    const GSHSCENE_Resource * leaf = inner.picture([](Scene & deeper) {
+      deeper.fill(deeper.box(0, 0, 6, 6), rgba(0, 0.5, 0));
+    });
+    inner.fill(inner.box(2, 6, 2, 8), rgba(0.4, 0.2, 0));
+    inner.place(leaf, identity());
+    inner.place(leaf, move(5, 2));
+    inner.group(0.5);
+    inner.fill(inner.box(0, 10, 12, 4), rgba(0, 0, 1));
+    inner.ungroup();
+  });
+  s.place(tree, move(5, 5));
+  s.place(tree, affine(2, 0.5, -0.5, 2, 40, 10));
+  s.place(tree, affine(1.5, 0, 0, 1.5, 10, 50));
+  s.place(tree, affine(-2, 0, 0, 2, 95, 45));
+  const string pdf = check("pictures", s, false);
+  /* The leaf, its group inside the tree, the tree: forms, however often
+   * placed.  A larger placement may need finer curves and another. */
+  EXPECT_LE(times(pdf, "/Subtype /Form"), 6u);
+  EXPECT_GE(times(pdf, "/Subtype /Form"), 3u);
+}
+
+/* Two placements of a picture whose stroke has a width in device units. */
+void framed(Scene & s, double width) {
+  const GSHSCENE_Resource * picture = s.picture([&](Scene & inner) {
+    inner.stroke(inner.box(0, 0, 10, 10),
+        inner.style([&](GSHSCENE_Stroke_Style & st) {
+          st.width = width;
+          st.width_space = GSHSCENE_STROKE_WIDTH_DEVICE;
+        }),
+        rgba(0, 0, 0));
+  });
+  s.place(picture, move(5, 5));
+  s.place(picture, affine(3, 0, 0, 3, 30, 20));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+}
+
+TEST(Write, APictureWithADeviceWidthIsWrittenInPlace) {
+  Scene written;
+  framed(written, 4);
+  const string pdf = write(written.list);
+  EXPECT_EQ(times(pdf, "/Subtype /Form"), 0u);
+  /* A CSS pixel is 0.75 points, on the small square and the large alike. */
+  EXPECT_EQ(times(pdf, "3 w\n"), 2u);
+  /* At two pixels to a point, 3 points are 6 of the raster's pixels. */
+  Scene drawn;
+  framed(drawn, 6);
+  dump("framed", pdf, draw(drawn.list));
+}
+
+TEST(Write, WhatIsNotWrittenIsReported) {
+  Scene s;
+  GSHSCENE_Gradient gradient;
+  memset(&gradient, 0, sizeof gradient);
+  gradient.kind = GSHSCENE_GRADIENT_LINEAR;
+  gradient.p1[0] = 10;
+  gradient.map = identity();
+  GSHSCENE_Gradient_Stop stops[2];
+  memset(stops, 0, sizeof stops);
+  stops[0].color = rgba(0, 0, 0);
+  stops[1].offset = 1;
+  stops[1].color = rgba(1, 1, 1);
+  gradient.stops = stops;
+  gradient.stop_count = 2;
+  const GSHSCENE_Resource * r = nullptr;
+  ASSERT_EQ(
+      gshscene_store_intern_gradient(s.store, &gradient, &r), GSHSCENE_OK);
+  s.held.push_back(r);
+  GSHSCENE_Paint paint;
+  memset(&paint, 0, sizeof paint);
+  paint.kind = GSHSCENE_PAINT_GRADIENT;
+  paint.resource = r;
+  s.fill(s.box(0, 0, 10, 10), paint);
+  s.fill(s.box(20, 0, 10, 10), rgba(1, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  size_t refused = 0;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 1u);
+  EXPECT_TRUE(has(pdf, "1 0 0 rg"));
+
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(writer, s.list, WIDTH, HEIGHT,
+                GSHSCENE_RENDER_STRICT, nullptr),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  size_t pages = 9;
+  EXPECT_EQ(gpdf_doc_page_count(
+                gpdfscene_writer_document(writer), &pages),
+      GPDF_OK);
+  EXPECT_EQ(pages, 0u);
+  gpdfscene_writer_destroy(writer);
+}
+
+TEST(Write, ASinkHandsTheFileToTheTargetsStream) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  struct Out {
+    string bytes;
+    GSHSCENE_Result answer = GSHSCENE_OK;
+    static GSHSCENE_Result write(void * ctx, const void * b, size_t n) {
+      Out * out = static_cast<Out *>(ctx);
+      out->bytes.append(static_cast<const char *>(b), n);
+      return out->answer;
+    }
+  } out;
+  GSHSCENE_Writer stream = {Out::write, &out};
+  GSHSCENE_Sink * sink = nullptr;
+  GSHSCENE_Report * report = nullptr;
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  ASSERT_EQ(gpdfscene_sink_create(
+                nullptr, nullptr, 8.5, 11, &options, &sink),
+      GPDFSCENE_OK);
+  ASSERT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  GSHSCENE_Target target = {};
+  target.kind = GSHSCENE_TARGET_STREAM;
+  target.surface = &stream;
+  target.unit = GSHSCENE_UNIT_INCH;
+  GSHSCENE_Render_Request request = {};
+  request.list = s.list;
+  request.target = &target;
+  request.report = report;
+  EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_OK);
+  EXPECT_EQ(out.bytes.compare(0, 5, "%PDF-"), 0);
+  EXPECT_TRUE(has(out.bytes, "612"));
+  EXPECT_TRUE(has(out.bytes, "792"));
+
+  const string first = out.bytes;
+  out.bytes.clear();
+  EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_OK);
+  EXPECT_EQ(out.bytes, first) << "the same list is the same file";
+
+  out.answer = GSHSCENE_ERR_IO;
+  EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_ERR_IO);
+
+  gshscene_report_destroy(report);
+  gshscene_sink_destroy(sink);
+}
+
+TEST(Write, ArcsDotsPalettesAndEmptyClips) {
+  Scene s;
+  /* An elliptical arc becomes cubics. */
+  s.fill(s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(40, 20));
+    gshgeom_path_arc_center_to(
+        p, P(25, 20), 15, 10, 0, GSHGEOM_ANGLE_DEGREES, 0, 360, nullptr);
+    gshgeom_path_close(p);
+  }), rgba(1, 0, 0));
+  /* A round dot, which PDF draws from a line of no length. */
+  s.stroke(s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(70, 20));
+    gshgeom_path_line_to(p, P(70, 20));
+    gshgeom_path_move_to(p, P(80, 20));
+    gshgeom_path_line_to(p, P(95, 20));
+  }), s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 8;
+    st.cap = GSHSCENE_STROKE_CAP_ROUND;
+  }), rgba(0, 0, 1));
+  /* A clip to nothing shows nothing. */
+  s.clip(s.path([](GSHGEOM_Path *) {}));
+  s.fill(s.box(0, 40, 100, 40), rgba(0, 0, 0));
+  s.unclip();
+  GSHSCENE_Paint foreground;
+  memset(&foreground, 0, sizeof foreground);
+  foreground.kind = GSHSCENE_PAINT_FOREGROUND;
+  foreground.rgba[3] = 1;
+  GSHSCENE_Color color;
+  gshscene_color_init(&color);
+  color.rgba[1] = 0.6;
+  color.rgba[3] = 1;
+  ASSERT_EQ(gshscene_list_set_foreground(s.list, &color), GSHSCENE_OK);
+  s.fill(s.box(10, 50, 20, 20), foreground);
+  const string pdf = check("arcs", s, true);
+  EXPECT_TRUE(has(pdf, "0 0.6 0 rg"));
+}
+
+TEST(Write, OutsideAlignmentUsesEvenOddAndNonzeroIsRefused) {
+  for (int even_odd = 0; even_odd < 2; even_odd++) {
+    Scene s;
+    s.stroke(s.box(20, 20, 40, 40), s.style([&](GSHSCENE_Stroke_Style & st) {
+      st.width = 6;
+      st.alignment = GSHSCENE_STROKE_ALIGN_OUTSIDE;
+      st.alignment_rule = even_odd ? GSHGEOM_FILL_EVEN_ODD : GSHGEOM_FILL_NONZERO;
+    }), rgba(0, 0, 0));
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    size_t refused = 9;
+    const string pdf = write(s.list, &refused);
+    EXPECT_EQ(refused, even_odd ? 0u : 1u);
+    if (even_odd) {
+      dump("outside", pdf, draw(s.list));
+    }
+  }
+}
+
+TEST(Write, GroupKindsReachTheFile) {
+  Scene s;
+  GSHSCENE_Group g;
+  memset(&g, 0, sizeof g);
+  g.opacity = 1;
+  g.isolation = GSHSCENE_ISOLATION_NON_ISOLATED;
+  g.knockout = 1;
+  ASSERT_EQ(gshscene_list_group_push(s.list, &g, 0, 0), GSHSCENE_OK);
+  s.fill(s.box(10, 10, 30, 30), rgba(1, 0, 0, 0.5));
+  s.ungroup();
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const string pdf = write(s.list);
+  EXPECT_TRUE(has(pdf, "/I false"));
+  EXPECT_TRUE(has(pdf, "/K true"));
+}
+
+TEST(Write, EveryAllocationFailureIsReported) {
+  Scene s;
+  const GSHSCENE_Resource * picture = s.picture([](Scene & inner) {
+    inner.group(0.5);
+    inner.fill(inner.box(0, 0, 10, 10), rgba(1, 0, 0, 0.5));
+    inner.ungroup();
+  });
+  s.clip(s.box(0, 0, 90, 70));
+  s.place(picture, move(5, 5));
+  s.place(picture, move(25, 5));
+  s.stroke(s.box(40, 40, 20, 20), s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 3;
+    st.alignment = GSHSCENE_STROKE_ALIGN_INSIDE;
+    st.cap = GSHSCENE_STROKE_CAP_SQUARE;
+  }), rgba(0, 0, 0, 0.5));
+  s.unclip();
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  struct Budget {
+    long left;
+    static void * take(void * ctx, size_t n) {
+      return static_cast<Budget *>(ctx)->left-- > 0 ? malloc(n ? n : 1)
+                                                    : nullptr;
+    }
+    static void * zero(void * ctx, size_t a, size_t b) {
+      return static_cast<Budget *>(ctx)->left-- > 0 ? calloc(a ? a : 1, b ? b : 1)
+                                                    : nullptr;
+    }
+    static void * again(void * ctx, void * p, size_t n) {
+      return static_cast<Budget *>(ctx)->left-- > 0 ? realloc(p, n ? n : 1)
+                                                    : nullptr;
+    }
+    static void give(void *, void * p) {
+      free(p);
+    }
+  };
+  bool done = false;
+  for (long limit = 0; !done && limit < 100000; limit++) {
+    Budget budget = {limit};
+    GPDF_Allocator a = {
+        &budget, Budget::take, Budget::zero, Budget::again, Budget::give};
+    GPDFSCENE_Writer * writer = nullptr;
+    GPDFSCENE_Result result = gpdfscene_writer_create(&a, nullptr, &writer);
+    if (result == GPDFSCENE_OK) {
+      result = gpdfscene_writer_add_page(
+          writer, s.list, WIDTH, HEIGHT, 0, nullptr);
+    }
+    if (result == GPDFSCENE_OK) {
+      string out;
+      result = gpdfscene_writer_save(writer, nullptr, collect, &out);
+    }
+    if (result == GPDFSCENE_OK) {
+      done = true;
+    } else {
+      ASSERT_EQ(result, GPDFSCENE_ERR_OOM) << "at " << limit;
+    }
+    gpdfscene_writer_destroy(writer);
+  }
+  EXPECT_TRUE(done);
+}
+
+TEST(Write, CompressedIsSmallerAndReadsTheSame) {
+  Scene s;
+  for (int i = 0; i < 40; i++) {
+    s.fill(s.box(i, i, 20, 10), rgba(0, 0, i / 40.0));
+  }
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const string plain = write(s.list);
+  const string packed = write(s.list, nullptr, false);
+  EXPECT_LT(packed.size(), plain.size());
+  EXPECT_EQ(read_back(packed), read_back(plain));
+}
+
+TEST(Write, BadArgumentsAreRefused) {
+  GPDFSCENE_Writer * writer = nullptr;
+  GPDFSCENE_Write_Options options = {};
+  options.tolerance = 100;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, &options, &writer),
+      GPDFSCENE_ERR_INVALID);
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+  Scene s;
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(writer, s.list, 0, 10, 0, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_EQ(gpdfscene_writer_add_page(writer, nullptr, 10, 10, 0, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_EQ(gpdfscene_writer_add_page(writer, s.list, 10, 10, 0, nullptr),
+      GPDFSCENE_OK)
+      << "an empty list is an empty page";
+  gpdfscene_writer_destroy(writer);
+}
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

@@ -1,0 +1,412 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io PDF Scene.
+ *
+ * Ghoti.io PDF Scene is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License version 3 as
+ * published by the Free Software Foundation.
+ *
+ * Ghoti.io PDF Scene is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * The document the writer builds: its pages and the builder calls.
+ */
+
+#include "internal.h"
+
+#include <string.h>
+
+GSHSCENE_Result gpdfw_result(GPDF_Result result) {
+  switch (result) {
+  case GPDF_OK:
+    return GSHSCENE_OK;
+  case GPDF_ERR_OOM:
+    return GSHSCENE_ERR_OOM;
+  case GPDF_ERR_IO:
+    return GSHSCENE_ERR_IO;
+  case GPDF_ERR_LIMIT:
+    return GSHSCENE_ERR_LIMIT;
+  default:
+    return GSHSCENE_ERR_INTERNAL;
+  }
+}
+
+GSHSCENE_Result gpdfw_document_init(
+    Gpdfw_Document * document, const GPDF_Allocator * allocator) {
+  memset(document, 0, sizeof *document);
+  document->allocator = allocator;
+  GPDF_Result result = gpdf_doc_create(allocator, &document->doc);
+  if (result == GPDF_OK) {
+    result = gpdf_arena_create(allocator, &document->arena);
+  }
+  if (result != GPDF_OK) {
+    gpdfw_document_clear(document);
+  }
+  return gpdfw_result(result);
+}
+
+void gpdfw_document_clear(Gpdfw_Document * document) {
+  gpdf_arena_destroy(document->arena);
+  gpdf_doc_free(document->doc);
+  if (document->pages) {
+    document->allocator->free_fn(document->allocator->ctx, document->pages);
+  }
+  memset(document, 0, sizeof *document);
+}
+
+GSHSCENE_Result gpdfw_name(
+    Gpdfw_Document * document, const char * text, const GPDF_Object ** out) {
+  return gpdfw_result(
+      gpdf_object_new_name(document->arena, text, strlen(text), out));
+}
+
+GSHSCENE_Result gpdfw_dictionary(Gpdfw_Document * document,
+    const char * const * keys, const GPDF_Object * const * values, size_t count,
+    const GPDF_Object ** out) {
+  const GPDF_Object ** names = document->allocator->malloc_fn(
+      document->allocator->ctx, (count ? count : 1) * sizeof *names);
+  if (!names) {
+    return GSHSCENE_ERR_OOM;
+  }
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (size_t i = 0; i < count && result == GSHSCENE_OK; i++) {
+    result = gpdfw_name(document, keys[i], &names[i]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_dictionary(
+        document->arena, names, values, count, out));
+  }
+  document->allocator->free_fn(document->allocator->ctx, names);
+  return result;
+}
+
+GSHSCENE_Result gpdfw_box(Gpdfw_Document * document, double x0, double y0,
+    double x1, double y1, const GPDF_Object ** out) {
+  const double values[4] = {x0, y0, x1, y1};
+  const GPDF_Object * items[4];
+  for (int i = 0; i < 4; i++) {
+    GPDF_Result result =
+        gpdf_object_new_real(document->arena, values[i], &items[i]);
+    if (result != GPDF_OK) {
+      return gpdfw_result(result);
+    }
+  }
+  return gpdfw_result(gpdf_object_new_array(document->arena, items, 4, out));
+}
+
+/* The reference of the page tree's root, which gpdf_doc_create() made. */
+static GSHSCENE_Result tree_root(Gpdfw_Document * document, GPDF_Ref * out) {
+  const GPDF_Object * catalog = NULL;
+  GPDF_Result result = gpdf_doc_dictionary_get(
+      document->doc, gpdf_doc_trailer(document->doc), "Root", &catalog);
+  if (result != GPDF_OK) {
+    return gpdfw_result(result);
+  }
+  return gpdfw_result(gpdf_object_reference(
+      gpdf_dictionary_find(catalog, "Pages"), out));
+}
+
+static GSHSCENE_Result write_tree(
+    Gpdfw_Document * document, GPDF_Ref root, size_t count) {
+  const GPDF_Object ** kids = document->allocator->malloc_fn(
+      document->allocator->ctx, count * sizeof *kids);
+  if (!kids) {
+    return GSHSCENE_ERR_OOM;
+  }
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (size_t i = 0; i < count && result == GSHSCENE_OK; i++) {
+    result = gpdfw_result(gpdf_object_new_reference(
+        document->arena, document->pages[i], &kids[i]));
+  }
+  const GPDF_Object * values[3] = {0};
+  static const char * const keys[3] = {"Type", "Kids", "Count"};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Pages", &values[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, kids, count, &values[1]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_integer(
+        document->arena, (int64_t)count, &values[2]));
+  }
+  const GPDF_Object * tree = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, 3, &tree);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_set(document->doc, root, tree));
+  }
+  document->allocator->free_fn(document->allocator->ctx, kids);
+  return result;
+}
+
+GSHSCENE_Result gpdfw_add_page(Gpdfw_Document * document, double width,
+    double height, const void * content, size_t length,
+    const GPDF_Object * resources, bool transparency) {
+  if (document->page_count == document->page_capacity) {
+    size_t capacity =
+        document->page_capacity ? document->page_capacity * 2 : 8;
+    GPDF_Ref * grown = document->allocator->realloc_fn(
+        document->allocator->ctx, document->pages, capacity * sizeof *grown);
+    if (!grown) {
+      return GSHSCENE_ERR_OOM;
+    }
+    document->pages = grown;
+    document->page_capacity = capacity;
+  }
+
+  const GPDF_Object * values[6] = {0};
+  static const char * const keys[6] = {
+      "Type", "Parent", "MediaBox", "Contents", "Resources", "Group"};
+  GPDF_Ref root;
+  GSHSCENE_Result result = tree_root(document, &root);
+
+  const GPDF_Object * empty = NULL;
+  const GPDF_Object * stream = NULL;
+  GPDF_Ref contents;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, NULL, NULL, 0, &empty);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_stream(
+        document->arena, empty, content, length, &stream));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(document->doc, stream, &contents));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Page", &values[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_reference(document->arena, root, &values[1]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_box(document, 0, 0, width, height, &values[2]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_reference(document->arena, contents, &values[3]));
+  }
+  values[4] = resources;
+  if (result == GSHSCENE_OK && transparency) {
+    static const char * const group_keys[2] = {"S", "CS"};
+    const GPDF_Object * group[2] = {0};
+    result = gpdfw_name(document, "Transparency", &group[0]);
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_name(document, "DeviceRGB", &group[1]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_dictionary(document, group_keys, group, 2, &values[5]);
+    }
+  }
+  const GPDF_Object * page = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(
+        document, keys, values, transparency ? 6 : 5, &page);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(
+        document->doc, page, &document->pages[document->page_count]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = write_tree(document, root, document->page_count + 1);
+  }
+  if (result == GSHSCENE_OK) {
+    document->page_count++;
+  }
+  return result;
+}
+
+struct GPDFSCENE_Writer {
+  GPDF_Allocator allocator;
+  Gpdfw_Document document;
+  GSHSCENE_Sink * sink;
+  Gpdfw_Config * config;
+};
+
+static GPDFSCENE_Result scene_result(GSHSCENE_Result result) {
+  switch (result) {
+  case GSHSCENE_OK:
+    return GPDFSCENE_OK;
+  case GSHSCENE_ERR_OOM:
+    return GPDFSCENE_ERR_OOM;
+  case GSHSCENE_ERR_IO:
+    return GPDFSCENE_ERR_IO;
+  case GSHSCENE_ERR_LIMIT:
+    return GPDFSCENE_ERR_LIMIT;
+  case GSHSCENE_ERR_INVALID:
+    return GPDFSCENE_ERR_INVALID;
+  case GSHSCENE_ERR_UNSUPPORTED:
+  case GSHSCENE_ERR_REFUSED:
+    return GPDFSCENE_ERR_UNSUPPORTED;
+  default:
+    return GPDFSCENE_ERR_INTERNAL;
+  }
+}
+
+static bool options_valid(const GPDFSCENE_Write_Options * options) {
+  return !options || options->tolerance == 0.0 ||
+      (options->tolerance >= 0x1p-14 && options->tolerance <= 16.0);
+}
+
+static void configure(
+    Gpdfw_Config * config, const GPDFSCENE_Write_Options * options) {
+  memset(config, 0, sizeof *config);
+  config->tolerance = options && options->tolerance != 0.0
+      ? options->tolerance
+      : GPDFSCENE_WRITE_TOLERANCE;
+  config->uncompressed = options && options->uncompressed;
+  config->max_content_bytes = options && options->max_content_bytes
+      ? options->max_content_bytes
+      : (size_t)256 * 1024 * 1024;
+}
+
+static bool size_valid(double size) {
+  return size > 0.0 && size <= 1.0e7;
+}
+
+GPDFSCENE_Result gpdfscene_sink_create(const GPDF_Allocator * allocator,
+    const GSHSCENE_Limits * limits, double width, double height,
+    const GPDFSCENE_Write_Options * options, GSHSCENE_Sink ** out) {
+  if (!out || !size_valid(width) || !size_valid(height) ||
+      !options_valid(options)) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  Gpdfw_Config config;
+  configure(&config, options);
+  config.width = width;
+  config.height = height;
+  if (!allocator) {
+    allocator = gpdf_allocator_default();
+  }
+  return scene_result(
+      gpdfw_sink_create(allocator, limits, &config, out, NULL));
+}
+
+GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
+    const GPDFSCENE_Write_Options * options, GPDFSCENE_Writer ** out) {
+  if (!out || !options_valid(options)) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  if (!allocator) {
+    allocator = gpdf_allocator_default();
+  }
+  GPDFSCENE_Writer * writer =
+      allocator->calloc_fn(allocator->ctx, 1, sizeof *writer);
+  if (!writer) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  writer->allocator = *allocator;
+  GSHSCENE_Result result =
+      gpdfw_document_init(&writer->document, &writer->allocator);
+  if (result == GSHSCENE_OK) {
+    Gpdfw_Config config;
+    configure(&config, options);
+    config.document = &writer->document;
+    result = gpdfw_sink_create(
+        &writer->allocator, NULL, &config, &writer->sink, &writer->config);
+  }
+  if (result != GSHSCENE_OK) {
+    gpdfscene_writer_destroy(writer);
+    return scene_result(result);
+  }
+  *out = writer;
+  return GPDFSCENE_OK;
+}
+
+void gpdfscene_writer_destroy(GPDFSCENE_Writer * writer) {
+  if (!writer) {
+    return;
+  }
+  GPDF_Allocator allocator = writer->allocator;
+  if (writer->sink) {
+    gshscene_sink_destroy(writer->sink);
+  }
+  gpdfw_document_clear(&writer->document);
+  allocator.free_fn(allocator.ctx, writer);
+}
+
+/* The target's stream writer: a builder's render hands nothing to it. */
+static GSHSCENE_Result discard(void * context, const void * bytes, size_t n) {
+  (void)context;
+  (void)bytes;
+  (void)n;
+  return GSHSCENE_OK;
+}
+
+GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
+    const GSHSCENE_List * list, double width, double height, uint32_t flags,
+    GSHSCENE_Report * report) {
+  if (!writer || !list || !size_valid(width) || !size_valid(height) ||
+      (flags & ~(uint32_t)GSHSCENE_RENDER_STRICT)) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  GSHSCENE_Report * own = NULL;
+  if (!report) {
+    GSHSCENE_Result made =
+        gshscene_report_create(&writer->allocator, NULL, &own);
+    if (made != GSHSCENE_OK) {
+      return scene_result(made);
+    }
+    report = own;
+  }
+  GSHSCENE_Writer stream = {discard, NULL};
+  GSHSCENE_Target target;
+  memset(&target, 0, sizeof target);
+  target.kind = GSHSCENE_TARGET_STREAM;
+  target.surface = &stream;
+  target.unit = GSHSCENE_UNIT_POINT;
+  GSHSCENE_Render_Request request;
+  memset(&request, 0, sizeof request);
+  request.list = list;
+  request.target = &target;
+  request.report = report;
+  request.flags = flags;
+  writer->config->width = width;
+  writer->config->height = height;
+  GSHSCENE_Result result = gshscene_sink_render(writer->sink, &request);
+  gshscene_report_destroy(own);
+  return scene_result(result);
+}
+
+GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer) {
+  return writer ? writer->document.doc : NULL;
+}
+
+GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
+    const GPDF_SaveOptions * options, GPDF_Write write, void * context) {
+  if (!writer || !write) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  GPDF_SaveOptions defaults;
+  memset(&defaults, 0, sizeof defaults);
+  defaults.mode = GPDF_SAVE_REWRITE;
+  defaults.compress_streams = !writer->config->uncompressed;
+  defaults.structure = writer->config->uncompressed ? GPDF_STRUCTURE_TABLE
+                                                    : GPDF_STRUCTURE_AUTO;
+  GPDF_Result result = gpdf_doc_save(
+      writer->document.doc, options ? options : &defaults, write, context);
+  switch (result) {
+  case GPDF_ERR_INVALID:
+    return GPDFSCENE_ERR_INVALID;
+  case GPDF_ERR_UNSUPPORTED:
+    return GPDFSCENE_ERR_UNSUPPORTED;
+  default:
+    return scene_result(gpdfw_result(result));
+  }
+}

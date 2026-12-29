@@ -295,5 +295,113 @@
   "tests": [
    "testRender"
   ]
+ },
+ {
+  "id": "write-even-odd",
+  "file": "write/sink.c",
+  "find": "\"f*\\n\" : \"f\\n\"",
+  "replace": "\"f\\n\" : \"f\\n\"",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-cap-ignored",
+  "file": "write/sink.c",
+  "find": "gpdfw_text(content(run), caps[style->cap]);",
+  "replace": "gpdfw_text(content(run), caps[0]);",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-dash-phase-sign",
+  "file": "write/sink.c",
+  "find": "phase += period;",
+  "replace": "phase = -phase;",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-width-under-map",
+  "file": "write/sink.c",
+  "find": "    if (!device) {\n      gpdfw_matrix(content(run), map);\n    }\n",
+  "replace": "",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-clip-not-ended",
+  "file": "write/sink.c",
+  "find": "    gpdfw_text(content(run), \"Q\\n\");\n    return GSHSCENE_OK;\n  case GSHSCENE_ITEM_GROUP_PUSH:",
+  "replace": "    return GSHSCENE_OK;\n  case GSHSCENE_ITEM_GROUP_PUSH:",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-alpha-dropped",
+  "file": "write/sink.c",
+  "find": "  if (rgba[3] < 1.0) {\n    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);\n  }\n  if (result == GSHSCENE_OK) {\n    write_color(run, rgba, \"rg\\n\");",
+  "replace": "  if (result == GSHSCENE_OK) {\n    write_color(run, rgba, \"rg\\n\");",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-group-opacity",
+  "file": "write/sink.c",
+  "find": "result = use_state(run, opacity, opacity, composite);",
+  "replace": "result = use_state(run, 1.0, 1.0, composite);",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-picture-not-reused",
+  "file": "write/sink.c",
+  "find": "run->forms[i].picture == key && run->forms[i].scale == scale",
+  "replace": "run->forms[i].picture == key && run->forms[i].scale != scale",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-device-width-in-form",
+  "file": "write/sink.c",
+  "find": "          style.width_space == GSHSCENE_STROKE_WIDTH_DEVICE) {\n        return 0;",
+  "replace": "          style.width_space == GSHSCENE_STROKE_WIDTH_LOCAL + 99) {\n        return 0;",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-color-space-ignored",
+  "file": "write/sink.c",
+  "find": "memcpy(rgba, converted, sizeof converted);",
+  "replace": "(void)converted;",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-dot-lost",
+  "file": "write/sink.c",
+  "find": "} else if (draws && dots) {",
+  "replace": "} else if (draws && dots && !extent && count == 0) {",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "write-y-not-flipped",
+  "file": "write/sink.c",
+  "find": "gpdfw_number(&whole, -unit_size, 9);",
+  "replace": "gpdfw_number(&whole, unit_size, 9);",
+  "tests": [
+   "testWrite"
+  ]
  }
 ]

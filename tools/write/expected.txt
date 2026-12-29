@@ -1,0 +1,2 @@
+# Differences from the list's own drawing that are understood.
+# scene renderer most-pixels reason

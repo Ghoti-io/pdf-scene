@@ -33,5 +33,6 @@
 #include <ghoti.io/pdf-scene/function.h>
 #include <ghoti.io/pdf-scene/libver.h>
 #include <ghoti.io/pdf-scene/render.h>
+#include <ghoti.io/pdf-scene/write.h>
 
 #endif // GHOTI_IO_GPDFSCENE_PDF_SCENE_H

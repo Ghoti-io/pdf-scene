@@ -1,9 +1,10 @@
 # Ghoti.io PDF Scene
 
-**This library draws only part of a page so far.** It draws paths: lines,
-curves, fills, strokes and clipping, in gray, RGB and CMYK. Text, images,
-forms, shadings and other color spaces are left out, and counted for the
-caller.
+**This library handles only part of a page so far.** Reading, it draws paths:
+lines, curves, fills, strokes and clipping, in gray, RGB and CMYK; text,
+images, forms, shadings and other color spaces are left out, and counted for
+the caller. Writing, it turns paths, strokes, clips, solid colors and groups
+into PDF; text, gradients, images and patterns are refused, and reported.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF
 pages. It is written in C17, works from C++, and is part of the
@@ -13,7 +14,7 @@ files is the job of [PDF](https://github.com/Ghoti-io/pdf).
 ## What's planned
 
 - The rest of what a page holds, and extracting its text.
-- Writing display lists into PDF files.
+- Writing text, gradients, images and patterns, and document structure.
 - Making the appearance of annotations and form fields.
 
 The [design](documentation/design.md) has the details, and what is left out.
@@ -35,6 +36,11 @@ The library has not had its first release, so all of this can still change.
   [Shape Scene](https://github.com/Ghoti-io/shape-scene) display list and
   fills in a report of what it left out; `gpdfscene_report_complete()` says
   whether that was nothing. `gpdfscene_page_size()` gives the page's size.
+- Writing display lists as PDF, in
+  [`write.h`](include/ghoti.io/pdf-scene/write.h): `gpdfscene_writer_add_page()`
+  builds a document a page at a time, and `gpdfscene_sink_create()` makes a
+  [Shape Scene](https://github.com/Ghoti-io/shape-scene) sink that writes one
+  page. What a list holds that is not written is in the render's report.
 - The [operator list](documentation/operators.md): what is done with each
   content stream operator.
 
@@ -77,7 +83,9 @@ make -C libs/pdf-scene test PREFIX="$PWD/.local"
 `make score` prints how many of the files' pages the library draws with
 nothing left out. `make pixels` draws those pages, and `make pixels-check`
 compares them with PDFium's drawing, in a container built from PDF's
-`tools/oracle/containers`. `make help` lists everything else.
+`tools/oracle/containers`. `make write` writes a set of drawings, and
+`make write-check` compares each in PDFium, MuPDF and Poppler with the list it
+was written from, in the same container. `make help` lists everything else.
 
 ## License
 

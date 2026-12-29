@@ -70,6 +70,43 @@ A filled subpath that encloses no area is drawn as a line one device pixel
 wide, not anti-aliased (8.5.3.3 and 10.6.4). Rules in tables are often drawn
 this way. A stroke of width 0 is one device pixel too.
 
+## Writing
+
+`write.h` is the other direction: a closed display list in, PDF out. It is a
+sink of the display list's contract, so a render reports what it refused or
+approximated as every sink does, and it includes nothing of the reading half
+(`make check-writer-edges`).
+
+- A list's units are the target's, y down. The page's content starts with the
+  one matrix that turns that into PDF's points, y up. Coordinates are written
+  through their maps, to six decimals.
+- Lines, cubics and closes are written as they are. Quadratics become cubics
+  exactly; conic arcs and elliptical arcs become cubics within the tolerance.
+  The report does not mark these, because the display list's contract has no
+  reason code for it.
+- A stroke is written with PDF's own stroke operators when PDF can state it:
+  miter, round and bevel joins, the three caps, dashes, a width in local or
+  device units. Anything else (other joins, inside and outside alignment,
+  width profiles, a square cap on a subpath of no length) is written as the
+  filled outline of the same region. Outside alignment with the nonzero rule
+  is refused: PDF states "outside a path" only by even-odd.
+- A width in device units is in CSS pixels of the output, 0.75 points each.
+- A group is a transparency group XObject, drawn with its opacity and blend
+  mode. The compositing operators that PDF does not have are refused.
+- A picture placed by instances is a form XObject, written once and drawn
+  again. One whose strokes have a width in device units is written in place,
+  since a form's matrix would scale the width.
+- Colors are written as DeviceRGB, taken to be sRGB; a color given in another
+  space is converted.
+- Not yet written, and refused: gradients, images, patterns, hatches, soft
+  masks, filters and glyphs named by a font. Glyph runs that carry their
+  outlines are filled as paths, so their text cannot be extracted.
+- The same list gives the same bytes.
+
+The tests read the written files back with this library where it can read what
+is in them, and `make write-check` compares them in three other renderers, one
+pixel of tolerance at edges. The differences left are how each smooths an edge.
+
 ## Functions
 
 The four function types of ISO 32000-1 7.10 are in `function.h`, for the

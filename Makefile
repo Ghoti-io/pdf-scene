@@ -244,7 +244,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # check-symbols is right to reject in a shipping library.
 PLANT_JOBS ?= 4
 
-TEST_GATES ?= check-symbols check-aliasing check-stamps check-arch-flags check-fp-contract check-edges check-libm check-no-x87 check-no-io check-gates check-planted check-score fuzz-replay run-examples check-sanitizer-build
+TEST_GATES ?= check-symbols check-aliasing check-stamps check-arch-flags check-fp-contract check-edges check-writer-edges check-libm check-no-x87 check-no-io check-gates check-planted check-score fuzz-replay run-examples check-sanitizer-build
 
 VALGRIND_FLAGS := --leak-check=full --show-leak-kinds=definite,indirect,possible --track-origins=yes --error-exitcode=1
 
@@ -363,8 +363,9 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: fuzz-replay fuzz fuzz-clean
 .PHONY: check-no-io score check-score
 .PHONY: run-examples
+.PHONY: check-writer-edges
 .PHONY: check-fp-contract check-edges check-libm check-no-x87 check-gates libver-gen
-.PHONY: check-planted test-tsan pixels pixels-check
+.PHONY: check-planted test-tsan pixels pixels-check write write-check
 .PHONY: check-sanitizer-build
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
@@ -514,6 +515,20 @@ pixels-check: ## Compare what `make pixels` drew with PDFium
 	$(ORACLE_ENGINE) run --rm --init --network=none $(ORACLE_RUN_FLAGS) -v "$(CURDIR):$(CURDIR):z" \
 		-v "$(abspath $(CORPUS_DIR)):$(abspath $(CORPUS_DIR)):z" -w "$(CURDIR)" $(PIXELS_IMAGE) \
 		python3 -I tools/pixels/compare.py $(PIXELS_DIR) tools/pixels/expected.txt
+
+check-writer-edges: ## Fail if the writer includes a header of the reading half
+	@tools/check-writer-edges.sh src/write include/ghoti.io/pdf-scene/write.h
+
+WRITE_DIR := build/write
+
+write: $(APP_DIR)/testWrite$(EXE_EXTENSION) $(APP_DIR)/$(TARGET) ## Write the writer's scenes for write-check
+	@rm -rf $(WRITE_DIR) && mkdir -p $(WRITE_DIR)
+	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" GPDFSCENE_WRITE_DUMP=$(CURDIR)/$(WRITE_DIR) $< >/dev/null
+
+write-check: ## Compare what `make write` wrote in PDFium, MuPDF and Poppler
+	$(ORACLE_ENGINE) run --rm --init --network=none $(ORACLE_RUN_FLAGS) -v "$(CURDIR):$(CURDIR):z" \
+		-w "$(CURDIR)" $(PIXELS_IMAGE) \
+		python3 -I tools/write/compare.py $(WRITE_DIR) tools/write/expected.txt
 
 PYTHON ?= python3
 
