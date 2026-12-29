@@ -33,6 +33,8 @@
 
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf/content.h>
+#include <ghoti.io/pdf/filter.h>
+#include <ghoti.io/pdf/layer.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-geometry/map.h>
 #include <ghoti.io/shape-geometry/path.h>
@@ -67,6 +69,16 @@ SAME_CODE(ERR_INTERNAL);
  * share one with no box, so a page of thousands does not fill a sink's
  * report. */
 #define MOST_BOXED 64
+/* How deep forms are drawn in one another, which is as deep as a display
+ * list's pictures go by default. */
+#define MOST_FORMS 32
+/* The most operators run inside forms for one page.  Each is run once for a
+ * form and the state it is drawn in, so only a page made to is near it. */
+#define MOST_FORM_OPERATORS 10000000
+/* How deep marked content may hide what is in it. */
+#define MOST_MARKS 256
+/* The forms of a page are found by their object numbers. */
+#define FORM_BUCKETS 256
 /* The most components a color of a device space has. */
 #define MOST_COMPONENTS 4
 
@@ -108,6 +120,26 @@ typedef struct State {
   uint32_t text_mode; /* `Tr`; from 4 up, text adds to the clip. */
 } State;
 
+/* What a form drawn under one inherited state came to. */
+typedef struct Drawing {
+  struct Drawing * next;
+  State inherited; /* Its matrix and clips are not part of it. */
+  const GSHSCENE_Resource * picture;
+  uint32_t count[GPDFSCENE_FEATURE_COUNT]; /* Left out, each time it is. */
+} Drawing;
+
+/* A form XObject read once for the page. */
+typedef struct Form {
+  struct Form * next;
+  GPDF_Ref ref;
+  const GPDF_Object * resources; /* Those it is drawn with. */
+  GPDF_Decoded content;
+  double box[4];
+  Matrix matrix;
+  Drawing * drawings;
+  bool open; /* Being drawn, so that drawing it again would not end. */
+} Form;
+
 struct gpdfscene_Interpreter {
   GPDF_Doc * doc;
   const GPDF_Object * resources;
@@ -132,6 +164,18 @@ struct gpdfscene_Interpreter {
 
   unsigned compatibility; /* `BX` levels open. */
   bool text_clips; /* The text object in hand shows text that clips. */
+
+  const GPDF_Allocator * allocator;
+  Form * forms[FORM_BUCKETS];
+  size_t form_depth;
+  size_t form_operators;
+  size_t floor; /* The first state of the content in hand. */
+
+  /* Marked content: whether each open sequence is what hides. */
+  bool marks[MOST_MARKS];
+  size_t mark_count;
+  size_t marks_too_deep;
+  size_t hidden; /* Open sequences that hide. */
 
   size_t boxed;          /* Placeholders with a box so far. */
   bool loose_xobject;    /* A form, or an image, without one. */
@@ -559,6 +603,11 @@ static GPDFSCENE_Result end_path(Interpreter * in, int rule, bool stroke) {
   bool mapped = item_map(in, &map);
 
   in->clip_rule = -1;
+  if (in->hidden) {
+    /* Hidden content paints nothing, and still clips (8.11.3.3). */
+    rule = -1;
+    stroke = false;
+  }
   if (in->path) {
     result = end_subpath(in);
   }
@@ -828,22 +877,91 @@ static GPDFSCENE_Result left_image(Interpreter * in) {
   return result;
 }
 
-/* `Do`: where the form or image would have been.  One that cannot be read is
+/* ---- Optional content --------------------------------------------------- */
+
+/* Whether what `object` marks is shown: an `/OC` entry or property.  Where
+ * that cannot be told it is shown, and counted. */
+static GPDFSCENE_Result shown(
+    Interpreter * in, const GPDF_Object * object, bool * out) {
+  bool visible = true;
+  GPDF_Result read = gpdf_doc_content_visible(in->doc, object, &visible);
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read != GPDF_OK) {
+    note(in, GPDFSCENE_SKIPPED_OPTIONAL);
+    visible = true;
+  }
+  *out = visible;
+  return GPDFSCENE_OK;
+}
+
+/* `BMC` and `BDC`: a sequence opens, hiding or not. */
+static void open_mark(Interpreter * in, bool hides) {
+  if (in->marks_too_deep || in->mark_count == MOST_MARKS) {
+    in->marks_too_deep++;
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return;
+  }
+  in->marks[in->mark_count++] = hides;
+  in->hidden += hides;
+}
+
+static void close_mark(Interpreter * in) {
+  if (in->marks_too_deep) {
+    in->marks_too_deep--;
+  }
+  else if (in->mark_count) {
+    in->hidden -= in->marks[--in->mark_count];
+  }
+}
+
+static GPDFSCENE_Result marked(Interpreter * in, const GPDF_Operation * op) {
+  const GPDF_Object * value = op->operands[1];
+  bool visible = true;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  if (!is_name(op->operands[0], "OC")) {
+    open_mark(in, false);
+    return GPDFSCENE_OK;
+  }
+  if (gpdf_object_type(value) == GPDF_OBJECT_NAME) {
+    const GPDF_Object * properties = NULL;
+    size_t length = 0;
+    const char * key = name_of(value, &length);
+    GPDF_Result read = gpdf_doc_dictionary_get(
+        in->doc, in->resources, "Properties", &properties);
+    if (read == GPDF_ERR_OOM) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    value = read == GPDF_OK
+        ? gpdf_dictionary_find_bytes(properties, key, length)
+        : NULL;
+  }
+  if (value && gpdf_object_type(value) != GPDF_OBJECT_NULL) {
+    result = shown(in, value, &visible);
+  }
+  else {
+    note(in, GPDFSCENE_SKIPPED_OPTIONAL);
+  }
+  open_mark(in, !visible);
+  return result;
+}
+
+/* Where the image, or the form that cannot be drawn, would have been.  One that cannot be read is
  * still marked, with no box. */
 static GPDFSCENE_Result left_xobject(
-    Interpreter * in, const GPDF_Object * name) {
-  const GPDF_Object * object = NULL;
+    Interpreter * in, const GPDF_Object * object) {
   const GPDF_Object * subtype = NULL;
   double box[4];
   double m[6] = {1, 0, 0, 1, 0, 0};
   GPDFSCENE_Result result = GPDFSCENE_OK;
-  GPDF_Result read = resource_of(in, "XObject", name, &object);
-  if (read == GPDF_OK) {
-    read = gpdf_doc_dictionary_get(in->doc, object, "Subtype", &subtype);
-  }
-  if (read == GPDF_OK && is_name(subtype, "Image")) {
+  GPDF_Result read =
+      gpdf_doc_dictionary_get(in->doc, object, "Subtype", &subtype);
+  if (object && read == GPDF_OK && is_name(subtype, "Image")) {
+    note(in, GPDFSCENE_SKIPPED_XOBJECT);
     return left_image(in);
   }
+  note(in, GPDFSCENE_SKIPPED_XOBJECT);
   if (read == GPDF_OK && is_name(subtype, "Form")) {
     GPDF_Result ignored = GPDF_OK;
     (void)numbers_of(in, object, "Matrix", m, 6, &ignored);
@@ -961,7 +1079,7 @@ typedef enum {
   OP_CLOSE_FILL_STROKE_EVEN, OP_END, OP_CLIP, OP_CLIP_EVEN, OP_GRAY_FILL,
   OP_GRAY_STROKE, OP_RGB_FILL, OP_RGB_STROKE, OP_CMYK_FILL, OP_CMYK_STROKE,
   OP_SPACE_FILL, OP_SPACE_STROKE, OP_COLOR_FILL, OP_COLOR_STROKE, OP_TEXT,
-  OP_XOBJECT, OP_IMAGE, OP_SHADING, OP_MARKED, OP_BEGIN_COMPATIBILITY,
+  OP_XOBJECT, OP_IMAGE, OP_SHADING, OP_BEGIN_MARK, OP_MARKED, OP_END_MARK, OP_BEGIN_COMPATIBILITY,
   OP_END_COMPATIBILITY, OP_TEXT_MODE, OP_BEGIN_TEXT, OP_END_TEXT
 } Action;
 
@@ -1041,15 +1159,15 @@ static const struct {
         OP_IGNORED},
     {{"d1", "nnnnnn", "A glyph's metrics, outside a page's content: ignored."},
         OP_IGNORED},
-    {{"Do", "N", "Not drawn: reported."}, OP_XOBJECT},
+    {{"Do", "N", "Forms drawn; images reported."}, OP_XOBJECT},
     {{"BI", "?", "Not drawn: reported."}, OP_IMAGE},
     {{"sh", "N", "Not drawn: reported."}, OP_SHADING},
     {{"MP", "N", "Ignored: marks a point."}, OP_IGNORED},
     {{"DP", "N?", "Ignored: marks a point."}, OP_IGNORED},
-    {{"BMC", "N", "Ignored: marks a sequence."}, OP_IGNORED},
-    {{"BDC", "N?", "Ignored; optional content is drawn and reported."},
-        OP_MARKED},
-    {{"EMC", "", "Ignored."}, OP_IGNORED},
+    {{"BMC", "N", "Marks a sequence: nothing is drawn differently."},
+        OP_BEGIN_MARK},
+    {{"BDC", "N?", "Optional content that is off is not painted."}, OP_MARKED},
+    {{"EMC", "", "Ends a marked sequence."}, OP_END_MARK},
     {{"BX", "", "Operators not in this table are passed over in silence."},
         OP_BEGIN_COMPATIBILITY},
     {{"EX", "", "Ends `BX`."}, OP_END_COMPATIBILITY},
@@ -1089,6 +1207,9 @@ static bool fits(const char * spec, GPDF_Operation * op) {
   return true;
 }
 
+static GPDFSCENE_Result do_xobject(
+    Interpreter * in, const GPDF_Object * name);
+
 static GPDFSCENE_Result perform(
     Interpreter * in, Action action, const GPDF_Operation * op) {
   State * state = &in->states[in->depth];
@@ -1114,7 +1235,7 @@ static GPDFSCENE_Result perform(
     if (in->too_deep) {
       in->too_deep--;
     }
-    else if (!in->depth) {
+    else if (in->depth == in->floor) {
       note(in, GPDFSCENE_SKIPPED_DAMAGE);
     }
     else {
@@ -1255,7 +1376,9 @@ static GPDFSCENE_Result perform(
     set_components(in, &state->stroke, op);
     break;
   case OP_TEXT:
-    note(in, GPDFSCENE_SKIPPED_TEXT);
+    if (!in->hidden) {
+      note(in, GPDFSCENE_SKIPPED_TEXT);
+    }
     in->text_clips |= state->text_mode >= 4;
     break;
   case OP_TEXT_MODE:
@@ -1278,20 +1401,29 @@ static GPDFSCENE_Result perform(
     }
     break;
   case OP_XOBJECT:
-    note(in, GPDFSCENE_SKIPPED_XOBJECT);
-    result = left_xobject(in, op->operands[0]);
+    if (!in->hidden) {
+      result = do_xobject(in, op->operands[0]);
+    }
     break;
   case OP_IMAGE:
-    note(in, GPDFSCENE_SKIPPED_IMAGE);
-    result = left_image(in);
+    if (!in->hidden) {
+      note(in, GPDFSCENE_SKIPPED_IMAGE);
+      result = left_image(in);
+    }
     break;
   case OP_SHADING:
-    note(in, GPDFSCENE_SKIPPED_SHADING);
+    if (!in->hidden) {
+      note(in, GPDFSCENE_SKIPPED_SHADING);
+    }
+    break;
+  case OP_BEGIN_MARK:
+    open_mark(in, false);
     break;
   case OP_MARKED:
-    if (is_name(op->operands[0], "OC")) {
-      note(in, GPDFSCENE_SKIPPED_OPTIONAL);
-    }
+    result = marked(in, op);
+    break;
+  case OP_END_MARK:
+    close_mark(in);
     break;
   case OP_BEGIN_COMPATIBILITY:
     in->compatibility++;
@@ -1325,10 +1457,16 @@ static GPDFSCENE_Result run(
       }
     }
     if (i == OPERATOR_COUNT) {
+      if (in->form_depth && ++in->form_operators > MOST_FORM_OPERATORS) {
+        return GPDFSCENE_ERR_LIMIT;
+      }
       if (!in->compatibility) {
         note(in, GPDFSCENE_SKIPPED_OPERATOR);
       }
       continue;
+    }
+    if (in->form_depth && ++in->form_operators > MOST_FORM_OPERATORS) {
+      return GPDFSCENE_ERR_LIMIT;
     }
     if (!fits(OPERATORS[i].entry.operands, &op)) {
       note(in, GPDFSCENE_SKIPPED_DAMAGE);
@@ -1339,6 +1477,339 @@ static GPDFSCENE_Result run(
       return result;
     }
   }
+}
+
+/* ---- Forms -------------------------------------------------------------- */
+
+static void destroy_forms(Interpreter * in) {
+  size_t i;
+  for (i = 0; i < FORM_BUCKETS; i++) {
+    while (in->forms[i]) {
+      Form * form = in->forms[i];
+      in->forms[i] = form->next;
+      while (form->drawings) {
+        Drawing * drawing = form->drawings;
+        form->drawings = drawing->next;
+        gshscene_resource_release(drawing->picture);
+        in->allocator->free_fn(in->allocator->ctx, drawing);
+      }
+      gpdf_decoded_clear(&form->content, gpdf_doc_allocator(in->doc));
+      in->allocator->free_fn(in->allocator->ctx, form);
+    }
+  }
+}
+
+/* The form at `ref`, read if this is the first use of it.  `*out` is NULL for
+ * one that cannot be drawn. */
+static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
+    const GPDF_Object * object, Form ** out) {
+  Form ** bucket = &in->forms[ref.number % FORM_BUCKETS];
+  const GPDF_Object * resources = NULL;
+  Form * form;
+  double m[6] = {1, 0, 0, 1, 0, 0};
+  double box[4];
+  GPDF_Result matrix_read = GPDF_OK;
+  GPDF_Result read = gpdf_doc_dictionary_get(
+      in->doc, object, "Resources", &resources);
+
+  *out = NULL;
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  /* A form with no resources of its own uses those of what draws it. */
+  if (read != GPDF_OK ||
+      gpdf_object_type(resources) != GPDF_OBJECT_DICTIONARY) {
+    resources = in->resources;
+  }
+  for (form = *bucket; form; form = form->next) {
+    if (form->ref.number == ref.number &&
+        form->ref.generation == ref.generation &&
+        form->resources == resources) {
+      *out = form;
+      return GPDFSCENE_OK;
+    }
+  }
+  read = GPDF_OK;
+  if (!numbers_of(in, object, "BBox", box, 4, &read)) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  if (!numbers_of(in, object, "Matrix", m, 6, &matrix_read)) {
+    const double identity[6] = {1, 0, 0, 1, 0, 0};
+    memcpy(m, identity, sizeof m);
+  }
+  if (matrix_read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  form = in->allocator->calloc_fn(in->allocator->ctx, 1, sizeof *form);
+  if (!form) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  read = gpdf_doc_stream_decode(in->doc, object, &form->content);
+  if (read != GPDF_OK) {
+    in->allocator->free_fn(in->allocator->ctx, form);
+    /* A form in a filter or over a limit is left out; running out stops. */
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  form->ref = ref;
+  form->resources = resources;
+  memcpy(form->box, box, sizeof box);
+  form->matrix = (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]};
+  form->next = *bucket;
+  *bucket = form;
+  *out = form;
+  return GPDFSCENE_OK;
+}
+
+static bool same_color(const Color * a, const Color * b) {
+  return a->space == b->space && a->c[0] == b->c[0] && a->c[1] == b->c[1] &&
+      a->c[2] == b->c[2] && a->c[3] == b->c[3];
+}
+
+/* Whether two states draw a form alike: all but the matrix and the clips. */
+static bool same_inherited(const State * a, const State * b) {
+  return same_color(&a->fill, &b->fill) &&
+      same_color(&a->stroke, &b->stroke) && a->width == b->width &&
+      a->miter_limit == b->miter_limit && a->cap == b->cap &&
+      a->join == b->join && a->dash_offset == b->dash_offset &&
+      a->dash_count == b->dash_count && a->text_mode == b->text_mode &&
+      memcmp(a->dashes, b->dashes, a->dash_count * sizeof a->dashes[0]) == 0;
+}
+
+/* The content of a form in `in->list`, clipped to its box. */
+static GPDFSCENE_Result run_form(Interpreter * in, const Form * form) {
+  GPDF_Content * content = NULL;
+  GPDFSCENE_Result result;
+  const double x = form->box[0] < form->box[2] ? form->box[0] : form->box[2];
+  const double y = form->box[1] < form->box[3] ? form->box[1] : form->box[3];
+  const double w = form->box[0] < form->box[2] ? form->box[2] - x
+                                               : form->box[0] - x;
+  const double h = form->box[1] < form->box[3] ? form->box[3] - y
+                                               : form->box[1] - y;
+  GPDF_Result read = gpdf_content_create(in->allocator, NULL, NULL,
+      form->content.data, form->content.length, &content);
+  if (read != GPDF_OK) {
+    return from_pdf(read);
+  }
+  result = move_to(in, x, y);
+  if (result == GPDFSCENE_OK && in->has_current) {
+    result = line_to(in, x + w, y);
+  }
+  if (result == GPDFSCENE_OK && in->has_current) {
+    result = line_to(in, x + w, y + h);
+  }
+  if (result == GPDFSCENE_OK && in->has_current) {
+    result = line_to(in, x, y + h);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = close_subpath(in);
+  }
+  if (result == GPDFSCENE_OK) {
+    in->clip_rule = GSHGEOM_FILL_NONZERO;
+    result = end_path(in, -1, false);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = run(in, content);
+  }
+  drop_path(in);
+  gpdf_content_destroy(content);
+  return result;
+}
+
+/* Record a form, as the state in force draws it, into a picture of its own.
+ * `*out` gets the drawing, which the form holds. */
+static GPDFSCENE_Result record_form(
+    Interpreter * in, Form * form, Drawing ** out) {
+  /* What the form's content must leave as it was. */
+  GSHSCENE_List * const list = in->list;
+  const GPDF_Object * const resources = in->resources;
+  const Matrix page = in->page;
+  const size_t depth = in->depth;
+  const size_t floor = in->floor;
+  const size_t too_deep = in->too_deep;
+  const size_t mark_count = in->mark_count;
+  const size_t marks_too_deep = in->marks_too_deep;
+  const unsigned compatibility = in->compatibility;
+  const bool text_clips = in->text_clips;
+  uint32_t before[GPDFSCENE_FEATURE_COUNT];
+  GSHSCENE_List * own = NULL;
+  Drawing * drawing;
+  State * state;
+  GPDFSCENE_Result result;
+  int i;
+
+  *out = NULL;
+  drawing = in->allocator->calloc_fn(in->allocator->ctx, 1, sizeof *drawing);
+  if (!drawing) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  drawing->inherited = in->states[depth];
+  memcpy(before, in->report.count, sizeof before);
+  /* The list's own allocator and limits are not to be had: the defaults. */
+  result = from_scene(
+      in, gshscene_list_create(NULL, NULL, in->store, &own));
+  if (result == GPDFSCENE_OK && own) {
+    drop_path(in);
+    in->list = own;
+    in->resources = form->resources;
+    in->page = (Matrix){1, 0, 0, 1, 0, 0};
+    in->states[depth + 1] = in->states[depth];
+    state = &in->states[++in->depth];
+    state->clips = 0;
+    state->ctm = (Matrix){1, 0, 0, 1, 0, 0};
+    in->floor = in->depth;
+    in->too_deep = 0;
+    in->marks_too_deep = 0;
+    in->compatibility = 0;
+    in->form_depth++;
+    form->open = true;
+    result = run_form(in, form);
+    form->open = false;
+    in->form_depth--;
+    /* Whatever the content left open. */
+    for (;;) {
+      GPDFSCENE_Result popped = pop_clips(in);
+      if (result == GPDFSCENE_OK) {
+        result = popped;
+      }
+      if (in->depth == in->floor) {
+        break;
+      }
+      in->depth--;
+    }
+    in->depth = depth;
+    while (in->mark_count > mark_count) {
+      in->hidden -= in->marks[--in->mark_count];
+    }
+    in->list = list;
+    in->resources = resources;
+    in->page = page;
+    in->floor = floor;
+    in->too_deep = too_deep;
+    in->marks_too_deep = marks_too_deep;
+    in->compatibility = compatibility;
+    in->text_clips = text_clips;
+    if (result == GPDFSCENE_OK) {
+      result = from_scene(in, gshscene_list_close(own));
+    }
+    if (result == GPDFSCENE_OK) {
+      result = from_scene(in,
+          gshscene_store_intern_picture(in->store, own, &drawing->picture));
+    }
+  }
+  gshscene_list_destroy(own);
+  if (result != GPDFSCENE_OK || !drawing->picture) {
+    gshscene_resource_release(drawing->picture);
+    in->allocator->free_fn(in->allocator->ctx, drawing);
+    return result;
+  }
+  for (i = 0; i < GPDFSCENE_FEATURE_COUNT; i++) {
+    drawing->count[i] = in->report.count[i] - before[i];
+  }
+  drawing->next = form->drawings;
+  form->drawings = drawing;
+  *out = drawing;
+  return GPDFSCENE_OK;
+}
+
+static GPDFSCENE_Result draw_form(Interpreter * in, Form * form) {
+  const State * state = &in->states[in->depth];
+  Drawing * drawing;
+  GSHGEOM_Map map;
+  Matrix m;
+  GPDFSCENE_Result result;
+  int i;
+
+  for (drawing = form->drawings; drawing; drawing = drawing->next) {
+    if (same_inherited(&drawing->inherited, state)) {
+      break;
+    }
+  }
+  if (drawing) {
+    for (i = 0; i < GPDFSCENE_FEATURE_COUNT; i++) {
+      uint32_t room = UINT32_MAX - in->report.count[i];
+      in->report.count[i] +=
+          drawing->count[i] < room ? drawing->count[i] : room;
+    }
+  }
+  else {
+    result = record_form(in, form, &drawing);
+    if (result != GPDFSCENE_OK || !drawing) {
+      return result;
+    }
+  }
+  m = multiply(multiply(form->matrix, in->states[in->depth].ctm), in->page);
+  {
+    const double linear[4] = {m.a, m.c, m.b, m.d};
+    const double move[2] = {m.e, m.f};
+    if (gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
+      note(in, GPDFSCENE_SKIPPED_DAMAGE);
+      return GPDFSCENE_OK;
+    }
+  }
+  return from_scene(
+      in, gshscene_list_instance(in->list, drawing->picture, &map, 0, 0.0));
+}
+
+/* `Do`: a form is drawn; an image is marked where it would be; either may be
+ * optional content that is off. */
+static GPDFSCENE_Result do_xobject(
+    Interpreter * in, const GPDF_Object * name) {
+  const GPDF_Object * dictionary = NULL;
+  const GPDF_Object * object = NULL;
+  const GPDF_Object * subtype = NULL;
+  const GPDF_Object * written = NULL;
+  size_t length = 0;
+  const char * key = name_of(name, &length);
+  GPDF_Ref ref = {0, 0};
+  Form * form = NULL;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  GPDF_Result read = gpdf_doc_dictionary_get(
+      in->doc, in->resources, "XObject", &dictionary);
+
+  if (read == GPDF_OK && key) {
+    written = gpdf_dictionary_find_bytes(dictionary, key, length);
+    read = gpdf_doc_get(in->doc, written, &object);
+  }
+  if (read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(in->doc, object, "Subtype", &subtype);
+  }
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read != GPDF_OK) {
+    object = NULL;
+  }
+  if (gpdf_object_type(object) == GPDF_OBJECT_STREAM) {
+    const GPDF_Object * group =
+        gpdf_dictionary_find(gpdf_stream_dictionary(object), "OC");
+    if (group && gpdf_object_type(group) != GPDF_OBJECT_NULL) {
+      bool visible = true;
+      result = shown(in, group, &visible);
+      if (result != GPDFSCENE_OK || !visible) {
+        return result;
+      }
+    }
+    if (is_name(subtype, "Form") &&
+        gpdf_object_reference(written, &ref) == GPDF_OK) {
+      if (in->form_depth >= MOST_FORMS || in->depth + 1 >= MOST_STATES) {
+        note(in, GPDFSCENE_SKIPPED_DAMAGE);
+        return GPDFSCENE_OK;
+      }
+      result = find_form(in, ref, object, &form);
+      if (result != GPDFSCENE_OK) {
+        return result;
+      }
+      if (form && form->open) {
+        /* It draws itself. */
+        note(in, GPDFSCENE_SKIPPED_DAMAGE);
+        return GPDFSCENE_OK;
+      }
+      if (form) {
+        return draw_form(in, form);
+      }
+    }
+  }
+  return left_xobject(in, object);
 }
 
 /* ---- The page ----------------------------------------------------------- */
@@ -1469,6 +1940,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
   else {
     State * state = &in->states[0];
     in->doc = doc;
+    in->allocator = allocator;
     in->resources = found.resources;
     in->store = store;
     in->list = list;
@@ -1481,6 +1953,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     state->miter_limit = 10;
     result = draw(in, content, width, height);
     drop_path(in);
+    destroy_forms(in);
   }
   if (report) {
     *report = in->report;

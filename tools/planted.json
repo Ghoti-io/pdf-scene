@@ -272,8 +272,8 @@
  {
   "id": "placeholder-image-as-xobject",
   "file": "render/render.c",
-  "find": "if (read == GPDF_OK && is_name(subtype, \"Image\")) {",
-  "replace": "if (read == GPDF_OK && is_name(subtype, \"Images\")) {",
+  "find": "if (object && read == GPDF_OK && is_name(subtype, \"Image\")) {",
+  "replace": "if (object && read == GPDF_OK && is_name(subtype, \"Images\")) {",
   "tests": [
    "testRender"
   ]
@@ -402,6 +402,96 @@
   "replace": "gpdfw_number(&whole, unit_size, 9);",
   "tests": [
    "testWrite"
+  ]
+ },
+ {
+  "id": "form-matrix-ignored",
+  "file": "render/render.c",
+  "find": "m = multiply(multiply(form->matrix, in->states[in->depth].ctm), in->page);",
+  "replace": "m = multiply(in->states[in->depth].ctm, in->page);",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "form-fill-not-compared",
+  "file": "render/render.c",
+  "find": "return same_color(&a->fill, &b->fill) &&\n",
+  "replace": "return\n",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "form-own-resources-ignored",
+  "file": "render/render.c",
+  "find": "in->resources = form->resources;",
+  "replace": "in->resources = resources;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "form-count-not-repeated",
+  "file": "render/render.c",
+  "find": "      in->report.count[i] +=\n          drawing->count[i] < room ? drawing->count[i] : room;",
+  "replace": "      in->report.count[i] += room ? 0 : 0;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "form-recursion-unchecked",
+  "file": "render/render.c",
+  "find": "form && form->open",
+  "replace": "form && !form->open && !form",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "optional-off-painted",
+  "file": "render/render.c",
+  "find": "  open_mark(in, !visible);",
+  "replace": "  open_mark(in, false);",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "optional-xobject-painted",
+  "file": "render/render.c",
+  "find": "if (result != GPDFSCENE_OK || !visible) {",
+  "replace": "if (result != GPDFSCENE_OK) {",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "optional-mark-not-closed",
+  "file": "render/render.c",
+  "find": "in->hidden -= in->marks[--in->mark_count];\n  }\n}",
+  "replace": "--in->mark_count;\n  }\n}",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "optional-hidden-no-clip",
+  "file": "render/render.c",
+  "find": "    rule = -1;\n    stroke = false;",
+  "replace": "    rule = -1;\n    stroke = false;\n    clip = -1;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "form-q-floor",
+  "file": "render/render.c",
+  "find": "else if (in->depth == in->floor) {",
+  "replace": "else if (!in->depth) {",
+  "tests": [
+   "testRender"
   ]
  }
 ]

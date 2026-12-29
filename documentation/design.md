@@ -51,15 +51,28 @@ score only when every count is zero. CMYK is converted by the arithmetic of
 ISO 32000-1 10.3.5, which is not how a calibrated reader shows it, and is
 counted as approximated.
 
+A form XObject is drawn under its `/Matrix`, clipped to its `/BBox`, with
+the state in force where it is drawn and with its own resources, or the
+page's where it has none. It becomes a picture in the list: one for each
+state it is drawn in that would change what it draws, placed by an instance
+each time. A form is so read once however often it is drawn. Forms stop at
+32 deep, a form that draws itself is left there, and a page whose forms run
+more than ten million operators, or whose pictures pass the list's limits,
+is `GPDFSCENE_ERR_LIMIT`.
+
+Optional content is shown as the document's layers stand when the page is
+drawn (`gpdf_doc_layer_set()`, `gpdf_doc_layers_apply()`). What is off is not
+painted and not counted; its clips and state changes still apply.
+
 The list also says where something is missing, with a placeholder of
 shape-scene's `PDF` source, which draws nothing and which a sink reports as
-refused; a strict render therefore refuses such a page. A form or image has a
-box where it would have been: the form's `/BBox` under its `/Matrix`, or an
-image's unit square. Text, shadings, colors and damage have one placeholder of
+refused; a strict render therefore refuses such a page. An image, or a
+form that cannot be drawn, has a box where it would have been: the form's
+`/BBox` under its `/Matrix`, or an image's unit square. Text, shadings, colors and damage have one placeholder of
 each kind for the page and no box, since where they would have fallen is not
 known without fonts and shading dictionaries; so do forms and images past the
-first 64, and those that cannot be read. Transparency and optional content are
-drawn (opaque, and whether on or off), so they have none.
+first 64, and those that cannot be read. Transparency is drawn, opaque, so it
+has none.
 
 Text can also be a clip (`Tr` 4 to 7). Its outlines are not known, and
 painting what it should have masked over the whole of the current clip would

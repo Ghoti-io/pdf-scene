@@ -67,13 +67,13 @@ the source.
 | `TJ` | Not drawn: reported. |
 | `d0` | A glyph's metrics, outside a page's content: ignored. |
 | `d1` | A glyph's metrics, outside a page's content: ignored. |
-| `Do` | Not drawn: reported. |
+| `Do` | Forms drawn; images reported. |
 | `BI` | Not drawn: reported. |
 | `sh` | Not drawn: reported. |
 | `MP` | Ignored: marks a point. |
 | `DP` | Ignored: marks a point. |
-| `BMC` | Ignored: marks a sequence. |
-| `BDC` | Ignored; optional content is drawn and reported. |
-| `EMC` | Ignored. |
+| `BMC` | Marks a sequence: nothing is drawn differently. |
+| `BDC` | Optional content that is off is not painted. |
+| `EMC` | Ends a marked sequence. |
 | `BX` | Operators not in this table are passed over in silence. |
 | `EX` | Ends `BX`. |

@@ -47,12 +47,12 @@ extern "C" {
  */
 typedef enum {
   GPDFSCENE_SKIPPED_TEXT = 0,    ///< A text-showing operator.
-  GPDFSCENE_SKIPPED_XOBJECT,     ///< A form or image drawn by `Do`.
+  GPDFSCENE_SKIPPED_XOBJECT,     ///< An image, or a form that cannot be drawn, at `Do`.
   GPDFSCENE_SKIPPED_IMAGE,       ///< An inline image.
   GPDFSCENE_SKIPPED_SHADING,     ///< The `sh` operator.
   GPDFSCENE_SKIPPED_COLOR,       ///< Painting in a color space not yet known.
   GPDFSCENE_SKIPPED_GRAPHICS_STATE, ///< Transparency set by `gs`: the drawing is opaque.
-  GPDFSCENE_SKIPPED_OPTIONAL,    ///< Optional content, drawn whether on or off.
+  GPDFSCENE_SKIPPED_OPTIONAL,    ///< Optional content whose state cannot be told: drawn.
   GPDFSCENE_SKIPPED_OPERATOR,    ///< An operator the format does not define.
   GPDFSCENE_SKIPPED_DAMAGE,      ///< An operator that could not be carried out.
   /** DeviceCMYK, drawn by the standard's simple formula and not by a profile.

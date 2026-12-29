@@ -1,5 +1,5 @@
 corpus       files  unopened  crashed   pages  rendered  refused
-verapdf       2701         0        0    2726       511     2215
+verapdf       2701         0        0    2726      1558     1168
 pdf20            7         0        0       8         1        7
-pdfjs         1133        11        0    2002       162     1840
-total         3841        11        0    4736       674     4062
+pdfjs         1133        11        0    2002       170     1832
+total         3841        11        0    4736      1729     3007

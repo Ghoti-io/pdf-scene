@@ -25,6 +25,7 @@
  */
 
 #include <ghoti.io/pdf-scene/render.h>
+#include <ghoti.io/pdf/layer.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-cpu/shape-cpu.h>
 #include <ghoti.io/shape-geometry/map.h>
@@ -659,6 +660,267 @@ TEST(Render, TheDocumentListsEveryOperator) {
   const size_t at = text.find("| --- | --- |\n");
   ASSERT_NE(at, string::npos);
   EXPECT_EQ(text.substr(at + 14), expected) << "expected table:\n" << expected;
+}
+
+/* A file of a page, an XObject `/F` of the page's and whatever else it names:
+ * objects from 5 on, in `more`. */
+string objects_file(const string & content, const string & page,
+    const std::vector<string> & more, const string & catalog = "") {
+  std::vector<string> objects = {
+      "<</Type /Catalog /Pages 2 0 R " + catalog + ">>",
+      "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+      "<</Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Contents 4 0 R " +
+          page + ">>",
+      "<</Length " + std::to_string(content.size()) + ">>\nstream\n" +
+          content + "\nendstream"};
+  objects.insert(objects.end(), more.begin(), more.end());
+  string out = "%PDF-1.7\n";
+  std::vector<size_t> offsets;
+  for (size_t i = 0; i < objects.size(); i++) {
+    offsets.push_back(out.size());
+    out += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const size_t at = out.size();
+  const string size = std::to_string(objects.size() + 1);
+  out += "xref\n0 " + size + "\n0000000000 65535 f \n";
+  for (size_t offset : offsets) {
+    char line[32];
+    snprintf(line, sizeof line, "%010zu 00000 n \n", offset);
+    out += line;
+  }
+  return out + "trailer\n<</Size " + size + " /Root 1 0 R>>\nstartxref\n" +
+      std::to_string(at) + "\n%%EOF\n";
+}
+
+string form_object(const string & content, const string & entries = "") {
+  return "<</Type /XObject /Subtype /Form /BBox [0 0 20 10] " + entries +
+      " /Length " + std::to_string(content.size()) + ">>\nstream\n" + content +
+      "\nendstream";
+}
+
+const char * const FORM_F = "/Resources <</XObject <</F 5 0 R>>>>";
+
+size_t items(const GSHSCENE_List * list, GSHSCENE_Item_Kind kind) {
+  size_t found = 0;
+  for (size_t i = 0; i < gshscene_list_count(list); i++) {
+    const GSHSCENE_Item * item = nullptr;
+    if (gshscene_list_item(list, i, &item) == GSHSCENE_OK &&
+        item->kind == kind) {
+      found++;
+    }
+  }
+  return found;
+}
+
+TEST(Render, AFormIsDrawnUnderItsMatrixAndClippedToItsBox) {
+  Loaded l(objects_file("1 0 0 1 2 0 cm /F Do", FORM_F,
+      {form_object("1 0 0 rg 0 0 100 100 re f",
+          "/BBox [0 0 3 3] /Matrix [2 0 0 1 0 0]")}));
+  l.draw();
+  EXPECT_EQ(l.at(3, 8), RED);
+  EXPECT_EQ(l.at(7, 8), RED);
+  EXPECT_EQ(l.at(8, 8), NONE);
+  EXPECT_EQ(l.at(3, 6), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+  EXPECT_EQ(placeholders(l.list), Marks());
+}
+
+TEST(Render, AFormInheritsTheStateItIsDrawnIn) {
+  Loaded l(objects_file("1 0 0 rg /F Do 1 0 0 1 10 0 cm 0 0 1 rg /F Do "
+                        "1 0 0 rg 1 0 0 1 0 5 cm /F Do",
+      FORM_F, {form_object("0 0 5 5 re f")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+  EXPECT_EQ(l.at(12, 7), BLUE);
+  EXPECT_EQ(l.at(12, 2), RED);
+  /* Red twice and blue once: two pictures, drawn three times. */
+  EXPECT_EQ(items(l.list, GSHSCENE_ITEM_INSTANCE), 3u);
+  const GSHSCENE_Item * first = nullptr;
+  const GSHSCENE_Item * last = nullptr;
+  for (size_t i = 0; i < gshscene_list_count(l.list); i++) {
+    const GSHSCENE_Item * item = nullptr;
+    ASSERT_EQ(gshscene_list_item(l.list, i, &item), GSHSCENE_OK);
+    if (item->kind == GSHSCENE_ITEM_INSTANCE) {
+      first = first ? first : item;
+      last = item;
+    }
+  }
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->resource, last->resource);
+}
+
+TEST(Render, WhatAFormChangesEndsWithIt) {
+  /* Its color, its clip, its unbalanced `q` and `Q`, and its open marks. */
+  Loaded l(objects_file("1 0 0 rg /F Do 0 0 4 4 re f", FORM_F,
+      {form_object("Q q q 0 0 1 rg 0 0 1 1 re W n /OC /x BMC")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 8), RED);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+}
+
+TEST(Render, AFormsOwnResourcesAreItsOwnAndOthersAreThePages) {
+  Loaded l(objects_file("/F Do /G Do",
+      "/Resources <</XObject <</F 5 0 R /G 6 0 R /In 7 0 R>>>>",
+      {form_object("/In Do",
+           "/Resources <</XObject <</In 8 0 R>>>>"),
+          form_object("/In Do"), form_object("1 0 0 rg 0 0 5 5 re f"),
+          form_object("0 0 1 rg 10 0 5 5 re f")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED) << "/G found the page's /In";
+  EXPECT_EQ(l.at(12, 7), BLUE) << "/F found its own";
+}
+
+TEST(Render, WhatAFormLeavesOutIsCountedEachTime) {
+  Loaded l(objects_file("/F Do /F Do", FORM_F, {form_object("/S sh")}));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_SHADING), 2u);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_XOBJECT), 0u);
+}
+
+TEST(Render, AFormThatDrawsItselfStops) {
+  Loaded l(objects_file("/F Do", FORM_F,
+      {form_object("1 0 0 rg 0 0 5 5 re f /F Do /F Do",
+          "/Resources <</XObject <</F 5 0 R>>>>")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+  /* Once for each time it asks for itself, and no deeper. */
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 2u);
+}
+
+/* Forms 5 on, each drawing the next `times` times. */
+std::vector<string> chain(int length, int times) {
+  std::vector<string> forms;
+  for (int i = 0; i < length; i++) {
+    string content;
+    for (int j = 0; j < times && i + 1 < length; j++) {
+      content += "/N Do ";
+    }
+    content += i + 1 < length ? "" : "0 0 1 1 re f";
+    forms.push_back(form_object(content,
+        i + 1 < length ? "/Resources <</XObject <</N " +
+                std::to_string(6 + i) + " 0 R>>>>"
+                       : ""));
+  }
+  return forms;
+}
+
+TEST(Render, FormsThatMultiplyAreEachReadOnce) {
+  /* Ten to the twenty-nine squares if drawn as written. */
+  Loaded l(objects_file("/F Do", FORM_F, chain(30, 10)));
+  EXPECT_EQ(l.render(), GPDFSCENE_ERR_LIMIT);
+  /* Within what a display list holds, it draws. */
+  Loaded small(objects_file("/F Do", FORM_F, chain(6, 10)));
+  EXPECT_EQ(small.render(), GPDFSCENE_OK);
+}
+
+TEST(Render, FormsPastTheDeepestAreLeftOut) {
+  Loaded l(objects_file("/F Do", FORM_F, chain(40, 1)));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+}
+
+TEST(Render, AFormWithoutABoxIsLeftAndMarked) {
+  Loaded l(objects_file("/F Do", FORM_F,
+      {"<</Subtype /Form /Length 0>>\nstream\n\nendstream"}));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_XOBJECT), 1u);
+  EXPECT_EQ(placeholders(l.list),
+      (Marks{{GSHSCENE_PLACEHOLDER_PDF_XOBJECT, {}}}));
+}
+
+/* Object 6 is a group that is off, object 7 one that is on. */
+const char * const LAYERS =
+    "/OCProperties <</OCGs [6 0 R 7 0 R] /D <</OFF [6 0 R]>>>>";
+const char * const LAYER_PAGE =
+    "/Resources <</XObject <</F 5 0 R /H 8 0 R>> "
+    "/Properties <</Off 6 0 R /On 7 0 R>>>>";
+
+std::vector<string> layered() {
+  return {form_object("0 0 5 5 re f", "/OC 6 0 R"),
+      "<</Type /OCG /Name (off)>>", "<</Type /OCG /Name (on)>>",
+      form_object("0 0 5 5 re f", "/OC 7 0 R")};
+}
+
+TEST(Render, OptionalContentThatIsOffIsNotPainted) {
+  Loaded l(objects_file(
+      "1 0 0 rg /OC /Off BDC 0 0 5 5 re f BT (a) Tj ET /S sh "
+      "/T BMC 5 0 5 5 re B EMC /H Do BI /W 1 /H 1 /CS /G ID a EI EMC "
+      "/OC /On BDC 10 0 5 5 re f EMC /F Do",
+      LAYER_PAGE, layered(), LAYERS));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), NONE);
+  EXPECT_EQ(l.at(7, 7), NONE);
+  EXPECT_EQ(l.at(12, 7), RED);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+  EXPECT_EQ(placeholders(l.list), Marks());
+}
+
+TEST(Render, AFormInALayerFollowsIt) {
+  Loaded l(objects_file("/H Do", LAYER_PAGE, layered(), LAYERS));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK);
+  Loaded off(objects_file("/F Do", LAYER_PAGE, layered(), LAYERS));
+  off.draw();
+  EXPECT_EQ(off.at(2, 7), NONE);
+  Loaded turned(objects_file("/F Do", LAYER_PAGE, layered(), LAYERS));
+  ASSERT_EQ(gpdf_doc_layer_set(turned.doc, 0, true), GPDF_OK);
+  turned.draw();
+  EXPECT_EQ(turned.at(2, 7), BLACK);
+}
+
+TEST(Render, ContentThatIsOffStillClips) {
+  Loaded l(objects_file(
+      "/OC /Off BDC 0 0 4 4 re W f EMC 1 0 0 rg 0 0 20 10 re f", LAYER_PAGE,
+      layered(), LAYERS));
+  l.draw();
+  EXPECT_EQ(l.at(2, 8), RED);
+  EXPECT_EQ(l.at(10, 2), NONE);
+}
+
+TEST(Render, AMembershipWrittenInPlaceIsFollowed) {
+  Loaded l(objects_file(
+      "/OC <</Type /OCMD /OCGs [6 0 R]>> BDC 0 0 5 5 re f EMC", LAYER_PAGE,
+      layered(), LAYERS));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), NONE);
+}
+
+TEST(Render, EveryAllocationForAFormMayFail) {
+  struct Failing {
+    long left;
+    static void * take(void * ctx, size_t n) {
+      return static_cast<Failing *>(ctx)->left-- > 0 ? malloc(n ? n : 1)
+                                                     : nullptr;
+    }
+    static void * zero(void * ctx, size_t a, size_t b) {
+      return static_cast<Failing *>(ctx)->left-- > 0
+          ? calloc(a ? a : 1, b ? b : 1)
+          : nullptr;
+    }
+    static void * again(void * ctx, void * p, size_t n) {
+      return static_cast<Failing *>(ctx)->left-- > 0 ? realloc(p, n ? n : 1)
+                                                     : nullptr;
+    }
+    static void give(void *, void * p) {
+      free(p);
+    }
+  };
+  bool done = false;
+  for (long limit = 0; !done && limit < 100000; limit++) {
+    Loaded l(objects_file("/F Do /F Do", FORM_F,
+        {form_object("0 0 5 5 re f 1 0 0 RG 0 0 m 9 9 l S")}));
+    Failing failing = {limit};
+    GPDF_Allocator a = {&failing, Failing::take, Failing::zero,
+        Failing::again, Failing::give};
+    const GPDFSCENE_Result result = l.render(&a);
+    if (result == GPDFSCENE_OK) {
+      done = true;
+    }
+    else {
+      ASSERT_EQ(result, GPDFSCENE_ERR_OOM) << "at " << limit;
+    }
+  }
+  EXPECT_TRUE(done);
 }
 
 int main(int argc, char ** argv) {
