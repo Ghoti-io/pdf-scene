@@ -3074,6 +3074,19 @@ TEST(Text, AReplacementIsKeptForTheFirstRunThatIsFilled) {
   EXPECT_EQ(Extracted(rewritten(file)).said(), "hi");
 }
 
+TEST(Text, TextThatIsNotFilledIsStillWrittenBack) {
+  /* Invisible as a scan's text layer is, stroked, and only clipping. */
+  for (const char * mode : {"1", "3", "7"}) {
+    const string file = boxes(
+        "BT /F 10 Tf " + string(mode) + " Tr (AB) Tj ET",
+        "/Encoding /WinAnsiEncoding");
+    EXPECT_EQ(Extracted(rewritten(file)).said(), "AB") << mode;
+  }
+  Loaded page(boxes("BT /F 10 Tf 3 Tr (A) Tj ET", "/Encoding /WinAnsiEncoding"));
+  page.draw();
+  EXPECT_EQ(page.at(2, 7), NONE);
+}
+
 TEST(Text, ACharacterTheCmapDoesNotSayIsStillWrittenBack) {
   /* Code 65 is alpha to the file, and glyph 1 is A to the program. */
   const string file = text_file("BT /F 10 Tf (AB) Tj ET",

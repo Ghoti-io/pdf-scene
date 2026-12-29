@@ -125,9 +125,10 @@ embeds one subset of it that keeps glyph ids, with its widths and a `ToUnicode`
 map. Where a run's characters are not one cluster to each glyph, or a glyph
 stands for something other than it did before, the run carries them as
 `/ActualText`. A run with no text takes what the font's `cmap` says. A list made from a PDF
-page carries each filled run's text as the page's own maps and replacement
-texts give it, so reading it back after writing says the same; text the page
-does not fill, such as an invisible OCR layer, is not kept. A damaged
+page carries each run's text as the page's own maps and replacement texts give it,
+so reading it back after writing says the same. A run the page does not fill,
+such as an invisible OCR layer or stroked text, carries it on a fill of zero
+alpha; in a knockout group no such fill is recorded. A damaged
 program that cannot be cut down is embedded whole. A font's embedding
 permission bits are not enforced. What cannot be embedded (a Type 1 or bare
 CFF program, a face that gives no bytes), and stroked, clipping or even-odd

@@ -310,6 +310,7 @@ struct gpdfscene_Interpreter {
   size_t actual_count[MOST_MARKS];
   bool replaced[MOST_MARKS]; /* Its text has been given out. */
   bool spoken[MOST_MARKS];   /* And given to a run that is painted. */
+  bool knockout; /* What is being recorded is a knockout group's. */
 
   size_t boxed;          /* Placeholders with a box so far. */
   bool loose_xobject;    /* A form, or an image, without one. */
@@ -2396,7 +2397,11 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   const double linear[4] = {m.a, m.c, m.b, m.d};
   const double move[2] = {m.e, m.f};
 
-  if ((!fills && !strokes && !clips) ||
+  /* A run with no fill of its own has its text on one that paints nothing.
+   * In a knockout group even that would erase what is under it. */
+  const bool unfilled =
+      !in->hidden && !fills && !in->knockout && said->known;
+  if ((!fills && !strokes && !clips && !unfilled) ||
       gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
     return GPDFSCENE_OK;
   }
@@ -2437,6 +2442,18 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   }
   in->states[in->depth].mask = held;
   result = pop_group(in, opened, result);
+  if (result == GPDFSCENE_OK && run && unfilled) {
+    const size_t before = gshscene_list_count(in->list);
+    GSHSCENE_Paint nothing;
+    memset(&nothing, 0, sizeof nothing);
+    nothing.kind = GSHSCENE_PAINT_SOLID;
+    result = from_scene(in,
+        gshscene_list_fill(
+            in->list, run, &map, GSHGEOM_FILL_NONZERO, &nothing, 0, 0.0));
+    if (result == GPDFSCENE_OK) {
+      result = attach_text(in, run, before, count, said);
+    }
+  }
   gshscene_resource_release(outline);
   gshscene_resource_release(run);
   gshgeom_path_destroy(path);
@@ -2621,9 +2638,8 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   const bool clips = state->text_mode >= 4;
   const bool drawable = font && gpdfscene_font_face(font) && size != 0 &&
       state->scale != 0;
-  const bool outlined = drawable && (visible || clips);
-  const bool fills = !in->hidden &&
-      (state->text_mode % 4 == 0 || state->text_mode % 4 == 2);
+  /* Invisible text is shaped too, for what it says. */
+  const bool outlined = drawable && (!in->hidden || clips);
   GSHSCENE_Glyph * glyphs = NULL;
   Said said = {0};
   size_t count = 0;
@@ -2737,8 +2753,7 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
         glyphs[count].x = sign * (along + code.x / 1000 * size * state->scale) /
             (state->scale * run_fit);
         glyphs[count].y = -sign * (down + code.y / 1000 * size);
-        /* Only a fill carries the run's text. */
-        if (fills && !say_glyph(in, font, &code, count, &said)) {
+        if (!in->hidden && !say_glyph(in, font, &code, count, &said)) {
           result = GPDFSCENE_ERR_OOM;
           break;
         }
@@ -3589,6 +3604,7 @@ static GPDFSCENE_Result record_form(
   const size_t member_room = in->member_room;
   const bool in_glyph = in->in_glyph;
   const bool uncolored = in->uncolored;
+  const bool knockout = in->knockout;
   /* A path being built where the form is met: `scn` and `gs` can follow
    * construction in a file that breaks the rule, and readers keep it. */
   GSHGEOM_Path * const path = in->path;
@@ -3625,7 +3641,10 @@ static GPDFSCENE_Result record_form(
     in->thin = NULL;
     drop_path(in);
     in->clip_rule = -1;
-    in->list = own;
+    if (form->group) {
+    in->knockout = form->knockout;
+  }
+  in->list = own;
     in->resources = form->resources;
     in->page = (Matrix){1, 0, 0, 1, 0, 0};
     for (i = 0; i < 4; i++) {
@@ -3684,7 +3703,8 @@ static GPDFSCENE_Result record_form(
     in->text_clips = text_clips;
     in->clip_lost = clip_lost;
     in->in_glyph = in_glyph;
-    in->uncolored = uncolored;
+    in->knockout = knockout;
+  in->uncolored = uncolored;
     drop_path(in);
     in->path = path;
     in->thin = thin;
