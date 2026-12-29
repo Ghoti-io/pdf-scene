@@ -61,13 +61,27 @@ typedef enum {
   /** A color profile that could not be used, stood in for by its alternate or
    * the device space.  Leaves nothing out. */
   GPDFSCENE_APPROXIMATED_PROFILE,
+  /** A font the document does not embed, drawn with one the caller gave.
+   * Leaves nothing out; the report names it. */
+  GPDFSCENE_SUBSTITUTED_FONT,
   GPDFSCENE_FEATURE_COUNT ///< Number of entries; not itself one.
 } GPDFSCENE_Feature;
+
+/** How many substituted fonts a report names. */
+#define GPDFSCENE_MOST_SUBSTITUTIONS 32
+/** The room for one font's name, its terminating zero included. */
+#define GPDFSCENE_FONT_NAME_SIZE 64
 
 /** @brief How often each thing was met on a page. */
 typedef struct GPDFSCENE_Page_Report {
   uint32_t count[GPDFSCENE_FEATURE_COUNT]; ///< By ::GPDFSCENE_Feature.
   unsigned cmyk; ///< How DeviceCMYK was converted: bits of GPDFSCENE_CMYK_*.
+  /** The names of the fonts that were substituted, as the document gives
+   * them without a subset's tag; a longer name is cut short. */
+  char substitutes[GPDFSCENE_MOST_SUBSTITUTIONS][GPDFSCENE_FONT_NAME_SIZE];
+  /** How many of `substitutes` are filled.  ::GPDFSCENE_SUBSTITUTED_FONT
+   * counts every one, past what is named. */
+  uint32_t substitute_count;
 } GPDFSCENE_Page_Report;
 
 /** A `DefaultCMYK` space of the content's resources. */
@@ -79,6 +93,31 @@ typedef struct GPDFSCENE_Page_Report {
 /** The arithmetic of ISO 32000-1 10.3.5. */
 #define GPDFSCENE_CMYK_FORMULA 8u
 
+/** @brief A font the document names and does not embed. */
+typedef struct GPDFSCENE_Font_Request {
+  const char * name;   ///< `/BaseFont` without a subset's tag; may be empty.
+  uint32_t flags;      ///< The descriptor's `/Flags` (ISO 32000-1 9.8.2), or 0.
+  double weight;       ///< `/FontWeight`, or 0 where none is stated.
+  double italic_angle; ///< `/ItalicAngle`, or 0.
+} GPDFSCENE_Font_Request;
+
+/** @brief A font file to draw in the place of one. */
+typedef struct GPDFSCENE_Font_Program {
+  const void * data; ///< The file's bytes, which are copied.
+  size_t size;       ///< Their length.
+  size_t index;      ///< The face, in a collection.
+} GPDFSCENE_Font_Program;
+
+/**
+ * @brief Find a font to draw `request` with.
+ *
+ * Fill `out` and return true, or return false to leave the text out.  The
+ * bytes must stay valid until the next call, or until
+ * ::gpdfscene_render_page() returns.
+ */
+typedef bool (*GPDFSCENE_Find_Font)(void * user,
+    const GPDFSCENE_Font_Request * request, GPDFSCENE_Font_Program * out);
+
 /** @brief How a page is drawn.  Zeroed is the default. */
 typedef struct GPDFSCENE_Render_Options {
   const GPDF_Allocator * allocator; ///< For what drawing needs; NULL for the default.
@@ -86,6 +125,10 @@ typedef struct GPDFSCENE_Render_Options {
    * the simple formula. */
   const void * cmyk_profile;
   size_t cmyk_profile_size; ///< Its length.
+  /** Asked for each simple font that has no program that can be read; NULL to
+   * leave such text out.  This library reads no files and holds no fonts. */
+  GPDFSCENE_Find_Font find_font;
+  void * find_font_user; ///< Passed to `find_font`.
 } GPDFSCENE_Render_Options;
 
 /**

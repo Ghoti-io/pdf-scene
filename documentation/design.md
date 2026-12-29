@@ -196,8 +196,17 @@ of them together.  Text that cannot be had, a Type 3 glyph's among it, is
 reported, and nothing is painted after it until `Q`, since painting all over
 what it would have clipped is worse.
 
-Not yet drawn, and reported: fonts that are not embedded, and the other
-predefined CMaps.
+A simple font with no program that can be read is drawn with one the caller
+gives (`find_font` in the options), asked once for each such font.  Its codes
+name glyphs as the encoding says, StandardEncoding where a nonsymbolic font
+states none, and those are looked for in the stand-in by name and character.
+The stated widths place the glyphs, or the stand-in's where none are stated;
+glyphs are not stretched to fit.  The report names each substitution.  The
+library reads no files and holds no fonts, so which font stands in for which
+is the caller's choice.
+
+Not yet drawn, and reported: fonts that are not embedded where no stand-in is
+given, composite ones among them, and the other predefined CMaps.
 
 ## Testing
 

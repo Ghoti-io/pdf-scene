@@ -78,6 +78,9 @@ struct gpdfscene_Font {
   size_t gid_count;
   bool cid_keyed;
 
+  bool substituted;
+  char name[GPDFSCENE_FONT_NAME_SIZE]; /* Of the font stood in for. */
+
   /* A Type 3 font: glyph names by code, their streams, and where they are. */
   char (*names)[NAME_SIZE];
   const GPDF_Object * procs;
@@ -399,10 +402,9 @@ static GPDFSCENE_Result read_widths(GPDF_Doc * doc, const GPDF_Object * font,
 
 /* Load the embedded program and choose its glyphs.  Leaves `font->face` NULL
  * for a program that cannot be read. */
-static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
-    const GPDF_Object * program, const Encoding * encoding, bool symbolic,
+static GPDFSCENE_Result load_bytes(GSHSCENE_Store * store, const void * bytes,
+    size_t length, size_t index, const Encoding * encoding, bool symbolic,
     bool truetype_font, bool widths_stated, gpdfscene_Font * font) {
-  GPDF_Decoded data;
   GFNT_Blob * blob = NULL;
   GFNT_Face * face = NULL;
   GFNT_SceneFont * scene = NULL;
@@ -412,17 +414,12 @@ static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
   uint16_t upem = 0;
   bool truetype;
   unsigned code;
-  GPDF_Result read = gpdf_doc_stream_decode(doc, program, &data);
 
-  if (read != GPDF_OK) {
-    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
-  }
   /* The face outlives this page's drawing, so it is allocated by default. */
-  made = gfnt_blob_create_memory(data.data, data.length, GFNT_BLOB_COPY, NULL,
-      NULL, &blob, &error);
-  gpdf_decoded_clear(&data, gpdf_doc_allocator(doc));
+  made = gfnt_blob_create_memory(
+      bytes, length, GFNT_BLOB_COPY, NULL, NULL, &blob, &error);
   if (made == GFNT_OK) {
-    made = gfnt_face_load(blob, 0, NULL, NULL, &face, &error);
+    made = gfnt_face_load(blob, index, NULL, NULL, &face, &error);
   }
   if (made == GFNT_OK) {
     /* Subsetting tools write glyphs out of order, and readers draw them. */
@@ -467,6 +464,86 @@ static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
     }
   }
   return made == GFNT_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+}
+
+static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
+    const GPDF_Object * program, const Encoding * encoding, bool symbolic,
+    bool truetype_font, bool widths_stated, gpdfscene_Font * font) {
+  GPDF_Decoded data;
+  GPDFSCENE_Result result;
+  GPDF_Result read = gpdf_doc_stream_decode(doc, program, &data);
+
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  result = load_bytes(store, data.data, data.length, 0, encoding, symbolic,
+      truetype_font, widths_stated, font);
+  gpdf_decoded_clear(&data, gpdf_doc_allocator(doc));
+  return result;
+}
+
+/* Ask the caller for a font to stand in for the one of `object`, and load
+ * what it gives.  A simple font's codes name glyphs, which the stand-in is
+ * searched for by name and by character. */
+static GPDFSCENE_Result substitute(GPDF_Doc * doc, GSHSCENE_Store * store,
+    const GPDF_Object * object, const GPDF_Object * descriptor,
+    Encoding * encoding, bool symbolic, bool widths_stated,
+    GPDFSCENE_Find_Font find_font, void * user, gpdfscene_Font * font) {
+  static const char * const numbers[] = {"Flags", "FontWeight", "ItalicAngle"};
+  const GPDF_Object * value = NULL;
+  const uint8_t * bytes = NULL;
+  size_t length = 0;
+  double stated[3] = {0, 0, 0};
+  GPDFSCENE_Font_Request request;
+  GPDFSCENE_Font_Program program = {NULL, 0, 0};
+  size_t i;
+  GPDFSCENE_Result result = entry(doc, object, "BaseFont", &value);
+
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (gpdf_object_name(value, &bytes, &length) == GPDF_OK) {
+    /* A subset's name is its font's after six letters and a plus. */
+    if (length > 7 && bytes[6] == '+') {
+      bytes += 7;
+      length -= 7;
+    }
+    if (length >= sizeof font->name) {
+      length = sizeof font->name - 1;
+    }
+    memcpy(font->name, bytes, length);
+    font->name[length] = 0;
+  }
+  for (i = 0; result == GPDFSCENE_OK && i < 3; i++) {
+    result = entry(doc, descriptor, numbers[i], &value);
+    (void)gpdf_object_number(value, &stated[i]);
+  }
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  memset(&request, 0, sizeof request);
+  request.name = font->name;
+  request.flags = stated[0] >= 0 && stated[0] < 4294967296.0
+      ? (uint32_t)stated[0]
+      : 0;
+  request.weight = stated[1];
+  request.italic_angle = stated[2];
+  if (!find_font(user, &request, &program) || !program.data || !program.size) {
+    return GPDFSCENE_OK;
+  }
+  if (!symbolic && !encoding->has_base) {
+    /* As if stated, so that a TrueType stand-in is searched by name too. */
+    encoding->stated = encoding->has_base = true;
+    encoding->base = GFNT_PDF_ENCODING_STANDARD;
+  }
+  result = load_bytes(store, program.data, program.size, program.index,
+      encoding, symbolic, false, widths_stated, font);
+  font->substituted = font->face != NULL;
+  return result;
+}
+
+const char * gpdfscene_font_substituted(const gpdfscene_Font * font) {
+  return font->substituted ? font->name : NULL;
 }
 
 /* ---- Composite fonts (9.7) ---------------------------------------------- */
@@ -823,6 +900,7 @@ GPDFSCENE_Result gpdfscene_font_glyph_stream(GPDF_Doc * doc,
 
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
+    GPDFSCENE_Find_Font find_font, void * find_font_user,
     gpdfscene_Font ** out) {
   static const char * const keys[] = {"FontFile", "FontFile2", "FontFile3"};
   const GPDF_Object * subtype = NULL;
@@ -866,16 +944,21 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
       (void)gpdf_object_number(flags, &bits);
     }
     if (result == GPDFSCENE_OK &&
-        gpdf_object_type(program) == GPDF_OBJECT_STREAM) {
+        (gpdf_object_type(program) == GPDF_OBJECT_STREAM || find_font)) {
+      const bool symbolic = bits >= 0 && bits < 4294967296.0 &&
+          ((uint32_t)bits & SYMBOLIC);
       encoding =
           allocator->calloc_fn(allocator->ctx, 1, sizeof *encoding);
       result = encoding ? read_encoding(doc, object, encoding)
                         : GPDFSCENE_ERR_OOM;
-      if (result == GPDFSCENE_OK) {
-        result = load_program(doc, store, program, encoding,
-            bits >= 0 && bits < 4294967296.0 &&
-                ((uint32_t)bits & SYMBOLIC),
+      if (result == GPDFSCENE_OK &&
+          gpdf_object_type(program) == GPDF_OBJECT_STREAM) {
+        result = load_program(doc, store, program, encoding, symbolic,
             is_name(subtype, "TrueType"), widths_stated, font);
+      }
+      if (result == GPDFSCENE_OK && !font->face && find_font) {
+        result = substitute(doc, store, object, descriptor, encoding,
+            symbolic, widths_stated, find_font, find_font_user, font);
       }
     }
   }

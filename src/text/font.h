@@ -29,6 +29,7 @@
 #include <ghoti.io/pdf-scene/macros.h>
 
 #include <ghoti.io/pdf-scene/core.h>
+#include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf/doc.h>
 #include <ghoti.io/shape-scene/resource.h>
 
@@ -55,7 +56,11 @@ typedef struct gpdfscene_Code {
  */
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
+    GPDFSCENE_Find_Font find_font, void * find_font_user,
     gpdfscene_Font ** out);
+
+/** The name of the font that was stood in for, or NULL where none was. */
+const char * gpdfscene_font_substituted(const gpdfscene_Font * font);
 
 /** The face of the font, or NULL where it cannot be drawn. */
 const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font);

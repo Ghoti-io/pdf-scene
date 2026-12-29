@@ -83,6 +83,7 @@ struct Loaded {
   GSHSCENE_Store * store = nullptr;
   GSHSCENE_List * list = nullptr;
   GPDFSCENE_Page_Report report = {};
+  GPDFSCENE_Render_Options options = {};
   GIMG_Raster * raster = nullptr;
   int width = 0;
 
@@ -108,7 +109,7 @@ struct Loaded {
 
   GPDFSCENE_Result render(const GPDF_Allocator * allocator = nullptr,
       const string & cmyk = "") {
-    GPDFSCENE_Render_Options options = {};
+    GPDFSCENE_Render_Options options = this->options;
     options.allocator = allocator;
     options.cmyk_profile = cmyk.empty() ? nullptr : cmyk.data();
     options.cmyk_profile_size = cmyk.size();
@@ -1589,6 +1590,108 @@ TEST(Type3, ClippingToItsGlyphsIsReported) {
   l.draw();
   EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
   EXPECT_EQ(l.at(9, 1), NONE) << "nothing is painted";
+}
+
+/* A stand-in font, and what was asked for. */
+struct Finder {
+  string bytes;
+  string name;
+  uint32_t flags = 0;
+  double weight = 0, italic = 0;
+  int calls = 0;
+  bool found = true;
+};
+
+bool find(void * user, const GPDFSCENE_Font_Request * request,
+    GPDFSCENE_Font_Program * out) {
+  Finder * f = static_cast<Finder *>(user);
+  f->calls++;
+  f->name = request->name;
+  f->flags = request->flags;
+  f->weight = request->weight;
+  f->italic = request->italic_angle;
+  out->data = f->bytes.data();
+  out->size = f->bytes.size();
+  return f->found;
+}
+
+/* A page of `content` whose `/F` has no program, drawn with `finder`. */
+void draw_substituted(Loaded & l, Finder & finder) {
+  l.options.find_font = find;
+  l.options.find_font_user = &finder;
+  l.draw();
+}
+
+string bare_font_file(const string & content, const string & font,
+    const string & flags = "32") {
+  return objects_file(content, "/Resources <</Font <</F 5 0 R>>>>",
+      {"<</Type /Font " + font + " /FontDescriptor 6 0 R>>",
+          "<</Type /FontDescriptor /Flags " + flags +
+              " /FontWeight 700 /ItalicAngle -12>>"});
+}
+
+TEST(Substitution, TheCallersFontDrawsAndIsNamed) {
+  Finder finder;
+  finder.bytes = fonts::truetype({{3, 1, {{'A', 2}}}});
+  Loaded l(bare_font_file("BT /F 10 Tf (A) Tj /F 10 Tf (A) Tj ET",
+      "/Subtype /TrueType /BaseFont /ABCDEF+Stand-In"));
+  draw_substituted(l, finder);
+  EXPECT_EQ(glyph_at(l, 0), 2);
+  EXPECT_EQ(finder.calls, 1);
+  EXPECT_EQ(finder.name, "Stand-In");
+  EXPECT_EQ(finder.flags, 32u);
+  EXPECT_EQ(finder.weight, 700);
+  EXPECT_EQ(finder.italic, -12);
+  EXPECT_EQ(l.count(GPDFSCENE_SUBSTITUTED_FONT), 1u);
+  EXPECT_EQ(l.report.substitute_count, 1u);
+  EXPECT_STREQ(l.report.substitutes[0], "Stand-In");
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Substitution, ACodeMeansWhatTheStandardEncodingSays) {
+  /* Code 0x27 is quoteright there, and the apostrophe in no encoding. */
+  Finder finder;
+  finder.bytes = fonts::truetype({{3, 1, {{0x2019, 3}, {'\'', 2}}}});
+  Loaded l(bare_font_file("BT /F 10 Tf (') Tj ET",
+      "/Subtype /Type1 /BaseFont /Helvetica"));
+  draw_substituted(l, finder);
+  EXPECT_EQ(glyph_at(l, 0), 3);
+}
+
+TEST(Substitution, WithNoWidthsTheStandInsAdvanceMoves) {
+  Finder finder;
+  finder.bytes = fonts::truetype({{3, 1, {{'A', 1}}}});
+  Loaded l(bare_font_file("BT /F 10 Tf (AA) Tj ET",
+      "/Subtype /Type1 /BaseFont /Helvetica"));
+  draw_substituted(l, finder);
+  EXPECT_EQ(l.at(2, 7), BLACK);
+  EXPECT_EQ(l.at(7, 7), BLACK) << "half an em on";
+}
+
+TEST(Substitution, NothingFoundOrNotAFontLeavesTheTextReported) {
+  for (const bool found : {false, true}) {
+    Finder finder;
+    finder.found = found;
+    finder.bytes = "not a font";
+    Loaded l(bare_font_file("BT /F 10 Tf (A) Tj ET",
+        "/Subtype /Type1 /BaseFont /Helvetica"));
+    l.options.find_font = find;
+    l.options.find_font_user = &finder;
+    ASSERT_EQ(l.render(), GPDFSCENE_OK);
+    EXPECT_EQ(finder.calls, 1);
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+    EXPECT_EQ(l.count(GPDFSCENE_SUBSTITUTED_FONT), 0u);
+    EXPECT_EQ(l.report.substitute_count, 0u);
+  }
+}
+
+TEST(Substitution, AnEmbeddedProgramThatReadsIsNotAskedAbout) {
+  Finder finder;
+  finder.bytes = fonts::truetype({});
+  Loaded l(text_file("BT /F 10 Tf (A) Tj ET", TYPE1, fonts::type1()));
+  draw_substituted(l, finder);
+  EXPECT_EQ(finder.calls, 0);
+  EXPECT_EQ(glyph_at(l, 0), 1);
 }
 
 TEST(Text, TextInAFontNotDrawnIsReportedAndStillTakesItsRoom) {

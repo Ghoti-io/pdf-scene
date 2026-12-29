@@ -934,5 +934,50 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "substitute-never-asked",
+    "file": "text/font.c",
+    "find": "if (result == GPDFSCENE_OK && !font->face && find_font) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "substitute-tag-kept",
+    "file": "text/font.c",
+    "find": "if (length > 7 && bytes[6] == '+') {",
+    "replace": "if (length > 7 && bytes[6] == '*') {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "substitute-no-standard-encoding",
+    "file": "text/font.c",
+    "find": "encoding->stated = encoding->has_base = true;",
+    "replace": "encoding->stated = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "substitute-unnamed",
+    "file": "render/render.c",
+    "find": "memcpy(in->report.substitutes[in->report.substitute_count++],\n",
+    "replace": "memcpy(in->report.substitutes[in->report.substitute_count],\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "substitute-incomplete",
+    "file": "render/render.c",
+    "find": "i != GPDFSCENE_SUBSTITUTED_FONT && report->count[i]) {",
+    "replace": "report->count[i]) {",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

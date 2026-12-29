@@ -165,6 +165,8 @@ struct gpdfscene_Interpreter {
   Matrix page; /* User space at the start to the page as shown. */
   gpdfscene_Colors * colors;
   Loaded * fonts;
+  GPDFSCENE_Find_Font find_font;
+  void * find_font_user;
   Matrix text;      /* Tm. */
   Matrix line;      /* Tlm. */
 
@@ -1160,11 +1162,20 @@ static GPDFSCENE_Result set_font(
   if (!loaded) {
     return GPDFSCENE_ERR_OOM;
   }
-  result = gpdfscene_font_load(
-      in->doc, in->store, in->allocator, object, &loaded->font);
+  result = gpdfscene_font_load(in->doc, in->store, in->allocator, object,
+      in->find_font, in->find_font_user, &loaded->font);
   if (result != GPDFSCENE_OK) {
     in->allocator->free_fn(in->allocator->ctx, loaded);
     return result;
+  }
+  if (gpdfscene_font_substituted(loaded->font)) {
+    note(in, GPDFSCENE_SUBSTITUTED_FONT);
+    if (in->report.substitute_count < GPDFSCENE_MOST_SUBSTITUTIONS) {
+      /* The font's name fits: it is kept at this size. */
+      memcpy(in->report.substitutes[in->report.substitute_count++],
+          gpdfscene_font_substituted(loaded->font),
+          strlen(gpdfscene_font_substituted(loaded->font)) + 1);
+    }
   }
   loaded->object = object;
   loaded->next = in->fonts;
@@ -2487,6 +2498,8 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     State * state = &in->states[0];
     in->doc = doc;
     in->allocator = allocator;
+    in->find_font = options ? options->find_font : NULL;
+    in->find_font_user = options ? options->find_font_user : NULL;
     in->resources = found.resources;
     in->store = store;
     in->list = list;
@@ -2524,7 +2537,7 @@ const char * gpdfscene_feature_string(GPDFSCENE_Feature feature) {
   static const char * const names[GPDFSCENE_FEATURE_COUNT] = {"text",
       "xobject", "inline image", "shading", "color space", "transparency",
       "optional content", "unknown operator", "damage", "approximated CMYK",
-      "approximated profile"};
+      "approximated profile", "substituted font"};
   return (unsigned)feature < GPDFSCENE_FEATURE_COUNT ? names[feature]
                                                      : "unknown";
 }
@@ -2536,7 +2549,8 @@ bool gpdfscene_report_complete(const GPDFSCENE_Page_Report * report) {
   }
   for (i = 0; i < GPDFSCENE_FEATURE_COUNT; i++) {
     if (i != GPDFSCENE_APPROXIMATED_CMYK &&
-        i != GPDFSCENE_APPROXIMATED_PROFILE && report->count[i]) {
+        i != GPDFSCENE_APPROXIMATED_PROFILE &&
+        i != GPDFSCENE_SUBSTITUTED_FONT && report->count[i]) {
       return false;
     }
   }
