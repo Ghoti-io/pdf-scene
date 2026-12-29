@@ -1654,5 +1654,41 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "find-case-always-counts",
+    "file": "extract/find.c",
+    "find": "if (!match_case) {",
+    "replace": "if (match_case) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "find-divided-words",
+    "file": "extract/find.c",
+    "find": "else if (divided && j > 0) {",
+    "replace": "else if (divided && !j) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "selection-one-quad-for-two-lines",
+    "file": "extract/find.c",
+    "find": "      box = box_of(layout->text->glyphs[item->glyph].quad, c, s);\n      reach",
+    "replace": "      box = box_of(layout->text->glyphs[line->first].quad, c, s);\n      reach",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "selection-offset-before-always",
+    "file": "extract/find.c",
+    "find": "offset += layout->items[i].length;",
+    "replace": "offset += 0;",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

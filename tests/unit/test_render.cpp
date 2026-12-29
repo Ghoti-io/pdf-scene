@@ -3196,3 +3196,101 @@ TEST(Text, AnAnnotationsTextIsReadWhenAskedFor) {
     gpdfscene_text_free(text);
   }
 }
+
+namespace {
+
+/* A laid-out page of 200 by 100, and what is found in it. */
+struct Laid {
+  Extracted e;
+  GPDFSCENE_Layout * layout = nullptr;
+
+  explicit Laid(const string & content)
+      : e(file_with(content, "/Font <</F 5 0 R>>",
+            {"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+             " /Encoding /WinAnsiEncoding " +
+                string(EVEN_WIDTHS) + ">>"})) {
+    EXPECT_EQ(gpdfscene_text_layout(e.text, nullptr, &layout), GPDFSCENE_OK);
+  }
+  ~Laid() { gpdfscene_layout_free(layout); }
+
+  /* Every match, as the text's own bytes, `|` between them. */
+  string find(const string & needle, bool match_case = false) {
+    const string all = gpdfscene_layout_utf8(layout, nullptr);
+    GPDFSCENE_Find_Options options = {match_case};
+    size_t from = 0, start = 0, end = 0;
+    bool found = true;
+    string out;
+    while (true) {
+      EXPECT_EQ(gpdfscene_layout_find(layout, needle.data(), needle.size(),
+                    &options, from, &found, &start, &end),
+          GPDFSCENE_OK);
+      if (!found) {
+        return out;
+      }
+      out += all.substr(start, end - start) + "|";
+      from = end;
+    }
+  }
+};
+
+/* `Hello wor-` over `ld, Hello`, size 1: glyphs half a point wide. */
+const char * const TWO_LINES = "BT /F 1 Tf 1 6 Td (Hello wor-) Tj"
+                               " 0 -1.2 Td (ld hello) Tj ET";
+
+} // namespace
+
+TEST(Find, CaseCountsOnlyWhenAsked) {
+  Laid page(TWO_LINES);
+  EXPECT_EQ(page.find("HELLO"), "Hello|hello|");
+  EXPECT_EQ(page.find("hello", true), "hello|");
+  EXPECT_EQ(page.find("absent"), "");
+}
+
+TEST(Find, ADividedWordIsFoundWholeAndAsWritten) {
+  Laid page(TWO_LINES);
+  EXPECT_EQ(page.find("world"), "wor-\nld|");
+  EXPECT_EQ(page.find("wor-ld"), "wor-\nld|");
+  EXPECT_EQ(page.find("wor- ld"), "wor-\nld|");
+  EXPECT_EQ(page.find("o w"), "o w|");
+  EXPECT_EQ(page.find("ld   hello"), "ld hello|");
+}
+
+TEST(Find, ALigatureMatchesItsLetters) {
+  /* 0xDF is sharp s, which folds to two letters. */
+  Laid page("BT /F 1 Tf 1 6 Td (Stra\\337e) Tj ET");
+  EXPECT_EQ(page.find("STRASSE"), "Stra\xC3\x9F" "e|");
+}
+
+TEST(Find, ANeedleMustBeUtf8) {
+  Laid page(TWO_LINES);
+  bool found = false;
+  size_t start = 0, end = 0;
+  EXPECT_EQ(gpdfscene_layout_find(page.layout, "\xC3", 1, nullptr, 0, &found,
+                &start, &end),
+      GPDFSCENE_ERR_INVALID);
+}
+
+TEST(Selection, ARangeCoversOneQuadALine) {
+  Laid page(TWO_LINES);
+  double quads[4][8];
+  /* From "llo" through "ld". */
+  ASSERT_EQ(gpdfscene_layout_quads(page.layout, 2, 13, quads, 4), 2u);
+  EXPECT_NEAR(quads[0][0], 2, 1e-9);
+  EXPECT_NEAR(quads[0][4], 6, 1e-9);
+  EXPECT_NEAR(quads[1][0], 1, 1e-9);
+  EXPECT_NEAR(quads[1][4], 2, 1e-9);
+  /* Each begins at the bottom left, y being down. */
+  EXPECT_LT(quads[0][1], quads[1][1]);
+  EXPECT_GT(quads[0][1], quads[0][3]);
+  EXPECT_EQ(gpdfscene_layout_quads(page.layout, 2, 13, nullptr, 0), 2u);
+  EXPECT_EQ(gpdfscene_layout_quads(page.layout, 3, 3, nullptr, 0), 0u);
+}
+
+TEST(Selection, APointIsTheNearestGapBetweenCharacters) {
+  Laid page(TWO_LINES);
+  EXPECT_EQ(gpdfscene_layout_offset_at(page.layout, 0, 3.8), 0u);
+  EXPECT_EQ(gpdfscene_layout_offset_at(page.layout, 1.4, 3.8), 1u);
+  EXPECT_EQ(gpdfscene_layout_offset_at(page.layout, 1.6, 3.8), 1u);
+  EXPECT_EQ(gpdfscene_layout_offset_at(page.layout, 1.8, 3.8), 2u);
+  EXPECT_EQ(gpdfscene_layout_offset_at(page.layout, 100, 5.2), 19u);
+}

@@ -283,6 +283,12 @@ left-to-right runs in it from their own left.  Hidden optional content and a
 glyph drawn twice in one place are left out; invisible text is kept.  A tagged
 document's structure tree is not consulted.
 
+Search (`gpdfscene_layout_find()`) runs over the laid-out UTF-8, comparing
+compatibility decompositions, case-folded unless asked otherwise, with a
+line-end hyphen optional.  A selection is a byte range of that text:
+`gpdfscene_layout_quads()` gives the areas it covers, and
+`gpdfscene_layout_offset_at()` the offset nearest a point.
+
 ## Annotations
 
 With the `annotations` option, each annotation's normal appearance is drawn

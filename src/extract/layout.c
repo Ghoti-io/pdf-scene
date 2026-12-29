@@ -18,7 +18,7 @@
  * A page's glyphs in reading order, by where they are.
  */
 
-#include "extract.h"
+#include "layout.h"
 
 #include <ghoti.io/math/math.h>
 #include <ghoti.io/unicode/char.h>
@@ -51,15 +51,6 @@ typedef struct Segment {
 /* How deep the page is cut before a region is read top to bottom. */
 #define MOST_CUTS 64
 
-struct GPDFSCENE_Layout {
-  const GPDF_Allocator * allocator;
-  GPDFSCENE_Layout_Line * lines;
-  size_t line_count;
-  GPDFSCENE_Layout_Item * items;
-  size_t item_count;
-  char * utf8;
-  size_t utf8_length;
-};
 
 static int by_place(const void * a, const void * b) {
   const Placed * x = a;
@@ -370,7 +361,7 @@ static bool order_segment(const GPDFSCENE_Text * text, const Placed * placed,
   if (!right_to_left) {
     for (i = 0; i < count; i++) {
       items[i] = (GPDFSCENE_Layout_Item){
-          placed[i].glyph, placed[i].after_space};
+          placed[i].glyph, placed[i].after_space, 0, 0};
     }
     return false;
   }
@@ -390,7 +381,7 @@ static bool order_segment(const GPDFSCENE_Text * text, const Placed * placed,
       const bool space = i == start
           ? end < count && placed[end].after_space
           : placed[i].after_space;
-      items[made++] = (GPDFSCENE_Layout_Item){placed[i].glyph, space};
+      items[made++] = (GPDFSCENE_Layout_Item){placed[i].glyph, space, 0, 0};
     }
     end = start;
   }
@@ -445,9 +436,11 @@ static bool write_utf8(
       if (layout->items[i].space_before) {
         layout->utf8[at++] = ' ';
       }
+      layout->items[i].at = at;
       for (c = 0; c < g->count; c++) {
         at += encode(text->characters[g->first + c], layout->utf8 + at);
       }
+      layout->items[i].length = at - layout->items[i].at;
     }
     layout->utf8[at++] = '\n';
   }
@@ -503,6 +496,7 @@ GPDFSCENE_Result gpdfscene_text_layout(const GPDFSCENE_Text * text,
     return GPDFSCENE_ERR_OOM;
   }
   layout->allocator = allocator;
+  layout->text = text;
   n = text->glyph_count + 1;
   placed = allocator->calloc_fn(allocator->ctx, n, sizeof *placed);
   segments = allocator->calloc_fn(allocator->ctx, n, sizeof *segments);
@@ -530,6 +524,7 @@ GPDFSCENE_Result gpdfscene_text_layout(const GPDFSCENE_Text * text,
       line->first = layout->item_count;
       line->count = segments[i].count;
       line->block = blocks[i];
+      line->angle = segments[i].turn * TURN_STEP;
       line->right_to_left = order_segment(text, placed + segments[i].first,
           segments[i].count, layout->items + layout->item_count);
       layout->item_count += line->count;

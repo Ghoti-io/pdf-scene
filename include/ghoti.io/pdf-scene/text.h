@@ -107,6 +107,8 @@ typedef struct GPDFSCENE_Layout GPDFSCENE_Layout;
 typedef struct GPDFSCENE_Layout_Item {
   size_t glyph;      ///< Its index in gpdfscene_text_glyphs().
   bool space_before; ///< It begins a word that another precedes on its line.
+  size_t at;         ///< Where its characters start in the page's UTF-8,
+  size_t length;     ///< and their bytes there.
 } GPDFSCENE_Layout_Item;
 
 /** One line: the items from `first`, `count` of them. */
@@ -116,6 +118,7 @@ typedef struct GPDFSCENE_Layout_Line {
   size_t block;  ///< Lines of one block have one number, rising in order.
   double box[4]; ///< `x0 y0 x1 y1` in page space, around its glyphs.
   bool right_to_left;
+  int angle; ///< The baseline's direction: degrees from page x toward y.
 } GPDFSCENE_Layout_Line;
 
 /**
@@ -151,6 +154,49 @@ GPDFSCENE_API const GPDFSCENE_Layout_Item * gpdfscene_layout_items(
  */
 GPDFSCENE_API const char * gpdfscene_layout_utf8(
     const GPDFSCENE_Layout * layout, size_t * length);
+
+/** How text is sought. */
+typedef struct GPDFSCENE_Find_Options {
+  bool match_case; ///< Else letters of either case match.
+} GPDFSCENE_Find_Options;
+
+/**
+ * Find the next occurrence of `needle` in the page's UTF-8, from the byte
+ * offset `from`.  Characters are compared after compatibility decomposition, so
+ * a ligature matches its letters; any run of white space, line ends among them,
+ * matches any other; a soft hyphen is passed over; and a hyphen that ends a
+ * line may be left out, with the line end, so that a divided word is found
+ * whole.  A match inside one glyph's characters covers all of them.
+ *
+ * @param needle UTF-8 of `length` bytes.
+ * @param options NULL for the defaults.
+ * @param found Receives whether there is a match.
+ * @param start Receives the match's first byte.
+ * @param end Receives the byte after it.
+ * @return GPDFSCENE_ERR_INVALID for a needle that is not UTF-8.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_layout_find(
+    const GPDFSCENE_Layout * layout, const char * needle, size_t length,
+    const GPDFSCENE_Find_Options * options, size_t from, bool * found,
+    size_t * start, size_t * end);
+
+/**
+ * The areas of the page that the bytes from `from` up to `to` cover: one quad
+ * for each unbroken stretch of a line, corners as in GPDFSCENE_Text_Glyph.  A
+ * glyph any of whose characters is in the range is covered whole.
+ *
+ * @param quads Receives up to `capacity` quads; may be NULL when that is 0.
+ * @return How many there are.
+ */
+GPDFSCENE_API size_t gpdfscene_layout_quads(const GPDFSCENE_Layout * layout,
+    size_t from, size_t to, double (*quads)[8], size_t capacity);
+
+/**
+ * The byte offset in the page's UTF-8 of the gap between characters nearest a
+ * point of page space, for a selection's end.  0 for a page with no text.
+ */
+GPDFSCENE_API size_t gpdfscene_layout_offset_at(
+    const GPDFSCENE_Layout * layout, double x, double y);
 
 /** Release a layout; NULL is ignored. */
 GPDFSCENE_API void gpdfscene_layout_free(GPDFSCENE_Layout * layout);
