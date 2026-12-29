@@ -2221,5 +2221,14 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "standin-vertical-form-unasked",
+    "file": "text/font.c",
+    "find": "      whole = upright(font, characters[0], &out->glyph);\n",
+    "replace": "      whole = true || upright(font, characters[0], &out->glyph);\n",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

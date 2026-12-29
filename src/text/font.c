@@ -29,6 +29,7 @@
 #include <ghoti.io/font/metrics.h>
 #include <ghoti.io/font/pdf.h>
 #include <ghoti.io/font/scene.h>
+#include <ghoti.io/font/shape.h>
 #include <ghoti.io/pdf/filter.h>
 
 #include <stdlib.h>
@@ -1113,11 +1114,34 @@ static void fit(const gpdfscene_Font * font, gpdfscene_Code * code) {
   }
 }
 
-void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
+/* The glyph the font has for a character in vertical writing: its `vert`
+ * form where it has one, as for a bracket or a full stop.  A document that
+ * embeds its font names those glyphs itself; a stand-in's are found by
+ * character, so they have to be asked for.  False for a failed allocation. */
+static bool upright(
+    const gpdfscene_Font * font, uint32_t character, uint32_t * glyph) {
+  GFNT_ShapeOptions options;
+  GFNT_ShapedRun run;
+  GFNT_Error error;
+  memset(&options, 0, sizeof options);
+  memset(&run, 0, sizeof run);
+  options.direction = GFNT_DIRECTION_TTB;
+  const GFNT_Result result = gfnt_face_shape(
+      font->program, &character, 1, &options, NULL, &run, &error);
+  /* A face whose layout cannot be read keeps the horizontal form. */
+  if (result == GFNT_OK && run.count == 1 && run.glyphs[0].glyph) {
+    *glyph = run.glyphs[0].glyph;
+  }
+  gfnt_shaped_run_free(&run);
+  return result != GFNT_ERR_OOM;
+}
+
+bool gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     size_t length, size_t * at, gpdfscene_Code * out) {
   unsigned size = 1;
   uint32_t cid;
   const Metrics * m;
+  bool whole = true;
 
   memset(out, 0, sizeof *out);
   out->fit = 1;
@@ -1126,7 +1150,7 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     out->glyph = out->code = code;
     out->advance = font->width[code] * font->matrix[0] * 1000;
     out->spaced = code == ' ';
-    return;
+    return true;
   }
   if (!font->cmap) {
     const uint8_t code = bytes[(*at)++];
@@ -1135,7 +1159,7 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     out->advance = font->width[code];
     out->spaced = code == ' ';
     fit(font, out);
-    return;
+    return true;
   }
   {
     const size_t start = *at;
@@ -1157,6 +1181,9 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
       out->glyph = 0;
     }
     out->missing = !out->glyph;
+    if (out->glyph && gpdfscene_cmap_vertical(font->cmap)) {
+      whole = upright(font, characters[0], &out->glyph);
+    }
   }
   else if (font->cid_keyed) {
     GFNT_Error error;
@@ -1185,6 +1212,7 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
   else {
     fit(font, out);
   }
+  return whole;
 }
 
 static GPDFSCENE_Result load_type3(GPDF_Doc * doc,

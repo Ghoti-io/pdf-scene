@@ -162,7 +162,45 @@ inline string cmap4(const Cmap & map) {
   return out;
 }
 
-inline string truetype(const std::vector<Cmap> & maps) {
+/* A `GSUB` whose `vert` feature turns one glyph into the next. */
+inline string vert_gsub(int glyph) {
+  string out;
+  put32(out, 0x00010000);
+  put16(out, 10); /* The script, feature and lookup lists. */
+  put16(out, 30);
+  put16(out, 44);
+  put16(out, 1);
+  out += "DFLT";
+  put16(out, 8);
+  put16(out, 4); /* The default language system, and no other. */
+  put16(out, 0);
+  put16(out, 0);
+  put16(out, 0xFFFF);
+  put16(out, 1);
+  put16(out, 0);
+  put16(out, 1);
+  out += "vert";
+  put16(out, 8);
+  put16(out, 0);
+  put16(out, 1);
+  put16(out, 0);
+  put16(out, 1);
+  put16(out, 4);
+  put16(out, 1); /* A single substitution, by a difference of one. */
+  put16(out, 0);
+  put16(out, 1);
+  put16(out, 8);
+  put16(out, 1);
+  put16(out, 6);
+  put16(out, 1);
+  put16(out, 1); /* Its coverage: the one glyph. */
+  put16(out, 1);
+  put16(out, glyph);
+  return out;
+}
+
+inline string truetype(
+    const std::vector<Cmap> & maps, const string & gsub = string()) {
   string glyf, loca, hmtx;
   put32(loca, 0); /* .notdef is empty: offsets 0 and 0, in halves. */
   for (int i = 0; i < 3; i++) {
@@ -234,6 +272,10 @@ inline string truetype(const std::vector<Cmap> & maps) {
   cmap += subtables;
 
   std::vector<std::pair<string, string>> tables;
+  /* The directory is in the order of the tags. */
+  if (!gsub.empty()) {
+    tables.push_back({"GSUB", gsub});
+  }
   if (!maps.empty()) {
     tables.push_back({"cmap", cmap});
   }

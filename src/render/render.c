@@ -2769,7 +2769,10 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
     for (j = 0; j < length && font;) {
       gpdfscene_Code code;
       double step;
-      gpdfscene_font_next(font, bytes, length, &j, &code);
+      if (!gpdfscene_font_next(font, bytes, length, &j, &code)) {
+        result = GPDFSCENE_ERR_OOM;
+        break;
+      }
       if (code.missing && visible) {
         note(in, GPDFSCENE_SKIPPED_TEXT);
       }

@@ -3800,11 +3800,13 @@ struct Stood {
   Finder finder;
   string collection;
   Stood(const string & codes, const string & width = "1000",
-      const string & to_unicode = "null")
-      : l(objects_file("BT /F 10 Tf <" + codes + "> Tj ET",
+      const string & to_unicode = "null",
+      const string & encoding = "/90ms-RKSJ-H",
+      const string & move = "")
+      : l(objects_file("BT /F 10 Tf " + move + "<" + codes + "> Tj ET",
             "/Resources <</Font <</F 5 0 R>>>>",
             {"<</Type /Font /Subtype /Type0 /BaseFont /Ryumin"
-             " /Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R]" +
+             " /Encoding " + encoding + " /DescendantFonts [6 0 R]" +
                     (to_unicode == "null" ? string() : " /ToUnicode 7 0 R") +
                     ">>",
                 "<</Type /Font /Subtype /CIDFontType0 /DW " + width +
@@ -3812,7 +3814,9 @@ struct Stood {
                     " /Supplement 6>>>>",
                 to_unicode})) {
     /* Hiragana a is glyph 2, half an em wide, a square. */
-    finder.bytes = fonts::truetype({{3, 1, {{0x3042, 2}}}});
+    /* In vertical writing it has another form, glyph 3. */
+    finder.bytes =
+        fonts::truetype({{3, 1, {{0x3042, 2}}}}, fonts::vert_gsub(2));
     l.options.cmap_data = cmaps().data();
     l.options.cmap_data_size = cmaps().size();
   }
@@ -3833,6 +3837,15 @@ TEST(Substitution, ACompositeFontsGlyphsAreFoundByCharacter) {
   EXPECT_EQ(page.finder.calls, 1);
   EXPECT_EQ(page.finder.name, "Ryumin");
   EXPECT_EQ(page.l.count(GPDFSCENE_SUBSTITUTED_FONT), 1u);
+  EXPECT_TRUE(gpdfscene_report_complete(&page.l.report));
+}
+
+TEST(Substitution, VerticalWritingTakesTheStandInsVerticalForm) {
+  /* Vertical writing hangs a glyph below its origin: moved back to where the
+   * horizontal one is. */
+  Stood page("82A0", "500", "null", "/90ms-RKSJ-V", "2.5 8.8 Td ");
+  page.draw();
+  EXPECT_EQ(glyph_at(page.l, 0), 3);
   EXPECT_TRUE(gpdfscene_report_complete(&page.l.report));
 }
 

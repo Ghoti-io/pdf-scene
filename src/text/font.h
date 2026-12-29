@@ -74,8 +74,10 @@ const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font);
 /** Whether the font writes downwards. */
 bool gpdfscene_font_vertical(const gpdfscene_Font * font);
 
-/** Take the code at `*at` of `bytes`, moving past it. */
-void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
+/** Take the code at `*at` of `bytes`, moving past it.  False where an
+ * allocation failed and the glyph may not be the one to draw; the rest of
+ * `out` is filled either way. */
+bool gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     size_t length, size_t * at, gpdfscene_Code * out);
 
 /**
