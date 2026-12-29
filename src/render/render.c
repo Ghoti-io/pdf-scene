@@ -37,6 +37,7 @@
 #include <ghoti.io/shape-geometry/map.h>
 #include <ghoti.io/shape-geometry/path.h>
 #include <ghoti.io/shape-scene/list.h>
+#include <ghoti.io/shape-scene/report.h>
 #include <ghoti.io/shape-scene/resource.h>
 #include <ghoti.io/shape-scene/stroke.h>
 
@@ -62,6 +63,10 @@ SAME_CODE(ERR_INTERNAL);
 #define MOST_STATES 256
 /* The most dash lengths kept. */
 #define MOST_DASHES 32
+/* The most forms and images that get a placeholder of their own; the rest
+ * share one with no box, so a page of thousands does not fill a sink's
+ * report. */
+#define MOST_BOXED 64
 /* The most components a color of a device space has. */
 #define MOST_COMPONENTS 4
 
@@ -100,6 +105,7 @@ typedef struct State {
   size_t dash_count;
   double dash_offset;
   size_t clips; /* Clips pushed since the `q` that began this state. */
+  uint32_t text_mode; /* `Tr`; from 4 up, text adds to the clip. */
 } State;
 
 struct gpdfscene_Interpreter {
@@ -125,6 +131,11 @@ struct gpdfscene_Interpreter {
   int clip_rule; /* A `W` or `W*` waiting for the path to end; -1 for none. */
 
   unsigned compatibility; /* `BX` levels open. */
+  bool text_clips; /* The text object in hand shows text that clips. */
+
+  size_t boxed;          /* Placeholders with a box so far. */
+  bool loose_xobject;    /* A form, or an image, without one. */
+  bool loose_image;
 };
 
 typedef struct gpdfscene_Interpreter Interpreter;
@@ -749,6 +760,139 @@ static GPDFSCENE_Result apply_state(
   return GPDFSCENE_OK;
 }
 
+/* ---- What is not drawn -------------------------------------------------- */
+
+/* Mark the display list where something is left out (PH1 to PH3 of the
+ * list's contract): nothing stands in for it, and a sink reports it. */
+static GPDFSCENE_Result placeholder(Interpreter * in, uint16_t code,
+    const double * box, const GSHGEOM_Map * map) {
+  return from_scene(in,
+      gshscene_list_placeholder(in->list, GSHSCENE_PLACEHOLDER_SOURCE_PDF,
+          code, 0, box, map, 0, 0.0));
+}
+
+/* `count` numbers of an array held under `key`. */
+static bool numbers_of(Interpreter * in, const GPDF_Object * dictionary,
+    const char * key, double * out, size_t count, GPDF_Result * read) {
+  const GPDF_Object * array = NULL;
+  size_t i;
+  *read = gpdf_doc_dictionary_get(in->doc, dictionary, key, &array);
+  if (*read != GPDF_OK || gpdf_array_count(array) != count) {
+    return false;
+  }
+  for (i = 0; i < count; i++) {
+    const GPDF_Object * value = NULL;
+    *read = gpdf_doc_get(in->doc, gpdf_array_get(array, i), &value);
+    if (*read != GPDF_OK || gpdf_object_number(value, &out[i]) != GPDF_OK) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* The box `user` takes in the space under `matrix`, marked on the page; false
+ * where the list cannot take it, or enough have been. */
+static bool boxed(Interpreter * in, uint16_t code, const double * user,
+    Matrix matrix, GPDFSCENE_Result * result) {
+  Matrix m = multiply(matrix, in->page);
+  const double linear[4] = {m.a, m.c, m.b, m.d};
+  const double move[2] = {m.e, m.f};
+  const double box[4] = {user[0] < user[2] ? user[0] : user[2],
+      user[1] < user[3] ? user[1] : user[3],
+      user[0] < user[2] ? user[2] : user[0],
+      user[1] < user[3] ? user[3] : user[1]};
+  GSHGEOM_Map map;
+  GSHSCENE_Result pushed;
+  if (in->boxed >= MOST_BOXED ||
+      gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
+    return false;
+  }
+  pushed = gshscene_list_placeholder(in->list,
+      GSHSCENE_PLACEHOLDER_SOURCE_PDF, code, 0, box, &map, 0, 0.0);
+  if (pushed == GSHSCENE_ERR_INVALID) {
+    return false;
+  }
+  *result = from_scene(in, pushed);
+  in->boxed++;
+  return true;
+}
+
+/* An image fills the unit square of the space in force (8.9.4). */
+static GPDFSCENE_Result left_image(Interpreter * in) {
+  static const double unit[4] = {0, 0, 1, 1};
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  if (!boxed(in, GSHSCENE_PLACEHOLDER_PDF_IMAGE, unit,
+          in->states[in->depth].ctm, &result)) {
+    in->loose_image = true;
+  }
+  return result;
+}
+
+/* `Do`: where the form or image would have been.  One that cannot be read is
+ * still marked, with no box. */
+static GPDFSCENE_Result left_xobject(
+    Interpreter * in, const GPDF_Object * name) {
+  const GPDF_Object * object = NULL;
+  const GPDF_Object * subtype = NULL;
+  double box[4];
+  double m[6] = {1, 0, 0, 1, 0, 0};
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  GPDF_Result read = resource_of(in, "XObject", name, &object);
+  if (read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(in->doc, object, "Subtype", &subtype);
+  }
+  if (read == GPDF_OK && is_name(subtype, "Image")) {
+    return left_image(in);
+  }
+  if (read == GPDF_OK && is_name(subtype, "Form")) {
+    GPDF_Result ignored = GPDF_OK;
+    (void)numbers_of(in, object, "Matrix", m, 6, &ignored);
+    if (ignored != GPDF_ERR_OOM &&
+        numbers_of(in, object, "BBox", box, 4, &read) &&
+        boxed(in, GSHSCENE_PLACEHOLDER_PDF_XOBJECT, box,
+            multiply((Matrix){m[0], m[1], m[2], m[3], m[4], m[5]},
+                in->states[in->depth].ctm),
+            &result)) {
+      return result;
+    }
+    if (ignored == GPDF_ERR_OOM) {
+      read = ignored;
+    }
+  }
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  in->loose_xobject = true;
+  return result;
+}
+
+/* One with no box for each kind of thing left out whose place is not known. */
+static GPDFSCENE_Result left_unplaced(Interpreter * in) {
+  const struct {
+    bool left;
+    uint16_t code;
+  } kinds[] = {
+      {in->report.count[GPDFSCENE_SKIPPED_TEXT] > 0,
+          GSHSCENE_PLACEHOLDER_PDF_TEXT},
+      {in->loose_xobject, GSHSCENE_PLACEHOLDER_PDF_XOBJECT},
+      {in->loose_image, GSHSCENE_PLACEHOLDER_PDF_IMAGE},
+      {in->report.count[GPDFSCENE_SKIPPED_SHADING] > 0,
+          GSHSCENE_PLACEHOLDER_PDF_SHADING},
+      {in->report.count[GPDFSCENE_SKIPPED_COLOR] > 0,
+          GSHSCENE_PLACEHOLDER_PDF_COLOR},
+      {in->report.count[GPDFSCENE_SKIPPED_DAMAGE] > 0,
+          GSHSCENE_PLACEHOLDER_PDF_DAMAGE},
+  };
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  size_t i;
+  for (i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+    if (kinds[i].left && result == GPDFSCENE_OK) {
+      result = placeholder(in, kinds[i].code, NULL, NULL);
+    }
+  }
+  return result;
+}
+
 /* ---- Color -------------------------------------------------------------- */
 
 static size_t components(Space space) {
@@ -818,7 +962,7 @@ typedef enum {
   OP_GRAY_STROKE, OP_RGB_FILL, OP_RGB_STROKE, OP_CMYK_FILL, OP_CMYK_STROKE,
   OP_SPACE_FILL, OP_SPACE_STROKE, OP_COLOR_FILL, OP_COLOR_STROKE, OP_TEXT,
   OP_XOBJECT, OP_IMAGE, OP_SHADING, OP_MARKED, OP_BEGIN_COMPATIBILITY,
-  OP_END_COMPATIBILITY
+  OP_END_COMPATIBILITY, OP_TEXT_MODE, OP_BEGIN_TEXT, OP_END_TEXT
 } Action;
 
 #define IGNORED_TEXT "Text state, which only text uses: ignored."
@@ -874,14 +1018,16 @@ static const struct {
     {{"SC", "*", "Applied in a device space."}, OP_COLOR_STROKE},
     {{"scn", "*", "Applied in a device space."}, OP_COLOR_FILL},
     {{"SCN", "*", "Applied in a device space."}, OP_COLOR_STROKE},
-    {{"BT", "", "Ignored: text is not drawn."}, OP_IGNORED},
-    {{"ET", "", "Ignored: text is not drawn."}, OP_IGNORED},
+    {{"BT", "", "Begins a text object. Text is not drawn."}, OP_BEGIN_TEXT},
+    {{"ET", "", "After text shown in a clipping mode, nothing more is drawn until "
+                 "`Q`: its outlines are not known."},
+        OP_END_TEXT},
     {{"Tc", "n", IGNORED_TEXT}, OP_IGNORED},
     {{"Tw", "n", IGNORED_TEXT}, OP_IGNORED},
     {{"Tz", "n", IGNORED_TEXT}, OP_IGNORED},
     {{"TL", "n", IGNORED_TEXT}, OP_IGNORED},
     {{"Tf", "Nn", IGNORED_TEXT}, OP_IGNORED},
-    {{"Tr", "n", IGNORED_TEXT}, OP_IGNORED},
+    {{"Tr", "n", "Only whether the mode clips is read."}, OP_TEXT_MODE},
     {{"Ts", "n", IGNORED_TEXT}, OP_IGNORED},
     {{"Td", "nn", IGNORED_TEXT}, OP_IGNORED},
     {{"TD", "nn", IGNORED_TEXT}, OP_IGNORED},
@@ -1110,12 +1256,34 @@ static GPDFSCENE_Result perform(
     break;
   case OP_TEXT:
     note(in, GPDFSCENE_SKIPPED_TEXT);
+    in->text_clips |= state->text_mode >= 4;
+    break;
+  case OP_TEXT_MODE:
+    if (p[0] >= 0 && p[0] <= 7) {
+      state->text_mode = (uint32_t)p[0];
+    }
+    else {
+      note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    }
+    break;
+  case OP_BEGIN_TEXT:
+    in->text_clips = false;
+    break;
+  case OP_END_TEXT:
+    /* The clip is the text's outlines; painting over all of it would be
+     * wrong, so nothing is painted. */
+    if (in->text_clips) {
+      in->text_clips = false;
+      result = clip_everything(in);
+    }
     break;
   case OP_XOBJECT:
     note(in, GPDFSCENE_SKIPPED_XOBJECT);
+    result = left_xobject(in, op->operands[0]);
     break;
   case OP_IMAGE:
     note(in, GPDFSCENE_SKIPPED_IMAGE);
+    result = left_image(in);
     break;
   case OP_SHADING:
     note(in, GPDFSCENE_SKIPPED_SHADING);
@@ -1254,6 +1422,9 @@ static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
       break;
     }
     in->depth--;
+  }
+  if (result == GPDFSCENE_OK) {
+    result = left_unplaced(in);
   }
   return result;
 }

@@ -51,6 +51,21 @@ score only when every count is zero. CMYK is converted by the arithmetic of
 ISO 32000-1 10.3.5, which is not how a calibrated reader shows it, and is
 counted as approximated.
 
+The list also says where something is missing, with a placeholder of
+shape-scene's `PDF` source, which draws nothing and which a sink reports as
+refused; a strict render therefore refuses such a page. A form or image has a
+box where it would have been: the form's `/BBox` under its `/Matrix`, or an
+image's unit square. Text, shadings, colors and damage have one placeholder of
+each kind for the page and no box, since where they would have fallen is not
+known without fonts and shading dictionaries; so do forms and images past the
+first 64, and those that cannot be read. Transparency and optional content are
+drawn (opaque, and whether on or off), so they have none.
+
+Text can also be a clip (`Tr` 4 to 7). Its outlines are not known, and
+painting what it should have masked over the whole of the current clip would
+be wrong, so nothing further is drawn until the `Q` that would have restored
+the clip.
+
 A filled subpath that encloses no area is drawn as a line one device pixel
 wide, not anti-aliased (8.5.3.3 and 10.6.4). Rules in tables are often drawn
 this way. A stroke of width 0 is one device pixel too.

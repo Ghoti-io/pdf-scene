@@ -27,6 +27,7 @@
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-cpu/shape-cpu.h>
+#include <ghoti.io/shape-geometry/map.h>
 #include <ghoti.io/shape-scene/list.h>
 #include <ghoti.io/shape-scene/report.h>
 #include <ghoti.io/shape-scene/resource.h>
@@ -411,6 +412,98 @@ TEST(Render, WhatIsNotDrawnIsCounted) {
   Loaded compatible(file("BX zz EX"));
   ASSERT_EQ(compatible.render(), GPDFSCENE_OK);
   EXPECT_TRUE(gpdfscene_report_complete(&compatible.report));
+}
+
+/* The placeholders of a list: code and, where there is one, the box. */
+std::vector<std::pair<int, std::vector<double>>> placeholders(
+    const GSHSCENE_List * list) {
+  std::vector<std::pair<int, std::vector<double>>> out;
+  for (size_t i = 0; i < gshscene_list_count(list); i++) {
+    const GSHSCENE_Item * item = nullptr;
+    if (gshscene_list_item(list, i, &item) != GSHSCENE_OK) {
+      ADD_FAILURE() << i;
+      break;
+    }
+    if (item->kind != GSHSCENE_ITEM_PLACEHOLDER) {
+      continue;
+    }
+    const GSHSCENE_Placeholder & p = item->placeholder;
+    EXPECT_EQ(p.source, GSHSCENE_PLACEHOLDER_SOURCE_PDF);
+    EXPECT_EQ(p.approximated, 0u);
+    out.push_back({p.code,
+        p.has_box ? std::vector<double>(p.box, p.box + 4)
+                  : std::vector<double>()});
+  }
+  return out;
+}
+
+using Marks = std::vector<std::pair<int, std::vector<double>>>;
+
+TEST(Render, WhatIsNotDrawnLeavesAPlaceholder) {
+  Loaded l(file("BT (a) Tj (b) Tj ET /S sh /S sh /X Do "
+                "BI /W 1 /H 1 /CS /G ID a EI /P cs 0 0 2 2 re f Q"));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  const Marks expected = {{GSHSCENE_PLACEHOLDER_PDF_IMAGE, {0, 0, 1, 1}},
+      {GSHSCENE_PLACEHOLDER_PDF_TEXT, {}},
+      {GSHSCENE_PLACEHOLDER_PDF_XOBJECT, {}},
+      {GSHSCENE_PLACEHOLDER_PDF_SHADING, {}},
+      {GSHSCENE_PLACEHOLDER_PDF_COLOR, {}},
+      {GSHSCENE_PLACEHOLDER_PDF_DAMAGE, {}}};
+  EXPECT_EQ(placeholders(l.list), expected);
+}
+
+TEST(Render, AFormOrImageIsMarkedWhereItWouldBe) {
+  const string form = "<</Subtype /Form /BBox [4 3 1 2] /Matrix [2 0 0 2 0 0]>>";
+  Loaded l(file("/F Do /I Do /O Do",
+      "/Resources <</XObject <</F " + form +
+          " /I <</Subtype /Image>> /O <</Subtype /PS>>>>>>"));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  const Marks expected = {{GSHSCENE_PLACEHOLDER_PDF_XOBJECT, {1, 2, 4, 3}},
+      {GSHSCENE_PLACEHOLDER_PDF_IMAGE, {0, 0, 1, 1}},
+      {GSHSCENE_PLACEHOLDER_PDF_XOBJECT, {}}};
+  EXPECT_EQ(placeholders(l.list), expected);
+  /* The form's matrix places its box: the corner (1, 2) is at (2, 4), which is
+   * 6 down from the top of the page. */
+  const GSHSCENE_Item * item = nullptr;
+  for (size_t i = 0; i < gshscene_list_count(l.list); i++) {
+    ASSERT_EQ(gshscene_list_item(l.list, i, &item), GSHSCENE_OK);
+    if (item->kind == GSHSCENE_ITEM_PLACEHOLDER) {
+      break;
+    }
+  }
+  GSHGEOM_Point at = {};
+  ASSERT_EQ(gshgeom_map_apply_point(&item->map, {1, 2, 0}, &at), GSHGEOM_OK);
+  EXPECT_EQ(at.x, 2);
+  EXPECT_EQ(at.y, 6);
+}
+
+TEST(Render, PastSoManyFormsAndImagesShareAPlaceholder) {
+  string content;
+  for (int i = 0; i < 100; i++) {
+    content += "BI /W 1 /H 1 /CS /G ID a EI ";
+  }
+  Loaded l(file(content));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(placeholders(l.list).size(), 65u);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_IMAGE), 100u);
+}
+
+TEST(Render, WhatTextWouldClipIsNotPaintedOver) {
+  for (const char * mode : {"4", "7"}) {
+    Loaded l(file("q BT " + string(mode) +
+        " Tr (a) Tj ET 0 0 20 10 re f Q 0 0 4 4 re f"));
+    l.draw();
+    EXPECT_EQ(l.at(10, 2), NONE) << mode;
+    EXPECT_EQ(l.at(2, 8), BLACK) << mode;
+  }
+  /* A mode that does not clip, and a clipping mode with nothing shown. */
+  for (const char * content :
+      {"BT 3 Tr (a) Tj ET 0 0 20 10 re f", "BT 4 Tr ET 0 0 20 10 re f",
+          "q 4 Tr Q BT (a) Tj ET 0 0 20 10 re f"}) {
+    Loaded l(file(content));
+    l.draw();
+    EXPECT_EQ(l.at(10, 2), BLACK) << content;
+  }
 }
 
 TEST(Render, ExtraOperandsGiveTheLastOnes) {

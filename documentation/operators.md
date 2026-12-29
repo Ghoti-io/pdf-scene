@@ -48,14 +48,14 @@ the source.
 | `SC` | Applied in a device space. |
 | `scn` | Applied in a device space. |
 | `SCN` | Applied in a device space. |
-| `BT` | Ignored: text is not drawn. |
-| `ET` | Ignored: text is not drawn. |
+| `BT` | Begins a text object. Text is not drawn. |
+| `ET` | After text shown in a clipping mode, nothing more is drawn until `Q`: its outlines are not known. |
 | `Tc` | Text state, which only text uses: ignored. |
 | `Tw` | Text state, which only text uses: ignored. |
 | `Tz` | Text state, which only text uses: ignored. |
 | `TL` | Text state, which only text uses: ignored. |
 | `Tf` | Text state, which only text uses: ignored. |
-| `Tr` | Text state, which only text uses: ignored. |
+| `Tr` | Only whether the mode clips is read. |
 | `Ts` | Text state, which only text uses: ignored. |
 | `Td` | Text state, which only text uses: ignored. |
 | `TD` | Text state, which only text uses: ignored. |

@@ -93,7 +93,9 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_page_size(
  * The list is in points, y down, with the top left corner of the page as shown
  * at the origin; a caller scales it to pixels with the target's map. Paths are
  * filled, stroked and clipped, in DeviceGray, DeviceRGB and DeviceCMYK. What
- * else the page holds is left out and counted in `report`. A page's
+ * else the page holds is left out, counted in `report`, and marked in the list
+ * with a placeholder of ::GSHSCENE_PLACEHOLDER_SOURCE_PDF, which a sink
+ * reports and a strict render refuses. A page's
  * annotations are not part of its drawing.
  *
  * Every clip and group pushed is popped. The list is not closed.
