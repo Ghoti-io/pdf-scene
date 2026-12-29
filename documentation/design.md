@@ -131,8 +131,11 @@ such as an invisible OCR layer or stroked text, carries it on a fill of zero
 alpha; in a knockout group no such fill is recorded. A damaged
 program that cannot be cut down is embedded whole. A font's embedding
 permission bits are not enforced. What cannot be embedded (a Type 1 or bare
-CFF program, a face that gives no bytes), and stroked, clipping or even-odd
-runs, are written as outlines, with no text.
+CFF program, a face that gives no bytes), and even-odd runs, are written as
+outlines; where the run has text, it is written over them in invisible glyphs
+of a `Type3` font that draws nothing, standing where the run's glyphs stand. A
+rewritten page is then searchable, though this library cannot shape such a font
+again, so a second rewrite of it keeps no text.
 
 ## Color
 

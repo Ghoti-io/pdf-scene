@@ -1951,5 +1951,32 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "write-blank-text-dropped",
+    "file": "write/sink.c",
+    "find": "result = text_over(run, item, &map, &covered);",
+    "replace": "result = GSHSCENE_OK;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-blank-text-seen",
+    "file": "write/sink.c",
+    "find": "gpdfw_text(content(run), \"BT\\n3 Tr\\n\");",
+    "replace": "gpdfw_text(content(run), \"BT\\n0 Tr\\n\");",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-blank-text-long",
+    "file": "write/font.c",
+    "find": "BLANK_CODES = 256, BLANK_CHARACTERS = 16 };",
+    "replace": "BLANK_CODES = 256, BLANK_CHARACTERS = 17 };",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]

@@ -66,6 +66,10 @@ void gpdfw_path(
 
 /** A font the pages draw with. */
 typedef struct Gpdfw_Font Gpdfw_Font;
+/** The fonts of glyphs that draw nothing, for text written over outlines. */
+typedef struct Gpdfw_Blank Gpdfw_Blank;
+/** A font index with this set names one of them. */
+#define GPDFW_BLANK_FONT UINT32_C(0x80000000)
 
 /** The growing document and what its pages share. */
 typedef struct {
@@ -77,6 +81,7 @@ typedef struct {
   size_t page_capacity;
   Gpdfw_Font ** fonts;
   size_t font_count;
+  Gpdfw_Blank * blank;
 } Gpdfw_Document;
 
 GSHSCENE_Result gpdfw_result(GPDF_Result result);
@@ -113,6 +118,14 @@ GSHSCENE_Result gpdfw_font_use(Gpdfw_Document * document, Gpdfw_Font * font,
 void gpdfw_actual_text(Gpdfw_Buffer * buffer, const GSHSCENE_Run_Text * text);
 /* Write the objects of every font that has changed. */
 GSHSCENE_Result gpdfw_fonts_finish(Gpdfw_Document * document);
+/**
+ * The font and code that stand for the characters of `text` from `*at` up to
+ * `end`, as many of them as one code may, and `width` thousandths of an em
+ * wide; `*at` moves past them.
+ */
+GSHSCENE_Result gpdfw_blank_code(Gpdfw_Document * document,
+    const char * text, size_t * at, size_t end, double width, uint32_t * font,
+    uint8_t * code);
 void gpdfw_fonts_clear(Gpdfw_Document * document);
 
 /** How a sink is configured. */

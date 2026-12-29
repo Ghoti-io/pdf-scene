@@ -33,8 +33,10 @@
 
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/color/transform.h>
+#include <ghoti.io/shape-geometry/device.h>
 #include <ghoti.io/shape-geometry/stroke_curves.h>
 #include <ghoti.io/shape-scene/glyph.h>
+#include <ghoti.io/shape-scene/glyph_provider.h>
 #include <ghoti.io/shape-scene/list.h>
 #include <ghoti.io/shape-scene/paint.h>
 #include <ghoti.io/shape-scene/resource.h>
@@ -814,6 +816,162 @@ static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
   return GSHSCENE_OK;
 }
 
+/* A run's face, asked how far a glyph advances, in thousandths of an em. */
+typedef struct {
+  const GSHSCENE_Glyph_Provider * provider;
+  void * context;
+  GSHSCENE_Face face;
+  GSHSCENE_Glyph_Request request;
+  GSHGEOM_Device_Path * path;
+  uint32_t upem;
+} Advances;
+
+/* The glyph's box where the face states no advance, taking the two side
+ * bearings for alike; 0 where it says neither. */
+static double advance_of(Advances * advances, uint32_t glyph) {
+  GSHSCENE_Glyph_Answer answer;
+  memset(&answer, 0, sizeof answer);
+  advances->request.glyph = glyph;
+  if (!advances->path ||
+      advances->provider->glyph_device_path(advances->context, &advances->face,
+          &advances->request, advances->path, &answer) != GSHSCENE_OK ||
+      answer.advance <= 0) {
+    GSHSCENE_Glyph_Box box;
+    memset(&box, 0, sizeof box);
+    if (!advances->upem ||
+        advances->provider->glyph_box(
+            advances->context, &advances->face, glyph, &box) != GSHSCENE_OK ||
+        box.empty || box.x_max <= 0) {
+      return 0;
+    }
+    const double units = (double)box.x_max + (box.x_min > 0 ? box.x_min : 0);
+    return units / 64.0 / advances->upem * 1000;
+  }
+  return answer.advance / 64.0;
+}
+
+/* Ready to ask, where the face can answer; else every advance is 0. */
+static void advances_open(
+    Advances * advances, const GSHSCENE_Resource * face) {
+  GSHSCENE_Face_Info info;
+  memset(advances, 0, sizeof *advances);
+  if (gshscene_resource_face(face, &advances->face) != GSHSCENE_OK ||
+      gshscene_face_info(face, &info) != GSHSCENE_OK ||
+      gshscene_face_binding(face, &advances->provider, &advances->context) !=
+          GSHSCENE_OK ||
+      !advances->provider->glyph_device_path ||
+      gshscene_glyph_scale(1000, info.upem, &advances->request.scale) !=
+          GSHSCENE_OK) {
+    return;
+  }
+  advances->upem = info.upem;
+  /* At a thousand pixels to the em, a pixel is a thousandth. */
+  advances->request.ppem = 1000;
+  advances->request.hint_mode = GSHSCENE_HINT_NONE;
+  if (gshgeom_device_path_create(NULL, NULL, &advances->path) != GSHGEOM_OK) {
+    advances->path = NULL;
+  }
+}
+
+/* The text of a run that is drawn as outlines, or not at all, as glyphs that
+ * draw nothing where its own glyphs stand, so that it can be found and
+ * copied. */
+static GSHSCENE_Result text_over(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const GSHGEOM_Map * map, bool * written) {
+  GSHSCENE_Glyph_Run glyphs;
+  GSHSCENE_Run_Text text;
+  *written = false;
+  if (!item->text ||
+      gshscene_resource_kind(item->resource) != GSHSCENE_RESOURCE_GLYPH_RUN ||
+      gshscene_resource_glyph_run(item->resource, &glyphs) != GSHSCENE_OK ||
+      gshscene_resource_run_text(item->text, &text) != GSHSCENE_OK ||
+      glyphs.source != GSHSCENE_GLYPHS_FROM_FONT || !(glyphs.size > 0.0) ||
+      text.cluster_count != glyphs.glyph_count || !text.length) {
+    return GSHSCENE_OK;
+  }
+  GSHSCENE_Result result = GSHSCENE_OK;
+  bool ordered = true;
+  for (size_t i = 1; i < glyphs.glyph_count; i++) {
+    ordered = ordered && text.clusters[i] >= text.clusters[i - 1];
+  }
+  gpdfw_text(content(run), "q\n");
+  gpdfw_matrix(content(run), map);
+  gpdfw_text(content(run), "BT\n3 Tr\n");
+  Advances advances;
+  advances_open(&advances, glyphs.face);
+  uint32_t set = 0;
+  for (size_t i = 0; result == GSHSCENE_OK && i < glyphs.glyph_count; i++) {
+    const uint32_t start = text.clusters[i];
+    if (i && text.clusters[i - 1] == start) {
+      continue;
+    }
+    size_t end = text.length;
+    size_t next = i + 1;
+    while (next < glyphs.glyph_count && text.clusters[next] == start) {
+      next++;
+    }
+    bool said = false;
+    if (ordered) {
+      end = next < glyphs.glyph_count ? text.clusters[next] : text.length;
+    } else {
+      for (size_t j = 0; j < glyphs.glyph_count; j++) {
+        said = said || (j < i && text.clusters[j] == start);
+        if (text.clusters[j] > start && text.clusters[j] < end) {
+          end = text.clusters[j];
+        }
+      }
+    }
+    /* As wide as its glyphs, so that a reader sees a space where the page
+     * leaves one, and never wider than the way to what follows. */
+    double width = 0;
+    for (size_t j = i; j < next; j++) {
+      width += advance_of(&advances, glyphs.glyphs[j].id);
+    }
+    if (next < glyphs.glyph_count &&
+        glyphs.glyphs[next].y == glyphs.glyphs[i].y &&
+        glyphs.glyphs[next].x > glyphs.glyphs[i].x) {
+      const double room =
+          (glyphs.glyphs[next].x - glyphs.glyphs[i].x) / glyphs.size * 1000;
+      /* The face may say less than the page's own widths did, so only a gap
+       * as wide as a space is one. */
+      width = width > 0 && width + 150 < room ? width : room;
+    }
+    else if (!(width > 0)) {
+      width = 500;
+    }
+    size_t at = start;
+    while (result == GSHSCENE_OK && !said && at < end) {
+      uint32_t index = 0;
+      uint8_t code = 0;
+      const bool first = at == start;
+      result = gpdfw_blank_code(run->document, text.text, &at, end,
+          first ? width : 0, &index, &code);
+      if (result == GSHSCENE_OK) {
+        result = set_add(run, &top(run)->fonts, index);
+      }
+      if (result != GSHSCENE_OK) {
+        break;
+      }
+      char operand[24];
+      if (index != set) {
+        set = index;
+        snprintf(operand, sizeof operand, "/F%u ", (unsigned)index);
+        gpdfw_text(content(run), operand);
+        gpdfw_number(content(run), glyphs.size, 6);
+        gpdfw_text(content(run), "Tf\n");
+      }
+      gpdfw_text(content(run), "1 0 0 -1 ");
+      gpdfw_number(content(run), glyphs.glyphs[i].x, 6);
+      gpdfw_number(content(run), glyphs.glyphs[i].y, 6);
+      snprintf(operand, sizeof operand, "Tm <%02X> Tj\n", (unsigned)code);
+      gpdfw_text(content(run), operand);
+      *written = true;
+    }
+  }
+  gpdfw_text(content(run), "ET\nQ\n");
+  gshgeom_device_path_destroy(advances.path);
+  return result;
+}
 static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count) {
   if (gshscene_paint_notice(
@@ -838,6 +996,12 @@ static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   if (result == GSHSCENE_OK) {
     result = fill_text(run, item, &map, rgba, &written);
   }
+  bool covered = false;
+  if (result == GSHSCENE_OK && !written) {
+    result = text_over(run, item, &map, &covered);
+  }
+  /* Outlines that paint nothing are not wanted beside the text. */
+  written = written || (covered && rgba[3] <= 0.0);
   if (result == GSHSCENE_OK && !written) {
     result = outline_of(run, item->resource, &path, &owned);
   }

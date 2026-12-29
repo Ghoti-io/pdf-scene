@@ -91,7 +91,198 @@ static void font_free(Gpdfw_Document * document, Gpdfw_Font * font) {
   a->free_fn(a->ctx, font);
 }
 
+static uint32_t next_character(const char * text, size_t * at);
+
+/* ---- Glyphs that draw nothing ------------------------------------------- */
+
+/* A code says no more characters than a reader, this library's included, will
+ * take from one. */
+enum { BLANK_WIDEST = 4000, BLANK_CODES = 256, BLANK_CHARACTERS = 16 };
+
+/* What one code of a blank font stands for; its place in the list is the
+ * code, and its place by 256 the font. */
+typedef struct {
+  uint32_t start; /* In the pool. */
+  uint16_t count;
+  uint16_t width;
+} Word;
+
+struct Gpdfw_Blank {
+  Word * words;
+  size_t count;
+  size_t capacity;
+  uint32_t * pool;
+  size_t pool_count;
+  size_t pool_capacity;
+  uint32_t * slots; /* A word's place and one, by its hash; 0 for empty. */
+  size_t slot_count;
+  GPDF_Ref (*fonts)[2]; /* Each font's dictionary and `ToUnicode`. */
+  size_t font_capacity;
+  GPDF_Ref procs[BLANK_WIDEST + 1]; /* The empty glyph of each width. */
+  bool changed;
+};
+
+static void blank_free(Gpdfw_Document * document) {
+  const GPDF_Allocator * a = document->allocator;
+  Gpdfw_Blank * blank = document->blank;
+  if (blank) {
+    a->free_fn(a->ctx, blank->words);
+    a->free_fn(a->ctx, blank->pool);
+    a->free_fn(a->ctx, blank->slots);
+    a->free_fn(a->ctx, blank->fonts);
+    a->free_fn(a->ctx, blank);
+    document->blank = NULL;
+  }
+}
+
+/* Room for `wanted` of `size` bytes in the array whose pointer is at `at`,
+ * whatever its type. */
+static bool reserve(Gpdfw_Document * document, void * at, size_t * capacity,
+    size_t wanted, size_t size) {
+  if (wanted <= *capacity) {
+    return true;
+  }
+  const size_t grown = wanted > 2 * *capacity ? wanted + 16 : 2 * *capacity;
+  void * items = NULL;
+  memcpy(&items, at, sizeof items);
+  void * moved = document->allocator->realloc_fn(
+      document->allocator->ctx, items, grown * size);
+  if (!moved) {
+    return false;
+  }
+  memcpy(at, &moved, sizeof moved);
+  *capacity = grown;
+  return true;
+}
+
+static uint32_t hashed(const uint32_t * characters, size_t count,
+    uint16_t width) {
+  uint32_t hash = 2166136261u ^ width;
+  for (size_t i = 0; i < count; i++) {
+    hash = (hash ^ characters[i]) * 16777619u;
+  }
+  return hash;
+}
+
+/* The slot of a word, or the empty one it would go in. */
+static size_t slot_of(const Gpdfw_Blank * blank, const uint32_t * characters,
+    size_t count, uint16_t width) {
+  size_t slot = hashed(characters, count, width) % blank->slot_count;
+  while (blank->slots[slot]) {
+    const Word * word = &blank->words[blank->slots[slot] - 1];
+    if (word->width == width && word->count == count &&
+        !memcmp(blank->pool + word->start, characters,
+            count * sizeof *characters)) {
+      break;
+    }
+    slot = (slot + 1) % blank->slot_count;
+  }
+  return slot;
+}
+
+/* Keep the table at most half full. */
+static bool rehash(Gpdfw_Document * document, Gpdfw_Blank * blank) {
+  if (2 * (blank->count + 1) <= blank->slot_count) {
+    return true;
+  }
+  const GPDF_Allocator * a = document->allocator;
+  const size_t slots = blank->slot_count ? 2 * blank->slot_count : 64;
+  uint32_t * grown = a->malloc_fn(a->ctx, slots * sizeof *grown);
+  if (!grown) {
+    return false;
+  }
+  memset(grown, 0, slots * sizeof *grown);
+  a->free_fn(a->ctx, blank->slots);
+  blank->slots = grown;
+  blank->slot_count = slots;
+  for (size_t i = 0; i < blank->count; i++) {
+    const Word * word = &blank->words[i];
+    size_t slot = slot_of(
+        blank, blank->pool + word->start, word->count, word->width);
+    blank->slots[slot] = (uint32_t)i + 1;
+  }
+  return true;
+}
+
+static GSHSCENE_Result placeholder(Gpdfw_Document * document, GPDF_Ref * ref) {
+  const GPDF_Object * none = NULL;
+  GSHSCENE_Result result =
+      gpdfw_result(gpdf_object_new_null(document->arena, &none));
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(document->doc, none, ref));
+  }
+  return result;
+}
+
+GSHSCENE_Result gpdfw_blank_code(Gpdfw_Document * document,
+    const char * text, size_t * at, size_t end, double width, uint32_t * font,
+    uint8_t * code) {
+  const GPDF_Allocator * a = document->allocator;
+  uint32_t characters[BLANK_CHARACTERS];
+  size_t n = 0;
+  while (*at < end && n < BLANK_CHARACTERS) {
+    const uint32_t c = next_character(text, at);
+    characters[n++] = (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF ? 0xFFFD : c;
+  }
+  Gpdfw_Blank * blank = document->blank;
+  if (!blank) {
+    blank = a->malloc_fn(a->ctx, sizeof *blank);
+    if (!blank) {
+      return GSHSCENE_ERR_OOM;
+    }
+    memset(blank, 0, sizeof *blank);
+    document->blank = blank;
+  }
+  const uint16_t wide = width > 0
+      ? width < BLANK_WIDEST ? (uint16_t)(width + 0.5) : BLANK_WIDEST
+      : 0;
+  if (!rehash(document, blank)) {
+    return GSHSCENE_ERR_OOM;
+  }
+  const size_t slot = slot_of(blank, characters, n, wide);
+  size_t index = blank->slots[slot];
+  if (!index) {
+    index = blank->count + 1;
+    if (!reserve(document, &blank->words, &blank->capacity, index,
+            sizeof *blank->words) ||
+        !reserve(document, &blank->pool, &blank->pool_capacity,
+            blank->pool_count + n, sizeof *blank->pool) ||
+        !reserve(document, &blank->fonts, &blank->font_capacity,
+            (index - 1) / BLANK_CODES + 1, sizeof *blank->fonts)) {
+      return GSHSCENE_ERR_OOM;
+    }
+    GSHSCENE_Result result = GSHSCENE_OK;
+    if ((index - 1) % BLANK_CODES == 0) {
+      GPDF_Ref * refs = blank->fonts[(index - 1) / BLANK_CODES];
+      result = placeholder(document, &refs[0]);
+      if (result == GSHSCENE_OK) {
+        result = placeholder(document, &refs[1]);
+      }
+    }
+    if (result == GSHSCENE_OK && !blank->procs[wide].number) {
+      result = placeholder(document, &blank->procs[wide]);
+    }
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+    Word * word = &blank->words[blank->count];
+    word->start = (uint32_t)blank->pool_count;
+    word->count = (uint16_t)n;
+    word->width = wide;
+    memcpy(blank->pool + blank->pool_count, characters,
+        n * sizeof *characters);
+    blank->pool_count += n;
+    blank->count++;
+    blank->slots[slot] = (uint32_t)index;
+    blank->changed = true;
+  }
+  *font = GPDFW_BLANK_FONT | (uint32_t)((index - 1) / BLANK_CODES);
+  *code = (uint8_t)((index - 1) % BLANK_CODES);
+  return GSHSCENE_OK;
+}
+
 void gpdfw_fonts_clear(Gpdfw_Document * document) {
+  blank_free(document);
   for (size_t i = 0; i < document->font_count; i++) {
     font_free(document, document->fonts[i]);
   }
@@ -286,6 +477,9 @@ GSHSCENE_Result gpdfw_font_find(Gpdfw_Document * document,
 }
 
 GPDF_Ref gpdfw_font_ref(const Gpdfw_Document * document, size_t index) {
+  if (index & GPDFW_BLANK_FONT) {
+    return document->blank->fonts[index & ~GPDFW_BLANK_FONT][0];
+  }
   return document->fonts[index]->refs[TYPE0];
 }
 
@@ -809,8 +1003,130 @@ static GSHSCENE_Result build(Gpdfw_Document * document, Gpdfw_Font * font) {
   return result;
 }
 
+/* The dictionary of one blank font, its `ToUnicode` and its glyphs. */
+static GSHSCENE_Result blank_build(Gpdfw_Document * document, size_t font) {
+  const GPDF_Allocator * a = document->allocator;
+  Gpdfw_Blank * blank = document->blank;
+  const size_t first = font * BLANK_CODES;
+  const size_t n = blank->count - first < BLANK_CODES ? blank->count - first
+                                                      : BLANK_CODES;
+  const GPDF_Object * widths[BLANK_CODES];
+  const GPDF_Object * differences[BLANK_CODES + 1];
+  const GPDF_Object * proc_keys[BLANK_CODES];
+  const GPDF_Object * glyphs[BLANK_CODES];
+  GFNT_PdfToUnicodeEntry entries[BLANK_CODES];
+  size_t procs = 0;
+  GSHSCENE_Result result = integer(document, 0, &differences[0]);
+  for (size_t i = 0; result == GSHSCENE_OK && i < n; i++) {
+    const Word * word = &blank->words[first + i];
+    char name[16];
+    snprintf(name, sizeof name, "g%u", (unsigned)word->width);
+    result = integer(document, word->width, &widths[i]);
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_name(document, name, &differences[i + 1]);
+    }
+    entries[i].code = (uint32_t)i;
+    entries[i].codepoints = blank->pool + word->start;
+    entries[i].count = word->count;
+    /* One glyph of each width. */
+    bool met = false;
+    for (size_t j = 0; j < i; j++) {
+      met = met || blank->words[first + j].width == word->width;
+    }
+    if (result != GSHSCENE_OK || met) {
+      continue;
+    }
+    char proc[32];
+    const int length =
+        snprintf(proc, sizeof proc, "%u 0 d0\n", (unsigned)word->width);
+    result = set_stream(document, blank->procs[word->width], NULL, NULL, 0,
+        proc, (size_t)length);
+    proc_keys[procs] = differences[i + 1];
+    if (result == GSHSCENE_OK) {
+      result = reference(document, blank->procs[word->width], &glyphs[procs]);
+    }
+    procs++;
+  }
+
+  static const char * const all_keys[10] = {"Type", "Subtype", "FontBBox",
+      "FontMatrix", "CharProcs", "Encoding", "FirstChar", "LastChar",
+      "Widths", "ToUnicode"};
+  static const char * const encoding_key[1] = {"Differences"};
+  const GPDF_Object * values[10] = {0};
+  const GPDF_Object * array = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Font", &values[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Type3", &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_box(document, 0, -200, 1000, 800, &values[2]);
+  }
+  if (result == GSHSCENE_OK) {
+    const GPDF_Object * matrix[6];
+    static const double thousandth[6] = {0.001, 0, 0, 0.001, 0, 0};
+    for (size_t i = 0; result == GSHSCENE_OK && i < 6; i++) {
+      result = gpdfw_result(gpdf_object_new_real(
+          document->arena, thousandth[i], &matrix[i]));
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(gpdf_object_new_array(
+          document->arena, matrix, 6, &values[3]));
+    }
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_dictionary(
+        document->arena, proc_keys, glyphs, procs, &values[4]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_array(
+        document->arena, differences, n + 1, &array));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, encoding_key, &array, 1, &values[5]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = integer(document, 0, &values[6]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = integer(document, (int64_t)n - 1, &values[7]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, widths, n, &values[8]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = reference(document, blank->fonts[font][1], &values[9]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = set_dictionary(
+        document, blank->fonts[font][0], all_keys, values, 10);
+  }
+  GFNT_Blob * map = NULL;
+  GFNT_Error error;
+  if (result == GSHSCENE_OK) {
+    result = font_result(
+        gfnt_pdf_tounicode(entries, n, 1, NULL, a, &map, &error));
+  }
+  if (result == GSHSCENE_OK) {
+    result = set_stream(document, blank->fonts[font][1], NULL, NULL, 0,
+        gfnt_blob_data(map), gfnt_blob_size(map));
+  }
+  gfnt_blob_destroy(map);
+  return result;
+}
+
 GSHSCENE_Result gpdfw_fonts_finish(Gpdfw_Document * document) {
   GSHSCENE_Result result = GSHSCENE_OK;
+  Gpdfw_Blank * blank = document->blank;
+  if (blank && blank->changed) {
+    for (size_t i = 0; result == GSHSCENE_OK && i * BLANK_CODES < blank->count;
+         i++) {
+      result = blank_build(document, i);
+    }
+    blank->changed = result != GSHSCENE_OK;
+  }
   for (size_t i = 0; result == GSHSCENE_OK && i < document->font_count; i++) {
     Gpdfw_Font * font = document->fonts[i];
     if (font->face && font->changed) {

@@ -247,7 +247,8 @@ struct Font {
   /* Glyphs in a row from (x, 40), 20 units high, saying `text` (NULL: not
    * said) with a cluster each. */
   void show(Scene & s, std::vector<uint32_t> ids, double x, const char * text,
-      std::vector<uint32_t> clusters = {}, double alpha = 1.0) {
+      std::vector<uint32_t> clusters = {}, double alpha = 1.0,
+      bool even_odd = false) {
     const GSHSCENE_Resource * bound = nullptr;
     GFNT_Error error;
     EXPECT_EQ(
@@ -268,7 +269,14 @@ struct Font {
     ASSERT_EQ(gshscene_store_intern_glyph_run(s.store, &run, &interned),
         GSHSCENE_OK);
     s.held.push_back(interned);
-    s.fill(interned, rgba(0, 0, 0, alpha));
+    const GSHSCENE_Paint paint = rgba(0, 0, 0, alpha);
+    if (even_odd) {
+      ASSERT_EQ(gshscene_list_fill(s.list, interned, nullptr,
+                    GSHGEOM_FILL_EVEN_ODD, &paint, 0, 0.0),
+          GSHSCENE_OK);
+    } else {
+      s.fill(interned, paint);
+    }
     const size_t index = gshscene_list_count(s.list) - 1;
     if (text) {
       const GSHSCENE_Run_Text said = {
@@ -1002,6 +1010,22 @@ TEST(Write, AProgramThatCannotBeCutDownGoesInWhole) {
   /* No subset's six letters before the name. */
   EXPECT_TRUE(has(pdf, "/BaseFont /Font"));
   EXPECT_EQ(said(pdf), U"AB");
+}
+
+TEST(Write, TextOfOutlinedRunsIsStillThere) {
+  /* A run filled even-odd is not written as font text. */
+  Font font;
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1}, 1.0, true);
+  font.show(s, {2, 1}, 40, "\xf0\x9f\x98\x80z", {0, 4}, 0.0, true);
+  /* A cluster of two glyphs, and one glyph for more than one code. */
+  const string long_one(40, 'q');
+  font.show(s, {1, 1}, 70, long_one.c_str(), {0, 0}, 1.0, true);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const string pdf = write(s.list);
+  EXPECT_TRUE(has(pdf, "/Type3"));
+  EXPECT_TRUE(has(pdf, "3 Tr"));
+  EXPECT_EQ(said(pdf), U"AB\U0001F600z" + std::u32string(40, U'q'));
 }
 
 TEST(Write, OneProgramIsOneFontAcrossListsAndPages) {
