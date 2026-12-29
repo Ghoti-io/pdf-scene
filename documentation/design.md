@@ -291,6 +291,10 @@ line-end hyphen optional.  A selection is a byte range of that text:
 `gpdfscene_layout_quads()` gives the areas it covers, and
 `gpdfscene_layout_offset_at()` the offset nearest a point.
 
+A transfer function (`/TR2`, or `/TR`) is applied to painted colors, gradient
+stops and shading backgrounds as they are recorded.  An image painted under one
+keeps its samples and is reported.
+
 ## Annotations
 
 With the `annotations` option, each annotation's normal appearance is drawn

@@ -156,6 +156,13 @@ typedef struct Loaded_Image {
   gpdfscene_Image image;
 } Loaded_Image;
 
+/* What a `/TR` or `/TR2` makes of each of red, green and blue (10.4). */
+typedef struct Transfer {
+  struct Transfer * next;
+  const GPDF_Object * source; /* What was read, to read it once. */
+  float table[3][256];
+} Transfer;
+
 typedef struct State {
   Matrix ctm;
   /* Transparency (11): the constant alphas, the blend mode, and the soft
@@ -177,6 +184,7 @@ typedef struct State {
   size_t clips; /* Clips pushed since the `q` that began this state. */
   uint32_t text_mode; /* `Tr`; from 4 up, text adds to the clip. */
   int intent;         /* `ri`, as `color` numbers them. */
+  const Transfer * transfer; /* NULL for none. */
   /* While text is collected: the box, in page space, that the paths clipped
    * to leave. */
   double within[4]; /* x0, y0, x1, y1. */
@@ -237,6 +245,7 @@ struct gpdfscene_Interpreter {
   gpdfscene_Colors * colors;
   Loaded * fonts;
   Masked * masks;
+  Transfer * transfers;
   Shaded * shaded;
   /* All that can be seen of the list being recorded, in its space: the page,
    * or the box of a form. */
@@ -576,6 +585,137 @@ static GPDFSCENE_Result open_both(
 static GPDFSCENE_Result pop_group(
     Interpreter * in, bool opened, GPDFSCENE_Result result);
 
+/* The color `transfer` makes of `rgb`, in place. */
+static void transferred(const Transfer * transfer, double * rgb) {
+  int i;
+  for (i = 0; i < 3 && transfer; i++) {
+    const double at = (rgb[i] > 0 ? (rgb[i] < 1 ? rgb[i] : 1) : 0) * 255;
+    const int low = at < 254 ? (int)at : 254;
+    const double a = (double)transfer->table[i][low];
+    const double b = (double)transfer->table[i][low + 1];
+    rgb[i] = a + (b - a) * (at - low);
+  }
+}
+
+/* Take up the transfer function a graphics state gives: one function for all
+ * three components, or one for each, of which a fourth, for black, has
+ * nothing here to act on. */
+static GPDFSCENE_Result set_transfer(
+    Interpreter * in, const GPDF_Object * value, bool second) {
+  State * state = &in->states[in->depth];
+  Transfer * made;
+  const size_t count = gpdf_array_count(value);
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  size_t c, i;
+
+  /* `/Default`, the device's own, is a value of `/TR2` alone. */
+  if (is_name(value, "Identity") ||
+      (second && is_name(value, "Default"))) {
+    state->transfer = NULL;
+    return GPDFSCENE_OK;
+  }
+  for (made = in->transfers; made; made = made->next) {
+    if (made->source == value) {
+      state->transfer = made;
+      return GPDFSCENE_OK;
+    }
+  }
+  made = in->allocator->calloc_fn(in->allocator->ctx, 1, sizeof *made);
+  if (!made) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  made->source = value;
+  for (c = 0; c < 3 && result == GPDFSCENE_OK; c++) {
+    const GPDF_Object * one = value;
+    GPDFSCENE_Function * function = NULL;
+    if (gpdf_object_type(value) == GPDF_OBJECT_ARRAY) {
+      one = gpdf_array_get(value, c);
+      if (count < 3 ||
+          gpdf_doc_get(in->doc, one, &one) != GPDF_OK) {
+        result = GPDFSCENE_ERR_INVALID;
+        break;
+      }
+    }
+    if (is_name(one, "Identity")) {
+      for (i = 0; i < 256; i++) {
+        made->table[c][i] = (float)i / 255;
+      }
+      continue;
+    }
+    result =
+        gpdfscene_function_load(in->doc, one, in->allocator, &function);
+    if (result == GPDFSCENE_OK &&
+        (gpdfscene_function_inputs(function) != 1 ||
+            gpdfscene_function_outputs(function) != 1)) {
+      result = GPDFSCENE_ERR_INVALID;
+    }
+    for (i = 0; i < 256 && result == GPDFSCENE_OK; i++) {
+      const double at = (double)i / 255;
+      double out = at;
+      result = gpdfscene_function_evaluate(function, &at, &out);
+      made->table[c][i] =
+          (float)(out > 0 ? (out < 1 ? out : 1) : 0);
+    }
+    gpdfscene_function_free(function);
+  }
+  if (result != GPDFSCENE_OK) {
+    in->allocator->free_fn(in->allocator->ctx, made);
+    if (result == GPDFSCENE_ERR_OOM) {
+      return result;
+    }
+    /* Not one of the forms: the colors stay as they were stated. */
+    note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
+    state->transfer = NULL;
+    return GPDFSCENE_OK;
+  }
+  made->next = in->transfers;
+  in->transfers = made;
+  state->transfer = made;
+  return GPDFSCENE_OK;
+}
+
+/* A gradient is straight between its stops and a transfer function is not, so
+ * the shading's are sampled at this many places before it is applied. */
+#define TRANSFERRED_STOPS 65
+
+static void resampled(const Transfer * transfer,
+    const gpdfscene_Shading * shading, GSHSCENE_Gradient_Stop * out) {
+  const GSHSCENE_Gradient_Stop * from = shading->stops;
+  const size_t count = shading->stop_count;
+  size_t at = 0;
+  size_t i;
+
+  for (i = 0; i < TRANSFERRED_STOPS; i++) {
+    const double first = from[0].offset;
+    const double offset = first +
+        (from[count - 1].offset - first) * (double)i / (TRANSFERRED_STOPS - 1);
+    double share = 0;
+    double rgb[3];
+    size_t next;
+    int c;
+
+    while (at + 2 < count && from[at + 1].offset <= offset) {
+      at++;
+    }
+    next = count > 1 ? at + 1 : at;
+    if (from[next].offset > from[at].offset) {
+      share = (offset - from[at].offset) /
+          (from[next].offset - from[at].offset);
+      share = share > 0 ? (share < 1 ? share : 1) : 0;
+    }
+    for (c = 0; c < 3; c++) {
+      rgb[c] = from[at].color.rgba[c] +
+          (from[next].color.rgba[c] - from[at].color.rgba[c]) * share;
+    }
+    transferred(transfer, rgb);
+    out[i] = from[at];
+    out[i].offset = offset;
+    for (c = 0; c < 3; c++) {
+      out[i].color.rgba[c] = rgb[c];
+    }
+  }
+}
+
 /* The gradient of `shading`, whose space `map` takes into the item's. */
 /* What every paint of a shading has to report. */
 static void note_shading(
@@ -644,6 +784,7 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
   const double linear[4] = {map.a, map.c, map.b, map.d};
   const double move[2] = {map.e, map.f};
   const double * c = shading->coords;
+  GSHSCENE_Gradient_Stop stops[TRANSFERRED_STOPS];
   GSHSCENE_Gradient gradient;
   GSHSCENE_Result made;
 
@@ -674,6 +815,11 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
       shading->extend[1] ? GSHSCENE_EXTEND_PAD : GSHSCENE_EXTEND_NONE;
   gradient.stop_count = shading->stop_count;
   gradient.stops = shading->stops;
+  if (in->states[in->depth].transfer && shading->stop_count) {
+    resampled(in->states[in->depth].transfer, shading, stops);
+    gradient.stop_count = TRANSFERRED_STOPS;
+    gradient.stops = stops;
+  }
   if (gshgeom_map_from_matrix(2, linear, move, &gradient.map) != GSHGEOM_OK) {
     note(in, GPDFSCENE_SKIPPED_DAMAGE);
     return GPDFSCENE_OK;
@@ -789,6 +935,7 @@ static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
   if (use.profile_bad) {
     note(in, GPDFSCENE_APPROXIMATED_PROFILE);
   }
+  transferred(in->states[in->depth].transfer, rgb);
   for (i = 0; i < 3; i++) {
     paint->rgba[i] = rgb[i] > 0 ? (rgb[i] < 1 ? rgb[i] : 1) : 0;
   }
@@ -891,6 +1038,7 @@ static GPDFSCENE_Result fill_path(Interpreter * in,
     under.kind = GSHSCENE_PAINT_SOLID;
     memcpy(under.rgba, color->shading->background,
         sizeof color->shading->background);
+    transferred(state->transfer, under.rgba);
     under.rgba[3] = alpha;
     result = from_scene(
         in, gshscene_list_fill(in->list, path, map, rule, &under, 0, 0.0));
@@ -1378,19 +1526,21 @@ static GPDFSCENE_Result apply_state(
   const GPDF_Object * state = NULL;
   const GPDF_Object * value[KEYS] = {0};
   GPDF_Result read = resource_of(in, "ExtGState", name, &state);
-  bool transparent = false;
   double x = 0;
   int i;
 
+  /* A name no resource has, or one that is not a graphics state's. */
+  if (read == GPDF_ERR_INVALID ||
+      (read == GPDF_OK &&
+          gpdf_object_type(state) != GPDF_OBJECT_DICTIONARY)) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
   for (i = 0; i < KEYS && read == GPDF_OK; i++) {
     read = state_value(in, state, keys[i], &value[i]);
   }
   if (read != GPDF_OK) {
     return from_pdf(read);
-  }
-  if (gpdf_object_type(state) != GPDF_OBJECT_DICTIONARY) {
-    note(in, GPDFSCENE_SKIPPED_DAMAGE);
-    return GPDFSCENE_OK;
   }
   if (gpdf_object_number(value[LW], &x) == GPDF_OK) {
     set_width(in, x);
@@ -1455,14 +1605,11 @@ static GPDFSCENE_Result apply_state(
   else if (is_name(value[SMASK], "None")) {
     in->states[in->depth].mask = NULL;
   }
-  /* A transfer function changes what every color after it comes out as. */
-  for (i = TR; i <= TR2; i++) {
-    GPDF_ObjectType type = gpdf_object_type(value[i]);
-    transparent |= type != GPDF_OBJECT_NULL && !is_name(value[i], "Identity") &&
-        !(i == TR2 && is_name(value[i], "Default"));
-  }
-  if (transparent) {
-    note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
+  /* A transfer function changes what every color after it comes out as;
+   * `/TR2` is read where both are present. */
+  i = gpdf_object_type(value[TR2]) != GPDF_OBJECT_NULL ? TR2 : TR;
+  if (gpdf_object_type(value[i]) != GPDF_OBJECT_NULL) {
+    return set_transfer(in, value[i], i == TR2);
   }
   return GPDFSCENE_OK;
 }
@@ -3180,7 +3327,8 @@ static bool same_inherited(const State * a, const State * b) {
       a->miter_limit == b->miter_limit && a->cap == b->cap &&
       a->join == b->join && a->dash_offset == b->dash_offset &&
       a->dash_count == b->dash_count && a->text_mode == b->text_mode &&
-      a->intent == b->intent && a->font == b->font && a->size == b->size &&
+      a->intent == b->intent && a->transfer == b->transfer &&
+      a->font == b->font && a->size == b->size &&
       a->fill_alpha == b->fill_alpha && a->stroke_alpha == b->stroke_alpha &&
       a->blend == b->blend && a->mask == b->mask &&
       (!a->mask || memcmp(&a->mask_map, &b->mask_map, sizeof a->mask_map) == 0) &&
@@ -3777,6 +3925,11 @@ static GPDFSCENE_Result load_mask(
 }
 
 static void destroy_masks(Interpreter * in) {
+  while (in->transfers) {
+    Transfer * transfer = in->transfers;
+    in->transfers = transfer->next;
+    in->allocator->free_fn(in->allocator->ctx, transfer);
+  }
   while (in->masks) {
     Masked * masked = in->masks;
     in->masks = masked->next;
@@ -3858,6 +4011,10 @@ static GPDFSCENE_Result draw_image(
   in->report.cmyk |= image->cmyk;
   if (image->profile_bad) {
     note(in, GPDFSCENE_APPROXIMATED_PROFILE);
+  }
+  /* The samples themselves are not put through a transfer function. */
+  if (state->transfer && !image->stencil) {
+    note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
   }
   if (image->damaged) {
     note(in, GPDFSCENE_SKIPPED_DAMAGE);

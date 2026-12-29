@@ -90,15 +90,6 @@
   ]
  },
  {
-  "id": "render-transparency-silent",
-  "file": "render/render.c",
-  "find": "  if (transparent) {",
-  "replace": "  if (!transparent) {",
-  "tests": [
-   "testRender"
-  ]
- },
- {
   "id": "render-even-odd",
   "file": "render/render.c",
   "find": "result = end_path(in, GSHGEOM_FILL_EVEN_ODD, false);",
@@ -553,15 +544,6 @@
   "file": "render/render.c",
   "find": "gpdfscene_space_components(a->space) * sizeof a->c[0]) == 0);",
   "replace": "0) == 0);",
-  "tests": [
-   "testRender"
-  ]
- },
- {
-  "id": "color-transfer-silent",
-  "file": "render/render.c",
-  "find": "transparent |= type != GPDF_OBJECT_NULL && !is_name(value[i], \"Identity\") &&",
-  "replace": "transparent |= type == GPDF_OBJECT_NULL && !is_name(value[i], \"Identity\") &&",
   "tests": [
    "testRender"
   ]
@@ -1714,6 +1696,42 @@
     "file": "render/render.c",
     "find": "if (!color->patterned || !color->shading || !color->shading->has_box) {",
     "replace": "if (!color->patterned || !color->shading || color->shading->has_box) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "transfer-solid-ignored",
+    "file": "render/render.c",
+    "find": "transferred(in->states[in->depth].transfer, rgb);",
+    "replace": "transferred(NULL, rgb);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "transfer-gradient-ignored",
+    "file": "render/render.c",
+    "find": "if (in->states[in->depth].transfer && shading->stop_count) {",
+    "replace": "if (in->states[in->depth].transfer && !shading->stop_count) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "missing-graphics-state-fails-the-page",
+    "file": "render/render.c",
+    "find": "if (read == GPDF_ERR_INVALID ||",
+    "replace": "if (read == GPDF_ERR_OOM ||",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "color-transfer-silent",
+    "file": "render/render.c",
+    "find": "    /* Not one of the forms: the colors stay as they were stated. */\n    note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);\n",
+    "replace": "",
     "tests": [
       "testRender"
     ]

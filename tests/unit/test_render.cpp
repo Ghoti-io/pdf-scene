@@ -1229,7 +1229,7 @@ TEST(Color, EveryAllocationForASpaceMayFail) {
   EXPECT_TRUE(done);
 }
 
-TEST(Color, ATransferFunctionIsReported) {
+TEST(Color, ATransferFunctionThatIsNoneIsReported) {
   struct Case {
     const char * state;
     uint32_t count;
@@ -3352,4 +3352,78 @@ TEST(Shading, AShadingPatternsBoxBoundsWhatItPaints) {
   after.draw();
   EXPECT_EQ(after.at(1, 5), RED);
   EXPECT_EQ(after.at(15, 7), RED);
+}
+
+namespace {
+
+/* A page painted by `content` with `/G gs` taking `transfer`. */
+string transfer_page(const string & content, const string & transfer,
+    const string & shading = "null") {
+  return file_with(content,
+      "/ExtGState <</G <</TR2 " + transfer + ">>>>"
+      " /Shading <</S 5 0 R>> /Pattern <</P <</PatternType 2 /Shading 5 0 R"
+      ">>>>",
+      {shading});
+}
+
+/* 1 - x. */
+const char * const INVERT =
+    "<</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>";
+
+} // namespace
+
+TEST(Transfer, ItChangesTheColorsPaintedAfterIt) {
+  Loaded l(transfer_page("1 0 0 rg 0 0 5 10 re f /G gs 5 0 5 10 re f", INVERT));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), RED);
+  EXPECT_EQ(l.at(7, 5), "00ffffff");
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Transfer, OneFunctionForEachComponent) {
+  Loaded l(transfer_page("/G gs 1 0 0 rg 0 0 20 10 re f",
+      "[/Identity " + string(INVERT) + " /Identity /Identity]"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), "ffff00ff");
+}
+
+TEST(Transfer, AShadingGoesThroughItToo) {
+  /* Red to blue, inverted: cyan to yellow. */
+  Loaded l(transfer_page("/G gs /S sh", INVERT, axial("/Extend [true true]")));
+  l.draw();
+  EXPECT_EQ(l.at(1, 5), "00ffffff");
+  EXPECT_EQ(l.at(18, 5), "ffff00ff");
+}
+
+TEST(Transfer, IdentityTurnsItOffAndWhatIsNoneIsReported) {
+  Loaded off(transfer_page(
+      "/G gs /H gs 1 0 0 rg 0 0 20 10 re f", "/Identity"));
+  off.draw();
+  EXPECT_EQ(off.at(2, 5), RED);
+  Loaded bad(transfer_page("/G gs 1 0 0 rg 0 0 20 10 re f", "[/Identity]"));
+  bad.draw();
+  EXPECT_EQ(bad.at(2, 5), RED);
+  EXPECT_EQ(bad.count(GPDFSCENE_SKIPPED_GRAPHICS_STATE), 1u);
+}
+
+TEST(Damage, ANameNoResourceHasLeavesThePageDrawn) {
+  for (const char * resources : {"/Resources <<>>",
+           "/Resources <</ExtGState <<>> /Font <<>> /XObject <<>>"
+           " /ColorSpace <<>> /Pattern <<>> /Shading <<>>"
+           " /Properties <<>>>>"}) {
+    for (const char * op :
+        {"/Missing gs", "/Missing Do", "/Missing sh",
+            /* A color is reported where something is painted with it. */
+            "/Missing cs 0 0 1 1 re f",
+            "/Pattern cs /Missing scn 0 0 1 1 re f",
+            "BT /Missing 9 Tf (a) Tj ET",
+            "/OC /Missing BDC EMC"}) {
+      Loaded l(objects_file(
+          "q " + string(op) + " Q 1 0 0 rg 0 0 20 10 re f", resources, {}));
+      SCOPED_TRACE(string(op) + " " + resources);
+      l.draw();
+      EXPECT_EQ(l.at(2, 5), RED);
+      EXPECT_FALSE(gpdfscene_report_complete(&l.report));
+    }
+  }
 }
