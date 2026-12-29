@@ -1636,5 +1636,23 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "text-no-standard-fallback",
+    "file": "text/font.c",
+    "find": "font->fallback = GFNT_PDF_ENCODING_STANDARD;",
+    "replace": "font->fallback = -1;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-no-symbol-fallback",
+    "file": "text/font.c",
+    "find": "font->fallback = GFNT_PDF_ENCODING_SYMBOL;",
+    "replace": "font->fallback = -1;",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

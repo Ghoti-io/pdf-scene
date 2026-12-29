@@ -71,12 +71,13 @@ typedef struct GPDFSCENE_Text GPDFSCENE_Text;
 /**
  * Read the text of a page.
  *
- * Text in forms is included where it is drawn.  Text of patterns, soft masks,
- * Type 3 glyph descriptions and annotations is not.
+ * Text in forms is included where it is drawn, and that of annotations'
+ * appearances where `options` asks for annotations.  Text of patterns, soft
+ * masks and Type 3 glyph descriptions is not.
  *
  * @param doc The document.
  * @param page The page, from 0.
- * @param options As for drawing; `annotations` is ignored.  May be NULL.
+ * @param options As for drawing.  May be NULL.
  * @param out Receives the text, released with gpdfscene_text_free().
  */
 GPDFSCENE_API GPDFSCENE_Result gpdfscene_extract_text(GPDF_Doc * doc,

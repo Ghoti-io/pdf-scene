@@ -3155,3 +3155,44 @@ TEST(Layout, RightToLeftTextIsPutInLogicalOrder) {
                 {stream_of("", map)}),
       "\xD7\x90\xD7\x91 12\n");
 }
+
+TEST(Text, AFontThatStatesNoEncodingHasTheStandardOnes) {
+  Extracted plain(text_page("BT /F 10 Tf (Ab') Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>"));
+  EXPECT_EQ(plain.said(), "Ab<8217>");
+  /* Some writers call Helvetica symbolic. */
+  Extracted flagged(text_page("BT /F 10 Tf (Ab) Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+      " /FontDescriptor <</Type /FontDescriptor /Flags 4>>>>"));
+  EXPECT_EQ(flagged.said(), "Ab");
+  Extracted symbol(text_page("BT /F 10 Tf (a) Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /Symbol>>"));
+  EXPECT_EQ(symbol.said(), "<945>");
+  Extracted dingbats(text_page("BT /F 10 Tf (4) Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats>>"));
+  EXPECT_EQ(dingbats.said(), "<10004>");
+}
+
+TEST(Text, AnAnnotationsTextIsReadWhenAskedFor) {
+  Loaded l(file_with("", "",
+      {"<</Type /Annot /Subtype /FreeText /Rect [2 2 12 8] /AP <</N 6 0 R>>>>",
+          stream_of("/Type /XObject /Subtype /Form /BBox [0 0 10 6]"
+                    " /Resources <</Font <</F 7 0 R>>>>",
+              "BT /F 4 Tf 1 1 Td (A) Tj ET"),
+          PLAIN},
+      "/Annots [5 0 R]"));
+  for (bool asked : {false, true}) {
+    GPDFSCENE_Render_Options options = {};
+    options.annotations = asked;
+    GPDFSCENE_Text * text = nullptr;
+    size_t count = 0;
+    ASSERT_EQ(gpdfscene_extract_text(l.doc, 0, &options, &text),
+        GPDFSCENE_OK);
+    const GPDFSCENE_Text_Glyph * glyphs = gpdfscene_text_glyphs(text, &count);
+    EXPECT_EQ(count, asked ? 1u : 0u);
+    if (count) {
+      EXPECT_NEAR(glyphs[0].quad[0], 3, 1e-9);
+    }
+    gpdfscene_text_free(text);
+  }
+}

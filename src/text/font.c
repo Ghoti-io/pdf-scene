@@ -92,6 +92,10 @@ struct gpdfscene_Font {
   gpdfscene_ToUnicode * to_unicode;
   char (*encoded)[NAME_SIZE];
   bool dingbats;
+  /* The encoding a code is named by where neither the dictionary nor the
+   * program names it, or -1 for none. */
+  int fallback;
+  bool symbolic; /* Its program's glyphs are then not the standard ones. */
   double ascent;
   double descent;
 };
@@ -866,6 +870,16 @@ size_t gpdfscene_font_characters(const gpdfscene_Font * font,
           GPDFSCENE_MOST_CHARACTERS, &count, &error) != GFNT_OK) {
     count = 0;
   }
+  if (!count && font->fallback >= 0 &&
+      !(font->symbolic && font->program)) {
+    name = gfnt_pdf_encoding_glyph_name(
+        (GFNT_PdfEncoding)font->fallback, (uint8_t)code->code);
+    if (name && name[0] &&
+        gfnt_glyph_name_to_unicode(name, font->dingbats, out,
+            GPDFSCENE_MOST_CHARACTERS, &count, &error) != GFNT_OK) {
+      count = 0;
+    }
+  }
   gfnt_glyph_name_free(NULL, made);
   if (count) {
     *source = GPDFSCENE_TEXT_GLYPH_NAME;
@@ -1046,6 +1060,7 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
   if (!font) {
     return GPDFSCENE_ERR_OOM;
   }
+  font->fallback = -1;
   font->ascent = 800;
   font->descent = -200;
   result = read_to_unicode(doc, allocator, object, font);
@@ -1097,6 +1112,18 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
             gpdf_object_name(base_font, &bytes, &length) == GPDF_OK &&
             length >= 12 &&
             memcmp(bytes + length - 12, "ZapfDingbats", 12) == 0;
+        /* A subset's name has a tag before these, so the end is compared. */
+        if (font->dingbats) {
+          font->fallback = GFNT_PDF_ENCODING_ZAPF_DINGBATS;
+        }
+        else if (bytes && length >= 6 &&
+            memcmp(bytes + length - 6, "Symbol", 6) == 0) {
+          font->fallback = GFNT_PDF_ENCODING_SYMBOL;
+        }
+        else {
+          font->symbolic = symbolic;
+          font->fallback = GFNT_PDF_ENCODING_STANDARD;
+        }
       }
       if (result == GPDFSCENE_OK &&
           gpdf_object_type(program) == GPDF_OBJECT_STREAM) {

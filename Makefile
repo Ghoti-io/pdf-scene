@@ -365,7 +365,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: run-examples
 .PHONY: check-writer-edges
 .PHONY: check-fp-contract check-edges check-libm check-no-x87 check-gates libver-gen
-.PHONY: check-planted test-tsan pixels pixels-check write write-check
+.PHONY: check-planted test-tsan pixels pixels-check text text-compare write write-check
 .PHONY: check-sanitizer-build
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
@@ -515,6 +515,23 @@ pixels-check: ## Compare what `make pixels` drew with PDFium
 	$(ORACLE_ENGINE) run --rm --init --network=none $(ORACLE_RUN_FLAGS) -v "$(CURDIR):$(CURDIR):z" \
 		-v "$(abspath $(CORPUS_DIR)):$(abspath $(CORPUS_DIR)):z" -w "$(CURDIR)" $(PIXELS_IMAGE) \
 		python3 -I tools/pixels/compare.py $(PIXELS_DIR) tools/pixels/expected.txt
+
+TEXT_DIR := build/text
+TEXT_DUMP := $(APP_DIR)/text/dump$(EXE_EXTENSION)
+
+$(TEXT_DUMP): tools/text/dump.c $(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INCLUDE) $(TEST_DEP_CFLAGS) -o $@ $< $(LDFLAGS) $(SELF_LIBRARY) $(TEST_DEP_LIBS) $(DEP_LIBS)
+
+text: $(TEXT_DUMP) ## Write the corpus pages' text, for text-compare
+	@rm -rf $(TEXT_DIR) && mkdir -p $(TEXT_DIR)
+	@find $(abspath $(CORPUS_DIR)) -type f -name '*.pdf' | LC_ALL=C sort > $(TEXT_DIR)/list
+	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(TEXT_DUMP) $(TEXT_DIR) $(TEXT_DIR)/list
+
+text-compare: ## Measure what `make text` read against Poppler and MuPDF
+	$(ORACLE_ENGINE) run --rm --init --network=none $(ORACLE_RUN_FLAGS) -v "$(CURDIR):$(CURDIR):z" \
+		-v "$(abspath $(CORPUS_DIR)):$(abspath $(CORPUS_DIR)):z" -w "$(CURDIR)" $(PIXELS_IMAGE) \
+		python3 -I tools/text/compare.py $(TEXT_DIR)
 
 check-writer-edges: ## Fail if the writer includes a header of the reading half
 	@tools/check-writer-edges.sh src/write include/ghoti.io/pdf-scene/write.h

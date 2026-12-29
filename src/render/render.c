@@ -4293,7 +4293,7 @@ static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     if (result == GPDFSCENE_OK) {
       result = draw(in, content, width, height);
     }
-    if (result == GPDFSCENE_OK && options && options->annotations && !text) {
+    if (result == GPDFSCENE_OK && options && options->annotations) {
       result =
           draw_annotations(in, page, found.rotate, width, height);
     }
