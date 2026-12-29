@@ -46,11 +46,14 @@
 #include <ghoti.io/shape-scene/resource.h>
 #include <ghoti.io/shape-scene/stroke.h>
 #include <ghoti.io/shape-scene/glyph.h>
+#include <ghoti.io/shape-scene/image.h>
+#include <ghoti.io/shape-scene/image_paint.h>
 
 #include <stdbool.h>
 #include <string.h>
 
 #include "../color/color.h"
+#include "../image/image.h"
 #include "../text/font.h"
 #include "operators.h"
 
@@ -115,6 +118,15 @@ typedef struct Masked {
   Matrix map;
 } Masked;
 
+/* An image XObject already read. */
+typedef struct Loaded_Image {
+  struct Loaded_Image * next;
+  GPDF_Ref ref;
+  int intent;
+  const GPDF_Object * resources;
+  gpdfscene_Image image;
+} Loaded_Image;
+
 typedef struct State {
   Matrix ctm;
   /* Transparency (11): the constant alphas, the blend mode, and the soft
@@ -142,6 +154,9 @@ typedef struct State {
   double char_space;
   double word_space;
   double scale; /* `Tz`, as a fraction. */
+  /* How much larger the page is than the list being recorded, as a power of
+   * two: forms are recorded in their own space. */
+  int zoom;
   double leading;
   double rise;
 } State;
@@ -188,6 +203,8 @@ struct gpdfscene_Interpreter {
   gpdfscene_Colors * colors;
   Loaded * fonts;
   Masked * masks;
+  Loaded_Image * images;
+  const GSHSCENE_Resource * square; /* The unit square an image fills. */
   bool foreign; /* The group in hand states a space not blended in. */
   GPDFSCENE_Find_Font find_font;
   void * find_font_user;
@@ -291,6 +308,22 @@ static Matrix multiply(Matrix inner, Matrix outer) {
   m.e = inner.e * outer.a + inner.f * outer.c + outer.e;
   m.f = inner.e * outer.b + inner.f * outer.d + outer.f;
   return m;
+}
+
+/* The power of two at or below how much `m` enlarges, by its area. */
+static int power_of(Matrix m) {
+  double area = m.a * m.d - m.b * m.c;
+  int power = 0;
+  area = area < 0 ? -area : area;
+  while (area >= 4 && power < 64) {
+    area /= 4;
+    power++;
+  }
+  while (area < 1 && area > 0 && power > -64) {
+    area *= 4;
+    power--;
+  }
+  return power;
 }
 
 /* The map from the user space in force to the page; false for one the list
@@ -1219,7 +1252,7 @@ static GPDFSCENE_Result left_xobject(
   GPDF_Result read =
       gpdf_doc_dictionary_get(in->doc, object, "Subtype", &subtype);
   if (object && read == GPDF_OK && is_name(subtype, "Image")) {
-    note(in, GPDFSCENE_SKIPPED_XOBJECT);
+    note(in, GPDFSCENE_SKIPPED_IMAGE);
     return left_image(in);
   }
   note(in, GPDFSCENE_SKIPPED_XOBJECT);
@@ -1837,6 +1870,9 @@ static bool fits(const char * spec, GPDF_Operation * op) {
   return true;
 }
 
+static GPDFSCENE_Result image_at(Interpreter * in, GPDF_Ref ref,
+    const GPDF_Object * object, const GPDF_Object * dictionary,
+    const uint8_t * bytes, size_t length, bool * drawn);
 static GPDFSCENE_Result do_xobject(
     Interpreter * in, const GPDF_Object * name);
 
@@ -2092,8 +2128,15 @@ static GPDFSCENE_Result perform(
     break;
   case OP_IMAGE:
     if (!in->hidden) {
-      note(in, GPDFSCENE_SKIPPED_IMAGE);
-      result = left_image(in);
+      bool drawn = false;
+      if (op->count == 1 && op->image) {
+        result = image_at(in, (GPDF_Ref){0, 0}, NULL, op->operands[0],
+            op->image, op->image_length, &drawn);
+      }
+      if (result == GPDFSCENE_OK && !drawn) {
+        note(in, GPDFSCENE_SKIPPED_IMAGE);
+        result = left_image(in);
+      }
     }
     break;
   case OP_SHADING:
@@ -2335,7 +2378,7 @@ static bool same_inherited(const State * a, const State * b) {
       a->blend == b->blend && a->mask == b->mask &&
       (!a->mask || memcmp(&a->mask_map, &b->mask_map, sizeof a->mask_map) == 0) &&
       a->char_space == b->char_space && a->word_space == b->word_space &&
-      a->scale == b->scale && a->leading == b->leading && a->rise == b->rise &&
+      a->scale == b->scale && a->zoom == b->zoom && a->leading == b->leading && a->rise == b->rise &&
       memcmp(a->dashes, b->dashes, a->dash_count * sizeof a->dashes[0]) == 0;
 }
 
@@ -2544,6 +2587,7 @@ static GPDFSCENE_Result draw_form(
   else if (state->mask) {
     state->mask_map = multiply(state->mask_map, inverse(m));
   }
+  state->zoom += power_of(m);
   for (drawing = form->drawings; drawing; drawing = drawing->next) {
     if (same_inherited(&drawing->inherited, state)) {
       break;
@@ -2639,6 +2683,7 @@ static GPDFSCENE_Result load_mask(
   }
   state->fill_alpha = state->stroke_alpha = 1;
   state->blend = GSHSCENE_COMPOSITE_SRC_OVER;
+  state->zoom += power_of(map);
   in->foreign = form->foreign;
   for (drawing = form->drawings; drawing; drawing = drawing->next) {
     if (same_inherited(&drawing->inherited, state)) {
@@ -2771,6 +2816,203 @@ static void destroy_masks(Interpreter * in) {
 
 /* `Do`: a form is drawn; an image is marked where it would be; either may be
  * optional content that is off. */
+/* The unit square, which an image covers (8.9.4). */
+static GPDFSCENE_Result unit_square(Interpreter * in) {
+  GSHGEOM_Path * path = NULL;
+  GPDFSCENE_Result result;
+  int i;
+  if (in->square) {
+    return GPDFSCENE_OK;
+  }
+  result = from_geometry(in, gshgeom_path_create(NULL, NULL, 2, &path));
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(
+        in, gshgeom_path_move_to(path, (GSHGEOM_Point){0, 0, 0}));
+  }
+  for (i = 0; i < 3 && result == GPDFSCENE_OK; i++) {
+    result = from_geometry(in,
+        gshgeom_path_line_to(path, (GSHGEOM_Point){i < 2, i > 0, 0}));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(in, gshgeom_path_close(path));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_scene(
+        in, gshscene_store_intern_path(in->store, path, &in->square));
+  }
+  gshgeom_path_destroy(path);
+  return result;
+}
+
+/* Whether an image is smoothed where it is enlarged though it does not ask to
+ * be: one with at least 48 texels to the inch of the page, which is enlarged
+ * little at the sizes pages are read at.  A coarser one is a picture of
+ * squares and stays one (8.9.5.3 leaves this to the reader). */
+static bool fine(const Interpreter * in, const gpdfscene_Image * image) {
+  const State * state = &in->states[in->depth];
+  const Matrix m = multiply(state->ctm, in->page);
+  double across = m.a * m.a + m.b * m.b;
+  double down = m.c * m.c + m.d * m.d;
+  double most = 1.5 * 1.5; /* Points to a texel, squared. */
+  int zoom;
+  for (zoom = state->zoom; zoom > 0; zoom--) {
+    most /= 4;
+  }
+  for (; zoom < 0; zoom++) {
+    most *= 4;
+  }
+  return across <= most * image->width * image->width &&
+      down <= most * image->height * image->height;
+}
+
+/* Fill the unit square with an image: its first row is at the top. */
+static GPDFSCENE_Result draw_image(
+    Interpreter * in, const gpdfscene_Image * image) {
+  State * state = &in->states[in->depth];
+  const double linear[4] = {
+      1.0 / image->width, 0, 0, -1.0 / image->height};
+  const double move[2] = {0, 1};
+  const Masked * held = state->mask;
+  GSHSCENE_Image_Paint placed;
+  GSHSCENE_Paint tint;
+  GSHSCENE_Paint paint;
+  GSHGEOM_Map map;
+  GPDFSCENE_Result result;
+  bool paints = true;
+  bool opened = false;
+
+  if (image->cmyk & GPDFSCENE_CMYK_FORMULA) {
+    note(in, GPDFSCENE_APPROXIMATED_CMYK);
+  }
+  in->report.cmyk |= image->cmyk;
+  if (image->profile_bad) {
+    note(in, GPDFSCENE_APPROXIMATED_PROFILE);
+  }
+  if (image->damaged) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+  }
+  gshscene_image_paint_init(&placed);
+  placed.image = image->image;
+  placed.extend_x = placed.extend_y = GSHSCENE_IMAGE_EXTEND_PAD;
+  placed.magnify = image->interpolate || fine(in, image)
+      ? GSHSCENE_IMAGE_FILTER_LINEAR
+      : GSHSCENE_IMAGE_FILTER_NEAREST;
+  placed.minify = GSHSCENE_IMAGE_FILTER_AREA;
+  result = unit_square(in);
+  if (result == GPDFSCENE_OK && image->stencil) {
+    result = paint_of(in, &state->fill, &tint, &paints);
+    tint.rgba[3] = state->fill_alpha;
+    placed.tint = &tint;
+  }
+  if (result != GPDFSCENE_OK || !paints || !in->square) {
+    return result;
+  }
+  if (gshgeom_map_from_matrix(2, linear, move, &placed.map) != GSHGEOM_OK ||
+      !item_map(in, &map)) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  memset(&paint, 0, sizeof paint);
+  paint.kind = GSHSCENE_PAINT_IMAGE;
+  paint.rgba[3] = image->stencil ? 1 : state->fill_alpha;
+  result = from_scene(in,
+      gshscene_store_intern_image_paint(
+          in->store, &placed, &paint.resource));
+  if (result != GPDFSCENE_OK || !paint.resource) {
+    return result;
+  }
+  /* An image's own soft mask stands in place of the state's (11.6.5.3). */
+  if (image->soft) {
+    state->mask = NULL;
+  }
+  result = open_object(in, state->fill_alpha, &opened);
+  if (result == GPDFSCENE_OK) {
+    result = from_scene(in,
+        gshscene_list_fill(in->list, in->square, &map, GSHGEOM_FILL_NONZERO,
+            &paint, 0, 0.0));
+  }
+  state->mask = held;
+  result = pop_group(in, opened, result);
+  gshscene_resource_release(paint.resource);
+  return result;
+}
+
+/* Read and draw an image; `*drawn` is false for one that is left out.  An
+ * XObject is read once, by its reference. */
+static GPDFSCENE_Result image_at(Interpreter * in, GPDF_Ref ref,
+    const GPDF_Object * object, const GPDF_Object * dictionary,
+    const uint8_t * bytes, size_t length, bool * drawn) {
+  const int outer_intent = in->states[in->depth].intent;
+  gpdfscene_ImageContext context = {in->doc, in->store, in->colors,
+      in->allocator, in->resources, 0};
+  const GPDF_Object * intent = NULL;
+  Loaded_Image * loaded = NULL;
+  gpdfscene_Image image;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  GPDF_Result read =
+      gpdf_doc_dictionary_get(in->doc, dictionary, "Intent", &intent);
+
+  *drawn = false;
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read == GPDF_OK && gpdf_object_type(intent) == GPDF_OBJECT_NAME) {
+    set_intent(in, intent);
+  }
+  context.intent = in->states[in->depth].intent;
+  in->states[in->depth].intent = outer_intent;
+  for (loaded = object ? in->images : NULL; loaded; loaded = loaded->next) {
+    if (loaded->ref.number == ref.number &&
+        loaded->ref.generation == ref.generation &&
+        loaded->intent == context.intent &&
+        loaded->resources == in->resources) {
+      break;
+    }
+  }
+  if (loaded) {
+    image = loaded->image;
+  }
+  else {
+    result = gpdfscene_image_load(
+        &context, object, dictionary, bytes, length, &image);
+  }
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (object && !loaded) {
+    loaded = in->allocator->calloc_fn(in->allocator->ctx, 1, sizeof *loaded);
+    if (!loaded) {
+      gshscene_resource_release(image.image);
+      return GPDFSCENE_ERR_OOM;
+    }
+    loaded->ref = ref;
+    loaded->intent = context.intent;
+    loaded->resources = in->resources;
+    loaded->image = image;
+    loaded->next = in->images;
+    in->images = loaded;
+  }
+  if (image.image) {
+    *drawn = true;
+    result = draw_image(in, &image);
+  }
+  if (!object) {
+    gshscene_resource_release(image.image);
+  }
+  return result;
+}
+
+static void destroy_images(Interpreter * in) {
+  while (in->images) {
+    Loaded_Image * loaded = in->images;
+    in->images = loaded->next;
+    gshscene_resource_release(loaded->image.image);
+    in->allocator->free_fn(in->allocator->ctx, loaded);
+  }
+  gshscene_resource_release(in->square);
+  in->square = NULL;
+}
+
 static GPDFSCENE_Result do_xobject(
     Interpreter * in, const GPDF_Object * name) {
   const GPDF_Object * dictionary = NULL;
@@ -2826,6 +3068,15 @@ static GPDFSCENE_Result do_xobject(
       if (form) {
         return draw_form(in, form, form->matrix);
       }
+    }
+  }
+  if (gpdf_object_type(object) == GPDF_OBJECT_STREAM &&
+      is_name(subtype, "Image") &&
+      gpdf_object_reference(written, &ref) == GPDF_OK && !in->hidden) {
+    bool drawn = false;
+    result = image_at(in, ref, object, object, NULL, 0, &drawn);
+    if (result != GPDFSCENE_OK || drawn) {
+      return result;
     }
   }
   return left_xobject(in, object);
@@ -3030,6 +3281,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     }
     drop_path(in);
     destroy_members(in);
+    destroy_images(in);
     destroy_masks(in);
     destroy_forms(in);
     gpdfscene_colors_destroy(in->colors);

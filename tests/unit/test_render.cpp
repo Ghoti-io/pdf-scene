@@ -2090,3 +2090,207 @@ TEST(Transparency, ABlendSpaceThatIsNotTheTargetsIsReported) {
     EXPECT_TRUE(gpdfscene_report_complete(&l.report));
   }
 }
+
+namespace {
+
+string stream_of(const string & entries, const string & data) {
+  return "<<" + entries + " /Length " + std::to_string(data.size()) +
+      ">>\nstream\n" + data + "\nendstream";
+}
+
+/** A page of 20 by 10 covered by the image `/I`, object 5. */
+string image_page(const string & entries, const string & data,
+    const string & before = "", const std::vector<string> & more = {}) {
+  std::vector<string> objects = {
+      stream_of("/Type /XObject /Subtype /Image " + entries, data)};
+  objects.insert(objects.end(), more.begin(), more.end());
+  return file_with(before + " q 20 0 0 10 0 0 cm /I Do Q",
+      "/XObject <</I 5 0 R>> /ExtGState <</A <</ca 0.5 /CA 1>>>>", objects);
+}
+
+const string RGB2 = "/Width 2 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceRGB /Filter /ASCIIHexDecode ";
+
+} // namespace
+
+TEST(Images, TheFirstRowIsAtTheTopAndSamplesRunAcross) {
+  Loaded l(image_page("/Width 2 /Height 2 /BitsPerComponent 8 "
+                      "/ColorSpace /DeviceRGB /Filter /ASCIIHexDecode",
+      "ff0000 0000ff 000000 ff0000>"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 2), RED);
+  EXPECT_EQ(l.at(14, 2), BLUE);
+  EXPECT_EQ(l.at(4, 7), BLACK);
+  EXPECT_EQ(l.at(14, 7), RED);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Images, SamplesArePackedByBitsAndRowsByBytes) {
+  /* One bit, then four: two rows of three, each row from a new byte. */
+  for (const char * entries : {"/BitsPerComponent 1 /Filter /ASCIIHexDecode",
+           "/BitsPerComponent 4 /Filter /ASCIIHexDecode"}) {
+    const bool one = entries[18] == '1';
+    Loaded l(image_page("/Width 3 /Height 2 /ColorSpace /DeviceGray " +
+            string(entries),
+        one ? "a0 40>" : "f0f0 0f00>"));
+    l.draw();
+    EXPECT_EQ(l.at(2, 2), "ffffffff") << entries;
+    EXPECT_EQ(l.at(9, 2), BLACK) << entries;
+    EXPECT_EQ(l.at(16, 2), "ffffffff") << entries;
+    EXPECT_EQ(l.at(2, 7), BLACK) << entries;
+    EXPECT_EQ(l.at(9, 7), "ffffffff") << entries;
+  }
+}
+
+TEST(Images, DecodeMapsTheSamples) {
+  Loaded l(image_page("/Width 2 /Height 1 /BitsPerComponent 8 "
+                      "/ColorSpace /DeviceGray /Decode [1 0] "
+                      "/Filter /ASCIIHexDecode",
+      "00 ff>"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), "ffffffff");
+  EXPECT_EQ(l.at(14, 5), BLACK);
+}
+
+TEST(Images, AnIndexPicksFromItsTable) {
+  Loaded l(image_page("/Width 2 /Height 1 /BitsPerComponent 8 "
+                      "/ColorSpace [/Indexed /DeviceRGB 1 <ff0000 0000ff>] "
+                      "/Filter /ASCIIHexDecode",
+      "01 00>"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), BLUE);
+  EXPECT_EQ(l.at(14, 5), RED);
+}
+
+TEST(Images, AStencilPaintsTheFillColorWhereItsSamplesAreZero) {
+  for (bool turned : {false, true}) {
+    Loaded l(image_page("/Width 2 /Height 1 /ImageMask true "
+                        "/Filter /ASCIIHexDecode " +
+            string(turned ? "/Decode [1 0]" : ""),
+        "40>", "1 0 0 rg"));
+    l.draw();
+    EXPECT_EQ(l.at(4, 5), turned ? NONE : RED);
+    EXPECT_EQ(l.at(14, 5), turned ? RED : NONE);
+  }
+}
+
+TEST(Images, TheFillsAlphaAppliesToAnImage) {
+  Loaded l(image_page(RGB2, "ff0000 0000ff>", "/A gs"));
+  l.draw();
+  EXPECT_NEAR(alpha_at(l, 4, 5), 128, 1);
+  Loaded stencil(image_page("/Width 1 /Height 1 /ImageMask true "
+                            "/Filter /ASCIIHexDecode",
+      "00>", "/A gs"));
+  stencil.draw();
+  EXPECT_NEAR(alpha_at(stencil, 4, 5), 128, 1);
+}
+
+TEST(Images, ASoftMaskIsItsAlpha) {
+  /* The mask is finer than the image. */
+  Loaded l(image_page(RGB2 + "/SMask 6 0 R", "ff0000 0000ff>", "",
+      {stream_of("/Subtype /Image /Width 4 /Height 1 /BitsPerComponent 8 "
+                 "/ColorSpace /DeviceGray /Filter /ASCIIHexDecode",
+          "ff 00 80 ff>")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), RED);
+  EXPECT_EQ(l.at(7, 5), NONE);
+  EXPECT_NEAR(alpha_at(l, 12, 5), 128, 1);
+  EXPECT_EQ(l.at(17, 5), BLUE);
+}
+
+TEST(Images, AMatteIsTakenBackOut) {
+  /* Red at half over black, as the file holds it. */
+  Loaded l(image_page(RGB2 + "/SMask 6 0 R", "800000 800000>", "",
+      {stream_of("/Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 "
+                 "/ColorSpace /DeviceGray /Matte [0 0 0] "
+                 "/Filter /ASCIIHexDecode",
+          "80 80>")}));
+  l.draw();
+  /* Drawn over nothing: premultiplied red at half is 80, 0, 0. */
+  EXPECT_EQ(l.at(4, 5), "ff000080");
+}
+
+TEST(Images, AnExplicitMaskAndAColorKeyCutOut) {
+  Loaded explicit_mask(image_page(RGB2 + "/Mask 6 0 R", "ff0000 0000ff>", "",
+      {stream_of("/Subtype /Image /Width 2 /Height 1 /ImageMask true "
+                 "/Filter /ASCIIHexDecode",
+          "40>")}));
+  explicit_mask.draw();
+  EXPECT_EQ(explicit_mask.at(4, 5), RED);
+  EXPECT_EQ(explicit_mask.at(14, 5), NONE);
+  Loaded key(image_page(
+      RGB2 + "/Mask [0 10 0 10 250 255]", "ff0000 0000ff>"));
+  key.draw();
+  EXPECT_EQ(key.at(4, 5), RED);
+  EXPECT_EQ(key.at(14, 5), NONE);
+}
+
+TEST(Images, AnInlineImageIsDrawnWithItsShortNames) {
+  Loaded l(file("q 20 0 0 10 0 0 cm "
+                "BI /W 2 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000 0000ff> EI Q"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), RED);
+  EXPECT_EQ(l.at(14, 5), BLUE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+  Loaded index(file("q 20 0 0 10 0 0 cm BI /W 2 /H 1 /BPC 8 "
+                    "/CS [/I /RGB 1 <ff0000 0000ff>] /F /AHx ID 01 00> EI Q"));
+  index.draw();
+  EXPECT_EQ(index.at(4, 5), BLUE);
+  EXPECT_EQ(index.at(14, 5), RED);
+  Loaded stencil(file("1 0 0 rg q 20 0 0 10 0 0 cm "
+                      "BI /W 1 /H 1 /IM true /F /AHx ID 00> EI Q"));
+  stencil.draw();
+  EXPECT_EQ(stencil.at(4, 5), RED);
+}
+
+TEST(Images, OneThatCannotBeReadIsStillMarked) {
+  for (const char * entries : {"/Width 0 /Height 1 /BitsPerComponent 8 "
+                               "/ColorSpace /DeviceGray",
+           "/Width 1 /Height 1 /BitsPerComponent 3 /ColorSpace /DeviceGray",
+           "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray "
+           "/Filter /JPXDecode",
+           "/Width 65536 /Height 65536 /BitsPerComponent 1 "
+           "/ColorSpace /DeviceGray",
+           "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray "
+           "/Filter /DCTDecode"}) {
+    Loaded l(image_page(entries, "x"));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK) << entries;
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_IMAGE), 1u) << entries;
+  }
+}
+
+TEST(Images, DataThatStopsEarlyIsReportedAndDrawn) {
+  Loaded l(image_page(RGB2, "ff0000>"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), RED);
+  EXPECT_EQ(l.at(14, 5), BLACK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+}
+
+TEST(Images, AFineImageIsSmoothedAndACoarseOneIsNot) {
+  /* Two texels of black and white over 20 points, then over 2: and the same
+   * through a form that shrinks what it draws. */
+  const string data = "00 ff>";
+  const string entries = "/Width 2 /Height 1 /BitsPerComponent 8 "
+                         "/ColorSpace /DeviceGray /Filter /ASCIIHexDecode";
+  Loaded coarse(image_page(entries, data));
+  coarse.draw("", 4);
+  EXPECT_EQ(coarse.at(38, 20), BLACK);
+  EXPECT_EQ(coarse.at(41, 20), "ffffffff");
+  Loaded asked(image_page(entries + " /Interpolate true", data));
+  asked.draw("", 4);
+  EXPECT_NE(asked.at(38, 20), BLACK);
+  Loaded small(file("q 3 0 0 1.5 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /G /F /AHx "
+                    "ID 00 ff> EI Q"));
+  small.draw("", 8);
+  EXPECT_NE(small.at(11, 74), BLACK);
+  EXPECT_NE(small.at(11, 74), "ffffffff");
+  Loaded shrunk(file_with("/F Do", "/XObject <</F 5 0 R>>",
+      {"<</Type /XObject /Subtype /Form /BBox [0 0 200 100] "
+       "/Matrix [0.1 0 0 0.1 0 0] /Length 66>>\nstream\n"
+       "q 30 0 0 15 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /G /F /AHx "
+       "ID 00 ff> EI Q\nendstream"}));
+  shrunk.draw("", 8);
+  EXPECT_NE(shrunk.at(11, 74), BLACK);
+  EXPECT_NE(shrunk.at(11, 74), "ffffffff");
+}

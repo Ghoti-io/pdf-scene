@@ -1096,5 +1096,131 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "image-rows-not-padded",
+    "file": "image/image.c",
+    "find": "plane->stride = ((size_t)plane->width * components * bits + 7) / 8;",
+    "replace": "plane->stride = (size_t)plane->width * components * bits / 8;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-bits-from-low-end",
+    "file": "image/image.c",
+    "find": "(8 - plane->bits - at * plane->bits % 8) &",
+    "replace": "(at * plane->bits % 8) &",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-decode-ignored",
+    "file": "image/image.c",
+    "find": "gpdf_array_count(array) == 2 * (size_t)count) {",
+    "replace": "gpdf_array_count(array) == 2 * (size_t)count && 0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-stencil-turned",
+    "file": "image/image.c",
+    "find": "sample(&plane, x, y, 0) == (decode[0] > decode[1]) ? 255 : 0;",
+    "replace": "sample(&plane, x, y, 0) != (decode[0] > decode[1]) ? 255 : 0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-matte-kept",
+    "file": "image/image.c",
+    "find": "if (mask->matted && alpha) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-key-ignored",
+    "file": "image/image.c",
+    "find": "alpha = 0;\n      }\n      local.used",
+    "replace": "alpha = alpha;\n      }\n      local.used",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-mask-not-resampled",
+    "file": "image/image.c",
+    "find": "width = mask.plane.width > width ? mask.plane.width : width;",
+    "replace": "width = width;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-short-data-silent",
+    "file": "image/image.c",
+    "find": "out->damaged = plane.length < plane.stride * plane.height;",
+    "replace": "out->damaged = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-upside-down",
+    "file": "render/render.c",
+    "find": "1.0 / image->width, 0, 0, -1.0 / image->height};\n  const double move[2] = {0, 1};",
+    "replace": "1.0 / image->width, 0, 0, 1.0 / image->height};\n  const double move[2] = {0, 0};",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-alpha-ignored",
+    "file": "render/render.c",
+    "find": "paint.rgba[3] = image->stencil ? 1 : state->fill_alpha;",
+    "replace": "paint.rgba[3] = 1;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-stencil-alpha-ignored",
+    "file": "render/render.c",
+    "find": "tint.rgba[3] = state->fill_alpha;",
+    "replace": "tint.rgba[3] = 1;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-never-smoothed",
+    "file": "render/render.c",
+    "find": "image->interpolate || fine(in, image)",
+    "replace": "image->interpolate",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-always-smoothed",
+    "file": "render/render.c",
+    "find": "image->interpolate || fine(in, image)",
+    "replace": "1",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-zoom-ignored",
+    "file": "render/render.c",
+    "find": "state->zoom += power_of(m);",
+    "replace": "(void)power_of;",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

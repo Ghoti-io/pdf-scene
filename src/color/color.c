@@ -112,6 +112,17 @@ void gpdfscene_space_clamp(const gpdfscene_Space * space, double * values) {
   }
 }
 
+void gpdfscene_space_decode(const gpdfscene_Space * space, size_t component,
+    unsigned bits, double * low, double * high) {
+  if (space->kind == KIND_INDEXED) {
+    *low = 0;
+    *high = (double)((1u << bits) - 1u);
+    return;
+  }
+  *low = space->range[2 * component];
+  *high = space->range[2 * component + 1];
+}
+
 void gpdfscene_space_initial(const gpdfscene_Space * space, double * values) {
   size_t i;
   for (i = 0; i < space->components; i++) {

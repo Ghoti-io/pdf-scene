@@ -74,6 +74,11 @@ GPDFSCENE_Result gpdfscene_colors_space(gpdfscene_Colors * colors,
 
 size_t gpdfscene_space_components(const gpdfscene_Space * space);
 
+/** What a sample of an image of `bits` bits runs from and to where the image
+ * states no `Decode` (table 90). */
+void gpdfscene_space_decode(const gpdfscene_Space * space, size_t component,
+    unsigned bits, double * low, double * high);
+
 /** The color a space starts with (ISO 32000-1 8.6.8). */
 void gpdfscene_space_initial(const gpdfscene_Space * space, double * values);
 

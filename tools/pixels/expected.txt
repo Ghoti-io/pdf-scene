@@ -19,3 +19,13 @@ perf_text_cff_embedded_variants.pdf	0	Small text: the same glyphs, edges weighed
 perf_text_cid_truetype.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 perf_text_cmap_mixed.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 knockout_smask.pdf	0	A masked object in a knockout group: the mask is opacity, not shape (ISO 32000-1 11.4), as Ghostscript draws it; PDFium lets what is under it through.
+160F-2019.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
+bug1799927.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
+pdfjs_wikipedia.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
+issue9972-1.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
+issue9972-2.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
+issue9972-3.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
+chrome-text-selection-markedContent.pdf	0	Text held as one-bit images, shrunk: ours averages, theirs sample apart.
+perf_images_inline.pdf	0	Small images of noise, enlarged: a pixel of placement changes what each pixel holds.
+perf_images_stencil_masks.pdf	0	Small stencils: edges weighed differently; the shapes agree.
+perf_text_type3_bitmap.pdf	0	Glyphs that are tiny bitmaps: resampled apart; the shapes agree.

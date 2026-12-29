@@ -218,7 +218,23 @@ A transfer function is sampled at 256 points.
 The waist blends in the target's space.  Where a group states a space of four
 components, what composites in it is reported approximated.
 
-Not yet drawn, and reported: fonts that are not embedded where no stand-in is
+## Images
+
+XObjects and inline images become images of the store: eight bits a sample in
+the target's space, converted through the color space, with `Decode`, an
+index, and a soft mask, matte, explicit mask or color key applied.  A stencil
+is an alpha-only image painted with the fill color.  An image is shrunk by
+averaging.  It is enlarged smoothly where it says `Interpolate`, or has at
+least 48 texels to the inch of the page; a coarser one keeps hard edges.
+PDFium, Poppler and MuPDF smooth a moderate enlargement whatever the file
+says and Ghostscript does not; 8.9.5.3 leaves it to the reader.  An XObject is
+read once for each intent and resource dictionary it is drawn with.
+
+An image of more than 2^26 pixels is not drawn.  A JPEG is read by `image`.
+
+Not yet drawn, and reported: CCITT, JBIG2 and JPEG 2000 images, a JPEG whose
+`ColorTransform` differs from its default with no Adobe marker to settle it,
+fonts that are not embedded where no stand-in is
 given, composite ones among them, and the other predefined CMaps.
 
 ## Testing
