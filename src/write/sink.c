@@ -88,6 +88,7 @@ typedef struct {
   GPDF_Ref ref;
   /* How much of a gradient's line it covers, in lengths of its stops. */
   double from, to;
+  const GPDF_Object * soft; /* The soft mask of stops that show through. */
 } Gpdfw_Shading;
 
 typedef struct {
@@ -802,7 +803,14 @@ typedef struct {
   bool pattern; /* A color of its own: `map` is not used. */
   GSHGEOM_Map square;     /* An image's unit square, to its texels. */
   const double * stencil; /* The color a stencil takes, or NULL. */
+  const GPDF_Object * soft; /* A gradient's alpha as a soft mask, or NULL. */
 } Shade;
+
+/* The number a gradient's soft mask keys a state by: none that a group's can
+ * have, those counting up from 1. */
+static size_t soft_key(const Shade * shade) {
+  return SIZE_MAX - shade->index;
+}
 
 static GSHSCENE_Result real_array(Gpdfw_Document * document,
     const double * values, size_t count, const GPDF_Object ** out) {
@@ -821,7 +829,7 @@ static GSHSCENE_Result real_array(Gpdfw_Document * document,
 
 /* The straight run from one color to another over [0, 1]. */
 static GSHSCENE_Result ramp(Gpdfw_Document * document, const double * from,
-    const double * to, const GPDF_Object ** out) {
+    const double * to, size_t channels, const GPDF_Object ** out) {
   static const char * const keys[5] = {
       "FunctionType", "Domain", "N", "C0", "C1"};
   static const double unit[2] = {0, 1};
@@ -836,10 +844,10 @@ static GSHSCENE_Result ramp(Gpdfw_Document * document, const double * from,
         gpdfw_result(gpdf_object_new_integer(document->arena, 1, &values[2]));
   }
   if (result == GSHSCENE_OK) {
-    result = real_array(document, from, 3, &values[3]);
+    result = real_array(document, from, channels, &values[3]);
   }
   if (result == GSHSCENE_OK) {
-    result = real_array(document, to, 3, &values[4]);
+    result = real_array(document, to, channels, &values[4]);
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_dictionary(document, keys, values, 5, out);
@@ -847,14 +855,24 @@ static GSHSCENE_Result ramp(Gpdfw_Document * document, const double * from,
   return result;
 }
 
+/* The most functions one shading's color line is made of, which is what this
+ * library's reader takes. */
+#define MOST_FUNCTIONS 256
+
+/* How many functions color_line() makes of `count` colors. */
+static size_t functions_of(size_t count) {
+  return count > 2 ? count : 1;
+}
+
 /* The function of a color line whose offsets are `at`, from 0 to 1, with
- * three channels to a color: one ramp, or several stitched. */
+ * `channels` to a color: one ramp, or several stitched. */
 static GSHSCENE_Result color_line(Gpdfw_Run * run, const double * at,
-    const double * colors, size_t count, const GPDF_Object ** out) {
+    const double * colors, size_t channels, size_t count,
+    const GPDF_Object ** out) {
   Gpdfw_Document * document = run->document;
   const GPDF_Allocator * a = &run->sink->allocator;
   if (count == 2) {
-    return ramp(document, colors, colors + 3, out);
+    return ramp(document, colors, colors + channels, channels, out);
   }
   const size_t parts = count - 1;
   const GPDF_Object ** functions =
@@ -867,7 +885,8 @@ static GSHSCENE_Result color_line(Gpdfw_Run * run, const double * at,
   GSHSCENE_Result result = GSHSCENE_OK;
   double last = 0;
   for (size_t i = 0; result == GSHSCENE_OK && i < parts; i++) {
-    result = ramp(document, colors + 3 * i, colors + 3 * i + 3, &functions[i]);
+    result = ramp(document, colors + channels * i,
+        colors + channels * (i + 1), channels, &functions[i]);
     if (result == GSHSCENE_OK) {
       result = gpdfw_result(
           gpdf_object_new_integer(document->arena, 0, &encode[2 * i]));
@@ -930,6 +949,7 @@ static GSHSCENE_Result keep_shading(Gpdfw_Run * run,
   run->shadings[run->shading_count].paint = paint;
   run->shadings[run->shading_count].from = 0;
   run->shadings[run->shading_count].to = 0;
+  run->shadings[run->shading_count].soft = NULL;
   out->index = (uint32_t)run->shading_count++;
   return set_add(run, &top(run)->shadings, out->index);
 }
@@ -981,6 +1001,9 @@ static GSHSCENE_Result mesh_shading_of(
   const size_t points = gshscene_mesh_points(mesh.kind);
   const size_t corners = gshscene_mesh_corners(mesh.kind);
   const bool line = mesh.stop_count != 0;
+  if (line && functions_of(mesh.stop_count + 2) > MOST_FUNCTIONS) {
+    return GSHSCENE_ERR_REFUSED;
+  }
   const size_t channels = line ? 1 : 3;
   double low[2] = {mesh.points[0], mesh.points[1]};
   double high[2] = {mesh.points[0], mesh.points[1]};
@@ -1085,7 +1108,7 @@ static GSHSCENE_Result mesh_shading_of(
       }
     }
     if (result == GSHSCENE_OK) {
-      result = color_line(run, offsets, colors, count, &values[6]);
+      result = color_line(run, offsets, colors, 3, count, &values[6]);
     }
   }
   const int numbers[5] = {triangles ? 4
@@ -1134,9 +1157,6 @@ static GSHSCENE_Result mesh_shading_of(
   }
   return keep_shading(run, paint->resource, stream, out);
 }
-
-/* The most copies of a color line one shading is made of. */
-#define MOST_COPIES 1024
 
 static bool repeats(uint32_t extend) {
   return extend == GSHSCENE_EXTEND_REPEAT || extend == GSHSCENE_EXTEND_REFLECT;
@@ -1209,7 +1229,7 @@ static bool reach(const GSHSCENE_Gradient * gradient, const GSHGEOM_Path * path,
   if (repeats(gradient->extend_end)) {
     *to = high > 1 ? high : 1;
   }
-  return *to - *from <= MOST_COPIES;
+  return *to - *from <= MOST_FUNCTIONS;
 }
 
 /* The color line run over `[from, to]` of its own length: a copy to each
@@ -1284,11 +1304,128 @@ static GSHSCENE_Result copies(Gpdfw_Run * run,
   return result;
 }
 
+/* An axial or radial shading dictionary. */
+static GSHSCENE_Result axial(Gpdfw_Run * run,
+    const GSHSCENE_Gradient * gradient, const double coords[6],
+    const char * space, const GPDF_Object * function,
+    const GPDF_Object ** out) {
+  Gpdfw_Document * document = run->document;
+  const bool radial = gradient->kind == GSHSCENE_GRADIENT_RADIAL;
+  static const char * const keys[5] = {
+      "ShadingType", "ColorSpace", "Coords", "Extend", "Function"};
+  const GPDF_Object * values[5] = {0};
+  values[4] = function;
+  GSHSCENE_Result result = gpdfw_result(gpdf_object_new_integer(
+      document->arena, radial ? 3 : 2, &values[0]));
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, space, &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = real_array(document, coords, radial ? 6 : 4, &values[2]);
+  }
+  const GPDF_Object * ends[2];
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_boolean(document->arena,
+        gradient->extend_start != GSHSCENE_EXTEND_NONE, &ends[0]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_boolean(document->arena,
+        gradient->extend_end != GSHSCENE_EXTEND_NONE, &ends[1]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, ends, 2, &values[3]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, 5, out);
+  }
+  return result;
+}
+
+/* The soft mask that is a gray shading's picture: a form that paints nothing
+ * but it, in the space the shading is painted in. */
+static GSHSCENE_Result shading_mask(
+    Gpdfw_Run * run, const GPDF_Object * shading, const GPDF_Object ** out) {
+  Gpdfw_Document * document = run->document;
+  GPDF_Ref ref;
+  GSHSCENE_Result result =
+      gpdfw_result(gpdf_doc_add(document->doc, shading, &ref));
+  const GPDF_Object * named_one[1] = {0};
+  static const char * const name[1] = {"A"};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_reference(document->arena, ref, &named_one[0]));
+  }
+  const GPDF_Object * shadings[1] = {0};
+  static const char * const kind[1] = {"Shading"};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, name, named_one, 1, &shadings[0]);
+  }
+  static const char * const keys[5] = {
+      "Type", "Subtype", "BBox", "Resources", "Group"};
+  const GPDF_Object * values[5] = {0};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, kind, shadings, 1, &values[3]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "XObject", &values[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Form", &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_box(document, -FAR, -FAR, FAR, FAR, &values[2]);
+  }
+  static const char * const group_keys[2] = {"S", "CS"};
+  const GPDF_Object * group[2] = {0};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Transparency", &group[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "DeviceGray", &group[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, group_keys, group, 2, &values[4]);
+  }
+  const GPDF_Object * dictionary = NULL;
+  const GPDF_Object * stream = NULL;
+  static const unsigned char paint[] = "/A sh\n";
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, 5, &dictionary);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_stream(
+        document->arena, dictionary, paint, sizeof paint - 1, &stream));
+  }
+  GPDF_Ref form;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(document->doc, stream, &form));
+  }
+  static const char * const mask_keys[3] = {"Type", "S", "G"};
+  const GPDF_Object * mask[3] = {0};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Mask", &mask[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Luminosity", &mask[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_reference(document->arena, form, &mask[2]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, mask_keys, mask, 3, out);
+  }
+  return result;
+}
+
 /* The shading of a gradient paint over what is within `margin` of `path`; a
  * negative margin is one not known.  ::GSHSCENE_ERR_REFUSED for one a shading
- * does not say: a stop that is not opaque, a sweep, isolines at a slant,
- * colors interpolated elsewhere than in sRGB, a line of no length, and ends
- * that repeat past reach(). */
+ * does not say: a sweep, isolines at a slant, colors interpolated elsewhere
+ * than in sRGB, stops of different alphas interpolated premultiplied, a line
+ * of no length, ends that repeat past reach(), and more stops and copies than a
+ * reader takes.  Stops that show through
+ * are a second shading, of their alphas, set as a soft mask. */
 static GSHSCENE_Result shading_of(Gpdfw_Run * run,
     const GSHSCENE_Paint * paint, const GSHGEOM_Path * path, double margin,
     Shade * out) {
@@ -1312,12 +1449,15 @@ static GSHSCENE_Result shading_of(Gpdfw_Run * run,
   GSHSCENE_Result result = GSHSCENE_OK;
   const GPDF_Allocator * a = &run->sink->allocator;
   const size_t count = gradient.stop_count;
-  /* The offsets, then the colors. */
-  double * at = a->malloc_fn(a->ctx, 4 * (count + 1) * sizeof *at);
+  /* The offsets, then the colors, then the alphas. */
+  double * at = a->malloc_fn(a->ctx, 5 * (count + 1) * sizeof *at);
   if (!at) {
     return GSHSCENE_ERR_OOM;
   }
   double * colors = at + count + 1;
+  double * alphas = colors + 3 * (count + 1);
+  bool translucent = false;
+  bool even = true;
   const double first = gradient.stops[0].offset;
   const double span = gradient.stops[count - 1].offset - first;
   if (count > 1 && !(span > 0)) {
@@ -1331,29 +1471,43 @@ static GSHSCENE_Result shading_of(Gpdfw_Run * run,
       !reach(&gradient, path, margin, first, span, &low, &high)) {
     result = GSHSCENE_ERR_REFUSED;
   }
+  /* The stitching of the copies, and the color line each one is. */
+  if (result == GSHSCENE_OK &&
+      (repeated ? 1 +
+                  (size_t)(gmath_ceil(high) - gmath_floor(low)) *
+                      functions_of(count)
+                : functions_of(count)) > MOST_FUNCTIONS) {
+    result = GSHSCENE_ERR_REFUSED;
+  }
   for (size_t i = 0; result == GSHSCENE_OK && i < run->shading_count; i++) {
     if (run->shadings[i].paint == paint->resource &&
         run->shadings[i].from == low && run->shadings[i].to == high) {
       a->free_fn(a->ctx, at);
       out->index = (uint32_t)i;
+      out->soft = run->shadings[i].soft;
       return set_add(run, &top(run)->shadings, out->index);
     }
   }
   for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
     double rgba[4];
     result = paint_rgba(run, &gradient.stops[i].color, rgba);
-    if (result == GSHSCENE_OK && rgba[3] < 1.0) {
-      result = GSHSCENE_ERR_REFUSED;
-    }
-    else if (result == GSHSCENE_OK) {
+    if (result == GSHSCENE_OK) {
+      alphas[i] = rgba[3];
+      translucent = translucent || rgba[3] < 1.0;
+      even = even && rgba[3] == alphas[0];
       memcpy(&colors[3 * i], rgba, 3 * sizeof *rgba);
       at[i] = count > 1 ? (gradient.stops[i].offset - first) / span : 0;
     }
+  }
+  /* A shading blends colors as they are, not weighted by their alphas. */
+  if (result == GSHSCENE_OK && gradient.premultiplied && !even) {
+    result = GSHSCENE_ERR_REFUSED;
   }
   size_t stops = count;
   if (result == GSHSCENE_OK && count == 1) {
     memcpy(&colors[3], colors, 3 * sizeof *colors);
     at[1] = 1;
+    alphas[1] = alphas[0];
     stops = 2;
   }
   /* A shading runs over its whole line, so the line is cut to the stops'. */
@@ -1386,42 +1540,31 @@ static GSHSCENE_Result shading_of(Gpdfw_Run * run,
     }
   }
 
-  Gpdfw_Document * document = run->document;
-  static const char * const keys[5] = {
-      "ShadingType", "ColorSpace", "Coords", "Extend", "Function"};
-  const GPDF_Object * values[5] = {0};
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_result(gpdf_object_new_integer(
-        document->arena, radial ? 3 : 2, &values[0]));
-  }
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_name(document, "DeviceRGB", &values[1]);
-  }
-  if (result == GSHSCENE_OK) {
-    result = real_array(document, coords, radial ? 6 : 4, &values[2]);
-  }
-  if (result == GSHSCENE_OK) {
-    const GPDF_Object * ends[2];
-    result = gpdfw_result(gpdf_object_new_boolean(document->arena,
-        gradient.extend_start != GSHSCENE_EXTEND_NONE, &ends[0]));
-    if (result == GSHSCENE_OK) {
-      result = gpdfw_result(gpdf_object_new_boolean(document->arena,
-          gradient.extend_end != GSHSCENE_EXTEND_NONE, &ends[1]));
-    }
-    if (result == GSHSCENE_OK) {
-      result = gpdfw_result(
-          gpdf_object_new_array(document->arena, ends, 2, &values[3]));
-    }
-  }
-  if (result == GSHSCENE_OK) {
-    result = color_line(run, at, colors, stops, &values[4]);
-  }
-  if (result == GSHSCENE_OK && repeated) {
-    result = copies(run, &gradient, low, high, values[4], &values[4]);
-  }
+  const GPDF_Object * function = NULL;
   const GPDF_Object * dictionary = NULL;
   if (result == GSHSCENE_OK) {
-    result = gpdfw_dictionary(document, keys, values, 5, &dictionary);
+    result = color_line(run, at, colors, 3, stops, &function);
+  }
+  if (result == GSHSCENE_OK && repeated) {
+    result = copies(run, &gradient, low, high, function, &function);
+  }
+  if (result == GSHSCENE_OK) {
+    result =
+        axial(run, &gradient, coords, "DeviceRGB", function, &dictionary);
+  }
+  const GPDF_Object * soft = NULL;
+  if (result == GSHSCENE_OK && translucent) {
+    const GPDF_Object * gray = NULL;
+    result = color_line(run, at, alphas, 1, stops, &function);
+    if (result == GSHSCENE_OK && repeated) {
+      result = copies(run, &gradient, low, high, function, &function);
+    }
+    if (result == GSHSCENE_OK) {
+      result = axial(run, &gradient, coords, "DeviceGray", function, &gray);
+    }
+    if (result == GSHSCENE_OK) {
+      result = shading_mask(run, gray, &soft);
+    }
   }
   a->free_fn(a->ctx, at);
   if (result != GSHSCENE_OK) {
@@ -1431,6 +1574,8 @@ static GSHSCENE_Result shading_of(Gpdfw_Run * run,
   if (result == GSHSCENE_OK) {
     run->shadings[out->index].from = low;
     run->shadings[out->index].to = high;
+    run->shadings[out->index].soft = soft;
+    out->soft = soft;
   }
   return result;
 }
@@ -1565,6 +1710,11 @@ static GSHSCENE_Result fill_path(Gpdfw_Run * run, const GSHGEOM_Path * path,
         rule == GSHGEOM_FILL_EVEN_ODD ? "W* n\n" : "W n\n");
     gpdfw_matrix(content(run), shade_map);
     gpdfw_matrix(content(run), &shade->map);
+    if (shade->soft) {
+      /* The mask's form is painted where this state is set. */
+      result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER,
+          soft_key(shade), shade->soft);
+    }
     if (shade->image) {
       gpdfw_matrix(content(run), &shade->square);
       if (shade->stencil) {
@@ -2149,6 +2299,11 @@ static GSHSCENE_Result stroke_outline(Gpdfw_Run * run,
     return GSHSCENE_OK;
   }
   int clipped = aligned && clip && gshgeom_path_element_count(aligned);
+  if (clipped && shade && shade->soft) {
+    /* Two parts of one region, each with the mask, would fall twice. */
+    gshgeom_stroke_curves_destroy(outline);
+    return GSHSCENE_ERR_REFUSED;
+  }
   if (clipped && complement && rule != GSHGEOM_FILL_EVEN_ODD) {
     /* PDF clips to the inside of a path, and outside of it is stated only by
      * even-odd. */

@@ -120,13 +120,17 @@ is in them, and `make write-check` compares them in three other renderers, one
 pixel of tolerance at edges. The differences left are how each smooths an edge.
 
 A linear or radial gradient is written as an axial or radial shading, painted
-through the outline as a clip, where its stops are opaque and its colors
-interpolated in sRGB. The shading's line is cut to run from the first stop to
+through the outline as a clip, where its colors are interpolated in sRGB. Stops
+that show through are a second shading, of their alphas in gray, set as a
+luminosity soft mask around the first; not where they are interpolated
+premultiplied between alphas that differ, nor on a stroke aligned inside or
+outside its path. The shading's line is cut to run from the first stop to
 the last. An end that repeats or reflects is written by running the line on
 across the outline's bounds, its function a copy of the color line to each
 length, turned about where it reflects. That is not done, and the gradient
 refused, for circles of which neither holds the other, a stroke whose width is
-in device units, and more than 1024 copies. A gradient that says anything else
+in device units, and a color line that would take more than 256 functions with
+its copies, which is what a reader takes of one. A gradient that says anything else
 is refused.
 
 An image paint is written as an image: the samples of its window, at 8 bits or

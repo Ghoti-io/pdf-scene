@@ -833,6 +833,86 @@ TEST(Write, GradientsThatRepeatAreCopiedAcrossWhatTheyFill) {
   EXPECT_EQ(refused, 3u);
 }
 
+TEST(Write, AColorLineOfMoreFunctionsThanAReaderTakesIsNotWritten) {
+  const std::vector<std::array<double, 4>> two = {
+      {0, 1, 0, 0}, {1, 0, 0, 1}};
+  /* 255 copies of one ramp and their stitching are 256 functions. */
+  for (const int copies : {255, 256}) {
+    Scene s;
+    s.fill(s.box(0, 0, copies / 8.0, 5),
+        graded(s, axis(0, 0, 0.125, 0, GSHSCENE_EXTEND_PAD,
+                      GSHSCENE_EXTEND_REPEAT),
+            two));
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    size_t refused = 9;
+    const string pdf = write(s.list, &refused);
+    EXPECT_EQ(refused, copies > 255 ? 1u : 0u) << copies;
+    read_back(pdf);
+  }
+  /* The same of stops alone. */
+  for (const int count : {256, 257}) {
+    Scene s;
+    std::vector<std::array<double, 4>> many(static_cast<size_t>(count));
+    for (int i = 0; i < count; i++) {
+      many[static_cast<size_t>(i)] = {
+          double(i) / (count - 1), 0, double(i & 1), 0};
+    }
+    s.fill(s.box(0, 0, 40, 5), graded(s, axis(0, 0, 40, 0), many));
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    size_t refused = 9;
+    const string pdf = write(s.list, &refused);
+    EXPECT_EQ(refused, count > 256 ? 1u : 0u) << count;
+    read_back(pdf);
+  }
+}
+
+TEST(Write, StopsThatShowThroughAreASoftMask) {
+  Scene s;
+  s.fill(s.box(0, 0, 44, 30), rgba(0, 0.5, 0));
+  const std::vector<std::array<double, 4>> three = {
+      {0, 1, 0, 0}, {0.5, 1, 1, 0}, {1, 0, 0, 1}};
+  /* The middle stop shows half of what is under it. */
+  GSHSCENE_Gradient g = axis(6, 0, 38, 0);
+  std::vector<GSHSCENE_Gradient_Stop> made(3);
+  for (size_t i = 0; i < 3; i++) {
+    made[i] = {};
+    made[i].offset = three[i][0];
+    made[i].color = rgba(three[i][1], three[i][2], three[i][3], i == 1 ? 0.25 : 1);
+  }
+  g.stops = made.data();
+  g.stop_count = made.size();
+  const GSHSCENE_Resource * r = nullptr;
+  ASSERT_EQ(gshscene_store_intern_gradient(s.store, &g, &r), GSHSCENE_OK);
+  s.held.push_back(r);
+  GSHSCENE_Paint paint = {};
+  paint.kind = GSHSCENE_PAINT_GRADIENT;
+  paint.resource = r;
+  paint.rgba[3] = 1;
+  s.fill(s.box(2, 2, 40, 10), paint);
+  /* All alike, and the whole paint translucent over that. */
+  s.fill(s.box(2, 16, 40, 10), graded(s, axis(6, 0, 38, 0), three, 0.5, 0.5));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_TRUE(has(pdf, "/SMask"));
+  EXPECT_TRUE(has(pdf, "/DeviceGray"));
+  dump("gradients-translucent", pdf, draw(s.list));
+
+  /* Premultiplied between alphas that differ is another blend. */
+  Scene bad;
+  GSHSCENE_Gradient p = g;
+  p.premultiplied = 1;
+  const GSHSCENE_Resource * q = nullptr;
+  ASSERT_EQ(gshscene_store_intern_gradient(bad.store, &p, &q), GSHSCENE_OK);
+  bad.held.push_back(q);
+  paint.resource = q;
+  bad.fill(bad.box(2, 2, 40, 10), paint);
+  ASSERT_EQ(gshscene_list_close(bad.list), GSHSCENE_OK);
+  write(bad.list, &refused);
+  EXPECT_EQ(refused, 1u);
+}
+
 TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
   Scene s;
   s.stroke(s.path([](GSHGEOM_Path * p) {
@@ -847,12 +927,11 @@ TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
   EXPECT_EQ(refused, 0u);
   dump("gradient-stroke", pdf, draw(s.list));
 
-  /* A stop that shows what is under it, a sweep over no length, and
-   * circles that would have to be smaller than nothing. */
+  /* Stops in no length, and circles that would have to be smaller than
+   * nothing. */
   Scene bad;
   const std::vector<std::array<double, 4>> two = {
       {0, 1, 0, 0}, {1, 0, 0, 1}};
-  bad.fill(bad.box(0, 0, 5, 5), graded(bad, axis(0, 0, 5, 0), two, 1.0, 0.5));
   bad.fill(bad.box(6, 0, 5, 5),
       graded(bad, axis(0, 0, 5, 0), {{0.5, 1, 0, 0}, {0.5, 0, 0, 1}}));
   bad.fill(bad.box(12, 0, 5, 5),
@@ -860,7 +939,7 @@ TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
           {{-1, 1, 0, 0}, {1, 0, 0, 1}}));
   ASSERT_EQ(gshscene_list_close(bad.list), GSHSCENE_OK);
   write(bad.list, &refused);
-  EXPECT_EQ(refused, 3u);
+  EXPECT_EQ(refused, 2u);
 }
 
 GIMG_Pixel_Format rgb_format() {
@@ -1111,12 +1190,13 @@ TEST(Write, APatternThatDoesNotTileIsNotWritten) {
   const GSHSCENE_Resource * one = s.picture([](Scene & inner) {
     inner.fill(inner.box(0, 0, 3, 3), rgba(1, 0, 0));
   });
-  /* A tile with a stop that shows what is under it, and a pattern that runs
-   * one way. */
+  /* A tile with a gradient no shading says, and a pattern that runs one
+   * way. */
   const GSHSCENE_Resource * unsaid = s.picture([](Scene & inner) {
+    GSHSCENE_Gradient slant = axis(0, 0, 3, 0);
+    slant.d[0] = slant.d[1] = 1;
     inner.fill(inner.box(0, 0, 3, 3),
-        graded(inner, axis(0, 0, 3, 0), {{0, 1, 0, 0}, {1, 0, 0, 1}}, 1.0,
-            0.5));
+        graded(inner, slant, {{0, 1, 0, 0}, {1, 0, 0, 1}}));
     inner.fill(inner.box(3, 0, 3, 3), rgba(0, 0, 0));
   });
   s.fill(s.box(0, 0, 12, 8), tiled(s, unsaid, 6, 6, move(0, 0)));

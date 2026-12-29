@@ -2043,15 +2043,6 @@
     ]
   },
   {
-    "id": "write-gradient-stop-alpha-ignored",
-    "file": "write/sink.c",
-    "find": "if (result == GSHSCENE_OK && rgba[3] < 1.0) {\n      result = GSHSCENE_ERR_REFUSED;",
-    "replace": "if (result == GSHSCENE_OK && rgba[3] < 0.0) {\n      result = GSHSCENE_ERR_REFUSED;",
-    "tests": [
-      "testWrite"
-    ]
-  },
-  {
     "id": "write-image-edge-ignored",
     "file": "write/sink.c",
     "find": "!on_image(path, &image.map, image.window))) {",
@@ -2200,6 +2191,33 @@
     "find": "      in = 1 - in;\n      past = 1 - past;\n",
     "replace": "      in = 1 * in;\n",
     "file": "write/sink.c",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-alpha-unmasked",
+    "find": "      translucent = translucent || rgba[3] < 1.0;\n",
+    "replace": "",
+    "file": "write/sink.c",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-premultiplied-blended",
+    "find": "  if (result == GSHSCENE_OK && gradient.premultiplied && !even) {\n",
+    "replace": "  if (result == GSHSCENE_OK && gradient.premultiplied && !even && !count) {\n",
+    "file": "write/sink.c",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-color-line-unbounded",
+    "file": "write/sink.c",
+    "find": "                : functions_of(count)) > MOST_FUNCTIONS) {\n",
+    "replace": "                : functions_of(count)) > 100 * MOST_FUNCTIONS) {\n",
     "tests": [
       "testWrite"
     ]
