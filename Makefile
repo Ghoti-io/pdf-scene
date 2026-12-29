@@ -244,7 +244,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # check-symbols is right to reject in a shipping library.
 PLANT_JOBS ?= 4
 
-TEST_GATES ?= check-symbols check-aliasing check-stamps check-arch-flags check-fp-contract check-edges check-writer-edges check-libm check-no-x87 check-no-io check-gates check-planted check-score fuzz-replay run-examples check-sanitizer-build
+TEST_GATES ?= check-symbols check-aliasing check-stamps check-arch-flags check-fp-contract check-edges check-writer-edges check-libm check-no-x87 check-no-io check-gates check-planted check-score check-cmaps fuzz-replay run-examples check-sanitizer-build
 
 VALGRIND_FLAGS := --leak-check=full --show-leak-kinds=definite,indirect,possible --track-origins=yes --error-exitcode=1
 
@@ -515,6 +515,15 @@ pixels-check: ## Compare what `make pixels` drew with PDFium
 	$(ORACLE_ENGINE) run --rm --init --network=none $(ORACLE_RUN_FLAGS) -v "$(CURDIR):$(CURDIR):z" \
 		-v "$(abspath $(CORPUS_DIR)):$(abspath $(CORPUS_DIR)):z" -w "$(CURDIR)" $(PIXELS_IMAGE) \
 		python3 -I tools/pixels/compare.py $(PIXELS_DIR) tools/pixels/expected.txt
+
+CMAPS_PROBE := $(APP_DIR)/cmaps/probe$(EXE_EXTENSION)
+
+$(CMAPS_PROBE): tools/cmaps/probe.c $(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INCLUDE) $(TEST_DEP_CFLAGS) -o $@ $< $(APP_DIR)/$(STATIC_TARGET) $(LDFLAGS) $(TEST_DEP_LIBS) $(DEP_LIBS)
+
+check-cmaps: $(CMAPS_PROBE) ## Fail unless data/cmaps.bin is what Adobe's files make, and is read as they say
+	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(PYTHON) tools/cmaps/verify.py $(CMAPS_PROBE) data/cmaps.bin third_party/cmaps
 
 TEXT_DIR := build/text
 TEXT_DUMP := $(APP_DIR)/text/dump$(EXE_EXTENSION)
@@ -829,6 +838,8 @@ ifeq ($(OS_NAME), Windows)
 	@cp $(APP_DIR)/$(TARGET).a $(LIB_INSTALL_PATH)/$(SUITE)/
 	@cp $(APP_DIR)/$(TARGET) $(BIN_INSTALL_PATH)/
 endif
+	@mkdir -p $(PC_INSTALL_PATH:/pkgconfig=)/ghoti.io/$(PROJECT)
+	@cp data/cmaps.bin data/cmaps.LICENSE $(PC_INSTALL_PATH:/pkgconfig=)/ghoti.io/$(PROJECT)/
 	@rm -rf $(INCLUDE_INSTALL_PATH)/$(SUITE)/$(PROJECT)$(BRANCH)
 	@mkdir -p $(INCLUDE_INSTALL_PATH)/$(SUITE)/$(PROJECT)$(BRANCH)
 	@if [ -d include/ghoti.io ]; then \
@@ -855,6 +866,7 @@ ifeq ($(OS_NAME), Windows)
 endif
 	@rm -rf $(INCLUDE_INSTALL_PATH)/$(SUITE)/$(PROJECT)$(BRANCH)
 	@rm -f $(PKGCONFIG_INSTALL_PATH)/$(SUITE)-$(PROJECT)$(BRANCH).pc
+	@rm -rf $(PC_INSTALL_PATH:/pkgconfig=)/ghoti.io/$(PROJECT)
 ifeq ($(OS_NAME), Linux)
 	@if [ -n "$(LDCONF_INSTALL_PATH)" ]; then ldconfig >> /dev/null 2>&1; fi
 endif

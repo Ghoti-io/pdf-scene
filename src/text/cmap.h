@@ -38,18 +38,31 @@
 
 typedef struct gpdfscene_Cmap gpdfscene_Cmap;
 
+/** The predefined CMaps, as data/cmaps.bin holds them; `data` is NULL where
+ * the caller gave none. */
+typedef struct gpdfscene_Pack {
+  const uint8_t * data;
+  size_t size;
+} gpdfscene_Pack;
+
 /**
- * Read a font's `/Encoding`: the name of an identity CMap, or a CMap stream.
- * `*out` is NULL, with success, for a CMap this cannot read: a predefined one
- * other than the identities, or a damaged one.
+ * Read a font's `/Encoding`: the name of a predefined CMap, or a CMap stream.
+ * `*out` is NULL, with success, for a CMap this cannot read: a name that is
+ * neither an identity nor in `pack`, or a damaged one.
  */
 GPDFSCENE_Result gpdfscene_cmap_load(GPDF_Doc * doc,
     const GPDF_Allocator * allocator, const GPDF_Object * encoding,
-    gpdfscene_Cmap ** out);
+    const gpdfscene_Pack * pack, gpdfscene_Cmap ** out);
 
 /** Parse a CMap program.  As gpdfscene_cmap_load(). */
 GPDFSCENE_Result gpdfscene_cmap_parse(const GPDF_Allocator * allocator,
-    const uint8_t * data, size_t length, gpdfscene_Cmap ** out);
+    const uint8_t * data, size_t length, const gpdfscene_Pack * pack,
+    gpdfscene_Cmap ** out);
+
+/** The predefined CMap of this name.  As gpdfscene_cmap_load(). */
+GPDFSCENE_Result gpdfscene_cmap_named(const GPDF_Allocator * allocator,
+    const gpdfscene_Pack * pack, const uint8_t * name, size_t length,
+    gpdfscene_Cmap ** out);
 
 /**
  * Take the code at `*at` of `bytes`, moving past it.
@@ -69,6 +82,12 @@ typedef struct gpdfscene_ToUnicode gpdfscene_ToUnicode;
 
 /** The most characters one code is given. */
 #define GPDFSCENE_MOST_CHARACTERS 16
+
+/** The map from a character collection's CIDs to Unicode, such as
+ * `Adobe-Japan1-UCS2`, out of `pack`; `*out` is NULL where it has none. */
+GPDFSCENE_Result gpdfscene_collection_load(const GPDF_Allocator * allocator,
+    const gpdfscene_Pack * pack, const char * name,
+    gpdfscene_ToUnicode ** out);
 
 /** Parse a ToUnicode program.  `*out` is NULL, with success, for one that
  * maps nothing. */

@@ -44,6 +44,7 @@
 #include "test_fonts.h"
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -3426,4 +3427,121 @@ TEST(Damage, ANameNoResourceHasLeavesThePageDrawn) {
       EXPECT_FALSE(gpdfscene_report_complete(&l.report));
     }
   }
+}
+
+namespace {
+
+/* data/cmaps.bin, which a caller reads and hands over. */
+const string & cmaps() {
+  static const string data = [] {
+    std::ifstream file("data/cmaps.bin", std::ios::binary);
+    return string(std::istreambuf_iterator<char>(file), {});
+  }();
+  return data;
+}
+
+/* A page showing `codes` in a composite font of the Japan1 collection whose
+ * `/Encoding` is `encoding`, stream object 8. */
+struct Japanese {
+  Loaded l;
+  string said;
+  double first_quad[8] = {0};
+  GPDFSCENE_Text_Source source = GPDFSCENE_TEXT_UNKNOWN;
+  size_t glyphs = 0;
+
+  Japanese(const string & codes, const string & encoding, bool with_data = true,
+      const string & embedded = "null")
+      : l(objects_file("BT /F 2 Tf 1 2 Td <" + codes + "> Tj ET",
+            "/Resources <</Font <</F 5 0 R>>>>",
+            {"<</Type /Font /Subtype /Type0 /BaseFont /T /Encoding " +
+                    encoding + " /DescendantFonts [6 0 R]>>",
+                "<</Type /Font /Subtype /CIDFontType0 /CIDSystemInfo"
+                " <</Registry (Adobe) /Ordering (Japan1) /Supplement 6>>>>",
+                "null", embedded})) {
+    GPDFSCENE_Render_Options options = {};
+    if (with_data) {
+      options.cmap_data = cmaps().data();
+      options.cmap_data_size = cmaps().size();
+    }
+    GPDFSCENE_Text * text = nullptr;
+    EXPECT_EQ(gpdfscene_extract_text(l.doc, 0, &options, &text),
+        GPDFSCENE_OK);
+    size_t count = 0;
+    const GPDFSCENE_Text_Glyph * list = gpdfscene_text_glyphs(text, &count);
+    const uint32_t * characters = gpdfscene_text_characters(text, nullptr);
+    glyphs = count;
+    for (size_t i = 0; i < count; i++) {
+      for (size_t c = 0; c < list[i].count; c++) {
+        said += std::to_string(characters[list[i].first + c]) + " ";
+      }
+      source = list[i].source;
+    }
+    if (count) {
+      memcpy(first_quad, list[0].quad, sizeof first_quad);
+    }
+    gpdfscene_text_free(text);
+  }
+};
+
+} // namespace
+
+TEST(CMaps, APredefinedCMapCutsTheStringAndItsCollectionNamesTheGlyphs) {
+  ASSERT_FALSE(cmaps().empty());
+  /* Shift-JIS: a one-byte `A` and a two-byte hiragana a. */
+  Japanese page("4182A0", "/90ms-RKSJ-H");
+  EXPECT_EQ(page.glyphs, 2u);
+  EXPECT_EQ(page.said, "65 12354 ");
+  EXPECT_EQ(page.source, GPDFSCENE_TEXT_COLLECTION);
+}
+
+TEST(CMaps, AVerticalOneBuildsOnItsHorizontalOne) {
+  /* The ideographic comma has a form of its own downwards. */
+  Japanese across("8141", "/90ms-RKSJ-H");
+  Japanese down("8141", "/90ms-RKSJ-V");
+  EXPECT_EQ(down.glyphs, 1u);
+  EXPECT_NE(across.first_quad[1], down.first_quad[1]);
+  /* A code the vertical one says nothing of is the horizontal one's. */
+  Japanese kana("82A0", "/90ms-RKSJ-V");
+  EXPECT_EQ(kana.said, "12354 ");
+}
+
+TEST(CMaps, AnEmbeddedCMapMayBuildOnAPredefinedOne) {
+  Japanese page("82A0", "8 0 R", true,
+      stream_of("/Type /CMap", "/90ms-RKSJ-H usecmap"));
+  EXPECT_EQ(page.said, "12354 ");
+}
+
+TEST(CMaps, WithoutTheDataTheFontIsNotRead) {
+  Japanese page("82A0", "/90ms-RKSJ-H", false);
+  EXPECT_EQ(page.said.find("12354"), string::npos);
+  Japanese unknown("82A0", "/No-Such-CMap");
+  EXPECT_EQ(unknown.said.find("12354"), string::npos);
+}
+
+TEST(CMaps, ADataThatIsCutShortIsNotTrusted) {
+  const string whole = cmaps();
+  for (size_t size = 0; size < whole.size(); size += 4099) {
+    Loaded l(objects_file("BT /F 2 Tf 1 2 Td <82A0> Tj ET",
+        "/Resources <</Font <</F 5 0 R>>>>",
+        {"<</Type /Font /Subtype /Type0 /BaseFont /T /Encoding /90ms-RKSJ-V"
+         " /DescendantFonts [6 0 R]>>",
+            "<</Type /Font /Subtype /CIDFontType0>>"}));
+    /* Its own allocation, so that reading past it is seen. */
+    std::vector<char> part(whole.begin(), whole.begin() + size);
+    l.options.cmap_data = part.data();
+    l.options.cmap_data_size = part.size();
+    EXPECT_EQ(l.render(), GPDFSCENE_OK) << size;
+  }
+}
+
+TEST(CMaps, ARangeOverPartOfAnotherLeavesTheRestOfIt) {
+  /* 8290 comes after the override, and is still the wide range's. */
+  Japanese narrow("8290", "8 0 R", true,
+      stream_of("/Type /CMap", "/90ms-RKSJ-H usecmap"));
+  Japanese over("82A08290", "8 0 R", true,
+      stream_of("/Type /CMap",
+          "/90ms-RKSJ-H usecmap 1 begincidrange <8281> <8282> 1 endcidrange"));
+  ASSERT_EQ(narrow.glyphs, 1u);
+  ASSERT_EQ(over.glyphs, 2u);
+  EXPECT_EQ(over.said, "12354 " + narrow.said);
 }

@@ -255,6 +255,8 @@ struct gpdfscene_Interpreter {
   bool foreign; /* The group in hand states a space not blended in. */
   GPDFSCENE_Find_Font find_font;
   void * find_font_user;
+  const void * cmap_data; /* The predefined CMaps, or NULL. */
+  size_t cmap_data_size;
   Matrix text;      /* Tm. */
   Matrix line;      /* Tlm. */
 
@@ -2111,7 +2113,8 @@ static GPDFSCENE_Result set_font(
     return GPDFSCENE_ERR_OOM;
   }
   result = gpdfscene_font_load(in->doc, in->store, in->allocator, object,
-      in->find_font, in->find_font_user, &loaded->font);
+      in->find_font, in->find_font_user, in->cmap_data, in->cmap_data_size,
+      &loaded->font);
   if (result != GPDFSCENE_OK) {
     in->allocator->free_fn(in->allocator->ctx, loaded);
     return result;
@@ -4546,6 +4549,8 @@ static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     in->allocator = allocator;
     in->find_font = options ? options->find_font : NULL;
     in->find_font_user = options ? options->find_font_user : NULL;
+    in->cmap_data = options ? options->cmap_data : NULL;
+    in->cmap_data_size = options ? options->cmap_data_size : 0;
     in->resources = found.resources;
     in->store = store;
     in->list = list;

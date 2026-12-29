@@ -216,6 +216,111 @@ static int by_code(const void * a, const void * b) {
   return x->order < y->order ? -1 : 1;
 }
 
+/* Which of two ranges holding one code has it: a CID over a notdef, then the
+ * later definition. */
+static bool over(const Range * x, const Range * y) {
+  return x->notdef != y->notdef ? y->notdef : x->order > y->order;
+}
+
+/* The ranges holding the code being looked at, the one that has it on top. */
+static void push(const Range ** heap, size_t * count, const Range * range) {
+  size_t at = (*count)++;
+  while (at && over(range, heap[(at - 1) / 2])) {
+    heap[at] = heap[(at - 1) / 2];
+    at = (at - 1) / 2;
+  }
+  heap[at] = range;
+}
+
+static void pop(const Range ** heap, size_t * count) {
+  const Range * last = heap[--*count];
+  size_t at = 0;
+  size_t child;
+  while ((child = 2 * at + 1) < *count) {
+    if (child + 1 < *count && over(heap[child + 1], heap[child])) {
+      child++;
+    }
+    if (!over(heap[child], last)) {
+      break;
+    }
+    heap[at] = heap[child];
+    at = child;
+  }
+  heap[at] = last;
+}
+
+/*
+ * Cut the ranges, which may lie one over another, into ones that do not, in
+ * the order of their codes, so that one search finds the range of a code.
+ */
+static GPDFSCENE_Result flatten(
+    const GPDF_Allocator * allocator, gpdfscene_Cmap * cmap) {
+  const Range * ranges = cmap->ranges;
+  const size_t n = cmap->count;
+  const Range ** heap;
+  Range * apart;
+  size_t held = 0;
+  size_t made = 0;
+  size_t next = 0;
+  uint64_t at = 0;
+  unsigned width = 0;
+
+  if (!n) {
+    return GPDFSCENE_OK;
+  }
+  qsort(cmap->ranges, n, sizeof *cmap->ranges, by_code);
+  heap = allocator->malloc_fn(allocator->ctx, n * sizeof *heap);
+  /* Each range starts one piece, and may leave one behind it. */
+  apart = allocator->malloc_fn(allocator->ctx, 2 * n * sizeof *apart);
+  if (!heap || !apart) {
+    if (heap) {
+      allocator->free_fn(allocator->ctx, (void *)heap);
+    }
+    if (apart) {
+      allocator->free_fn(allocator->ctx, apart);
+    }
+    return GPDFSCENE_ERR_OOM;
+  }
+  while (next < n || held) {
+    const Range * top;
+    uint64_t end;
+    Range piece;
+
+    if (!held) {
+      width = ranges[next].width;
+      at = ranges[next].low;
+    }
+    while (next < n && ranges[next].width == width && ranges[next].low <= at) {
+      push(heap, &held, &ranges[next++]);
+    }
+    while (held && heap[0]->high < at) {
+      pop(heap, &held);
+    }
+    if (!held) {
+      continue;
+    }
+    top = heap[0];
+    end = top->high;
+    if (next < n && ranges[next].width == width && ranges[next].low <= end) {
+      end = (uint64_t)ranges[next].low - 1;
+    }
+    piece = *top;
+    piece.low = (uint32_t)at;
+    piece.high = (uint32_t)end;
+    if (!piece.notdef) {
+      piece.cid += piece.low - top->low;
+    }
+    apart[made++] = piece;
+    at = end + 1;
+  }
+  allocator->free_fn(allocator->ctx, (void *)heap);
+  allocator->free_fn(allocator->ctx, cmap->ranges);
+  cmap->ranges = apart;
+  cmap->count = made;
+  cmap->room = 2 * n;
+  return GPDFSCENE_OK;
+}
+
 /* The two bytes of the identity CMaps. */
 static void identity(gpdfscene_Cmap * cmap) {
   cmap->identity = true;
@@ -223,8 +328,224 @@ static void identity(gpdfscene_Cmap * cmap) {
   cmap->space_count = 1;
 }
 
+/* ---- The predefined ones ------------------------------------------------ */
+
+/* How many maps may be built one on another. */
+#define MOST_PARENTS 4
+
+enum { PACK_CIDS = 0, PACK_TEXT = 1 };
+
+static uint32_t word(const uint8_t * at) {
+  return (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16) |
+      ((uint32_t)at[3] << 24);
+}
+
+/* The body of the entry named, of the kind asked for; NULL where the pack has
+ * none, or does not hold what it says it does. */
+static const uint8_t * entry_of(const gpdfscene_Pack * pack,
+    const uint8_t * name, size_t length, uint32_t kind, size_t * size) {
+  size_t low = 0;
+  size_t high;
+
+  if (!pack || !pack->data || pack->size < 12 ||
+      memcmp(pack->data, "GPCM", 4) != 0 || word(pack->data + 4) != 1 ||
+      word(pack->data + 8) > (pack->size - 12) / 20) {
+    return NULL;
+  }
+  high = word(pack->data + 8);
+  while (low < high) {
+    const size_t middle = low + (high - low) / 2;
+    const uint8_t * row = pack->data + 12 + 20 * middle;
+    const size_t name_at = word(row);
+    const size_t name_size = word(row + 4);
+    const size_t body_at = word(row + 8);
+    const size_t body_size = word(row + 12);
+    int order;
+
+    if (name_at > pack->size || name_size > pack->size - name_at ||
+        body_at > pack->size || body_size > pack->size - body_at) {
+      return NULL;
+    }
+    order = memcmp(pack->data + name_at, name,
+        name_size < length ? name_size : length);
+    if (!order) {
+      order = name_size < length ? -1 : name_size > length;
+    }
+    if (!order) {
+      if (word(row + 16) != kind) {
+        return NULL;
+      }
+      *size = body_size;
+      return pack->data + body_at;
+    }
+    if (order < 0) {
+      low = middle + 1;
+    }
+    else {
+      high = middle;
+    }
+  }
+  return NULL;
+}
+
+typedef struct Body {
+  const uint8_t * at;
+  const uint8_t * end;
+  bool damaged;
+} Body;
+
+static uint8_t byte(Body * body) {
+  if (body->at == body->end) {
+    body->damaged = true;
+    return 0;
+  }
+  return *body->at++;
+}
+
+static uint64_t number_of(Body * body) {
+  uint64_t value = 0;
+  unsigned shift;
+  for (shift = 0; shift < 35; shift += 7) {
+    const uint8_t b = byte(body);
+    value |= (uint64_t)(b & 0x7F) << shift;
+    if (!(b & 0x80)) {
+      return value;
+    }
+  }
+  body->damaged = true;
+  return 0;
+}
+
+static uint32_t count_of(Body * body) {
+  return (uint32_t)number_of(body);
+}
+
+/* A zig-zag coded distance, added to `from`.  The distance between two codes
+ * of four bytes takes a bit more than they do. */
+static uint32_t after(Body * body, uint32_t from) {
+  const uint64_t coded = number_of(body);
+  const uint32_t distance = (uint32_t)(coded >> 1);
+  return coded & 1 ? from - distance - 1 : from + distance;
+}
+
+/* Add to `cmap` the map named: what it builds on, then its own, which so
+ * overrides.  `*read` is false where the map cannot be had whole. */
+static GPDFSCENE_Result unpack(const GPDF_Allocator * allocator,
+    gpdfscene_Cmap * cmap, const gpdfscene_Pack * pack, const uint8_t * name,
+    size_t length, unsigned depth, bool * read) {
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  Body body = {NULL, NULL, false};
+  const uint8_t * parent;
+  uint32_t next_code = 0;
+  uint32_t next_cid = 0;
+  uint32_t n;
+  size_t size = 0;
+  uint8_t flags;
+  uint8_t parent_length;
+
+  *read = false;
+  if (length == 10 && memcmp(name, "Identity-", 9) == 0 &&
+      (name[9] == 'H' || name[9] == 'V')) {
+    identity(cmap);
+    cmap->vertical = name[9] == 'V';
+    *read = true;
+    return GPDFSCENE_OK;
+  }
+  body.at = entry_of(pack, name, length, PACK_CIDS, &size);
+  if (!body.at || depth >= MOST_PARENTS) {
+    return GPDFSCENE_OK;
+  }
+  body.end = body.at + size;
+  flags = byte(&body);
+  parent_length = byte(&body);
+  if (body.damaged || parent_length > (size_t)(body.end - body.at)) {
+    return GPDFSCENE_OK;
+  }
+  parent = body.at;
+  body.at += parent_length;
+  if (parent_length) {
+    result = unpack(
+        allocator, cmap, pack, parent, parent_length, depth + 1, read);
+    if (result != GPDFSCENE_OK || !*read) {
+      return result;
+    }
+    *read = false;
+  }
+  cmap->vertical = flags & 1;
+  for (n = count_of(&body); n && !body.damaged; n--) {
+    Space space = {{0}, {0}, 0};
+    unsigned i;
+    space.width = byte(&body);
+    if (space.width < 1 || space.width > 4) {
+      return GPDFSCENE_OK;
+    }
+    for (i = 0; i < space.width; i++) {
+      space.low[i] = byte(&body);
+    }
+    for (i = 0; i < space.width; i++) {
+      space.high[i] = byte(&body);
+    }
+    if (cmap->space_count < MOST_SPACES) {
+      cmap->spaces[cmap->space_count++] = space;
+    }
+  }
+  for (n = count_of(&body);
+       n && !body.damaged && result == GPDFSCENE_OK; n--) {
+    const uint8_t head = byte(&body);
+    Range range = {0, 0, 0, 0, (uint8_t)((head & 3) + 1), (head & 4) != 0};
+    range.low = after(&body, next_code);
+    range.high = range.low + (head & 8 ? 0 : count_of(&body));
+    range.cid = after(&body, next_cid);
+    next_code = range.high + 1;
+    next_cid = range.notdef ? range.cid : range.cid + range.high - range.low + 1;
+    if (!body.damaged && range.high >= range.low) {
+      result = add(allocator, cmap, range);
+    }
+  }
+  *read = !body.damaged;
+  return result;
+}
+
+GPDFSCENE_Result gpdfscene_cmap_named(const GPDF_Allocator * allocator,
+    const gpdfscene_Pack * pack, const uint8_t * name, size_t length,
+    gpdfscene_Cmap ** out) {
+  gpdfscene_Cmap * cmap =
+      allocator->calloc_fn(allocator->ctx, 1, sizeof *cmap);
+  GPDFSCENE_Result result;
+  bool read = false;
+
+  *out = NULL;
+  if (!cmap) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  result = unpack(allocator, cmap, pack, name, length, 0, &read);
+  if (result != GPDFSCENE_OK || !read || !cmap->space_count) {
+    gpdfscene_cmap_destroy(allocator, cmap);
+    return result;
+  }
+  result = flatten(allocator, cmap);
+  if (result != GPDFSCENE_OK) {
+    gpdfscene_cmap_destroy(allocator, cmap);
+    return result;
+  }
+  *out = cmap;
+  return GPDFSCENE_OK;
+}
+
+GPDFSCENE_Result gpdfscene_collection_load(const GPDF_Allocator * allocator,
+    const gpdfscene_Pack * pack, const char * name,
+    gpdfscene_ToUnicode ** out) {
+  size_t size = 0;
+  const uint8_t * body = entry_of(
+      pack, (const uint8_t *)name, strlen(name), PACK_TEXT, &size);
+  *out = NULL;
+  return body ? gpdfscene_tounicode_parse(allocator, body, size, out)
+              : GPDFSCENE_OK;
+}
+
 GPDFSCENE_Result gpdfscene_cmap_parse(const GPDF_Allocator * allocator,
-    const uint8_t * data, size_t length, gpdfscene_Cmap ** out) {
+    const uint8_t * data, size_t length, const gpdfscene_Pack * pack,
+    gpdfscene_Cmap ** out) {
   Scan scan = {data, length, 0};
   Token last[2] = {{END, 0, 0, NULL, 0}, {END, 0, 0, NULL, 0}};
   gpdfscene_Cmap * cmap =
@@ -280,14 +601,12 @@ GPDFSCENE_Result gpdfscene_cmap_parse(const GPDF_Allocator * allocator,
       }
     }
     else if (t.kind == WORD && is(&t, "usecmap")) {
-      /* Only the identities can be built on until the others are here. */
-      if (last[1].kind == NAME &&
-          (is(&last[1], "Identity-H") || is(&last[1], "Identity-V"))) {
-        identity(cmap);
+      bool read = false;
+      if (last[1].kind == NAME) {
+        result = unpack(allocator, cmap, pack, last[1].text, last[1].length, 0,
+            &read);
       }
-      else {
-        unread = true;
-      }
+      unread |= !read;
     }
     else if (t.kind == WORD && is(&t, "def") && last[0].kind == NAME &&
         is(&last[0], "WMode") && last[1].kind == NUMBER) {
@@ -300,8 +619,10 @@ GPDFSCENE_Result gpdfscene_cmap_parse(const GPDF_Allocator * allocator,
     gpdfscene_cmap_destroy(allocator, cmap);
     return result;
   }
-  if (cmap->count) {
-    qsort(cmap->ranges, cmap->count, sizeof *cmap->ranges, by_code);
+  result = flatten(allocator, cmap);
+  if (result != GPDFSCENE_OK) {
+    gpdfscene_cmap_destroy(allocator, cmap);
+    return result;
   }
   *out = cmap;
   return GPDFSCENE_OK;
@@ -309,7 +630,7 @@ GPDFSCENE_Result gpdfscene_cmap_parse(const GPDF_Allocator * allocator,
 
 GPDFSCENE_Result gpdfscene_cmap_load(GPDF_Doc * doc,
     const GPDF_Allocator * allocator, const GPDF_Object * encoding,
-    gpdfscene_Cmap ** out) {
+    const gpdfscene_Pack * pack, gpdfscene_Cmap ** out) {
   const uint8_t * name = NULL;
   size_t length = 0;
   GPDF_Decoded data;
@@ -318,19 +639,7 @@ GPDFSCENE_Result gpdfscene_cmap_load(GPDF_Doc * doc,
 
   *out = NULL;
   if (gpdf_object_name(encoding, &name, &length) == GPDF_OK) {
-    gpdfscene_Cmap * cmap;
-    if (length != 10 || memcmp(name, "Identity-", 9) != 0 ||
-        (name[9] != 'H' && name[9] != 'V')) {
-      return GPDFSCENE_OK;
-    }
-    cmap = allocator->calloc_fn(allocator->ctx, 1, sizeof *cmap);
-    if (!cmap) {
-      return GPDFSCENE_ERR_OOM;
-    }
-    identity(cmap);
-    cmap->vertical = name[9] == 'V';
-    *out = cmap;
-    return GPDFSCENE_OK;
+    return gpdfscene_cmap_named(allocator, pack, name, length, out);
   }
   if (gpdf_object_type(encoding) != GPDF_OBJECT_STREAM) {
     return GPDFSCENE_OK;
@@ -339,7 +648,8 @@ GPDFSCENE_Result gpdfscene_cmap_load(GPDF_Doc * doc,
   if (read != GPDF_OK) {
     return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
   }
-  result = gpdfscene_cmap_parse(allocator, data.data, data.length, out);
+  result =
+      gpdfscene_cmap_parse(allocator, data.data, data.length, pack, out);
   gpdf_decoded_clear(&data, gpdf_doc_allocator(doc));
   return result;
 }

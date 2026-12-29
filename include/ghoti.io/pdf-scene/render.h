@@ -141,6 +141,13 @@ typedef struct GPDFSCENE_Render_Options {
   /** Draw the appearances of the page's annotations over its content (12.5.5),
    * as they are when the document is shown on a screen. */
   bool annotations;
+  /** The predefined CMaps and the character collections' maps to Unicode: the
+   * contents of `cmaps.bin`, which is installed with the library, under
+   * `share/ghoti.io/pdf-scene`.  NULL leaves text in a font that names one of
+   * those CMaps out, reported.  The bytes must stay as they are while the page
+   * is read. */
+  const void * cmap_data;
+  size_t cmap_data_size; ///< Its length.
 } GPDFSCENE_Render_Options;
 
 /**

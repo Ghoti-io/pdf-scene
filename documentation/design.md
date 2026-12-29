@@ -295,6 +295,17 @@ A transfer function (`/TR2`, or `/TR`) is applied to painted colors, gradient
 stops and shading backgrounds as they are recorded.  An image painted under one
 keeps its samples and is reported.
 
+## Predefined CMaps
+
+A composite font may name one of Adobe's CMaps instead of carrying it.  Those,
+and the maps from each character collection's CIDs to Unicode, are in
+`data/cmaps.bin`, made by `tools/cmaps/generate.py` from Adobe's
+`cmap-resources` and `mapping-resources-pdf` (BSD-3-Clause, `cmaps.LICENSE`).
+The library reads no files: the caller passes the bytes in the render options.
+Without them such a font's text is left out and reported.  `make check-cmaps`
+needs the sources (`tools/cmaps/fetch.sh`), makes the data again, and compares
+every code of every map with a second reading of the source.
+
 ## Annotations
 
 With the `annotations` option, each annotation's normal appearance is drawn

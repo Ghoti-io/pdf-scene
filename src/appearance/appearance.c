@@ -811,7 +811,7 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
   if (result == GPDFSCENE_OK) {
     result = gpdfscene_font_load(maker->doc, maker->store, maker->allocator,
         object, maker->options->find_font, maker->options->find_font_user,
-        &font);
+        NULL, 0, &font);
   }
   if (result != GPDFSCENE_OK) {
     goto done;

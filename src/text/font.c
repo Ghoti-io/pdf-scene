@@ -32,6 +32,7 @@
 #include <ghoti.io/pdf/filter.h>
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The longest glyph name kept. */
@@ -90,6 +91,9 @@ struct gpdfscene_Font {
   /* For reading the text: the map the font states, the glyph names a simple
    * font's codes have, and the reach of its glyphs. */
   gpdfscene_ToUnicode * to_unicode;
+  /* A composite font of one of Adobe's character collections, without a
+   * `/ToUnicode`: the collection's own map of its CIDs. */
+  gpdfscene_ToUnicode * collection;
   char (*encoded)[NAME_SIZE];
   bool dingbats;
   /* The encoding a code is named by where neither the dictionary nor the
@@ -708,7 +712,7 @@ static const Metrics * metrics_of(const Table * table, uint32_t cid) {
 
 static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
-    gpdfscene_Font * font) {
+    const gpdfscene_Pack * pack, gpdfscene_Font * font) {
   static const char * const keys[] = {"FontFile2", "FontFile3", "FontFile"};
   const GPDF_Object * value = NULL;
   const GPDF_Object * descendants = NULL;
@@ -719,7 +723,7 @@ static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
   GPDFSCENE_Result result = entry(doc, object, "Encoding", &value);
 
   if (result == GPDFSCENE_OK) {
-    result = gpdfscene_cmap_load(doc, allocator, value, &font->cmap);
+    result = gpdfscene_cmap_load(doc, allocator, value, pack, &font->cmap);
   }
   if (result != GPDFSCENE_OK || !font->cmap) {
     return result;
@@ -800,6 +804,52 @@ static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
         doc, store, program, NULL, false, false, true, font);
   }
   return result;
+}
+
+/* The map of the collection the descendant font's `/CIDSystemInfo` names,
+ * where it is one of Adobe's. */
+static GPDFSCENE_Result read_collection(GPDF_Doc * doc,
+    const GPDF_Allocator * allocator, const GPDF_Object * object,
+    const gpdfscene_Pack * pack, gpdfscene_Font * font) {
+  static const char * const orderings[] = {
+      "CNS1", "GB1", "Japan1", "Korea1", "KR"};
+  const GPDF_Object * value = NULL;
+  const GPDF_Object * child = NULL;
+  const GPDF_Object * registry = NULL;
+  const GPDF_Object * ordering = NULL;
+  const uint8_t * bytes = NULL;
+  size_t length = 0;
+  size_t i;
+  GPDFSCENE_Result result = entry(doc, object, "DescendantFonts", &value);
+
+  if (result == GPDFSCENE_OK) {
+    result = item(doc, value, 0, &child);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "CIDSystemInfo", &value);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, value, "Registry", &registry);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, value, "Ordering", &ordering);
+  }
+  if (result != GPDFSCENE_OK ||
+      gpdf_object_string(registry, &bytes, &length) != GPDF_OK ||
+      length != 5 || memcmp(bytes, "Adobe", 5) != 0 ||
+      gpdf_object_string(ordering, &bytes, &length) != GPDF_OK) {
+    return result;
+  }
+  for (i = 0; i < sizeof orderings / sizeof *orderings; i++) {
+    if (length == strlen(orderings[i]) &&
+        memcmp(bytes, orderings[i], length) == 0) {
+      char name[32];
+      snprintf(name, sizeof name, "Adobe-%s-UCS2", orderings[i]);
+      return gpdfscene_collection_load(
+          allocator, pack, name, &font->collection);
+    }
+  }
+  return GPDFSCENE_OK;
 }
 
 /* `/ToUnicode`, where it is a stream that maps something. */
@@ -914,6 +964,14 @@ size_t gpdfscene_font_characters(const gpdfscene_Font * font,
       return count;
     }
   }
+  if (font->collection) {
+    count = gpdfscene_tounicode_lookup(font->collection, code->cid, out);
+    /* U+FFFD is the map saying it does not know. */
+    if (count && !(count == 1 && out[0] == 0xFFFD)) {
+      *source = GPDFSCENE_TEXT_COLLECTION;
+      return count;
+    }
+  }
   if (font->cmap || code->code > 255) {
     return from_program(font, code->glyph, out, source);
   }
@@ -991,6 +1049,7 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
   {
     const size_t start = *at;
     cid = gpdfscene_cmap_next(font->cmap, bytes, length, at, &size);
+    out->cid = cid;
     out->spaced = size == 1 && bytes[start] == ' ';
     for (size_t b = start; b < *at; b++) {
       out->code = (out->code << 8) | bytes[b];
@@ -1107,7 +1166,8 @@ GPDFSCENE_Result gpdfscene_font_glyph_stream(GPDF_Doc * doc,
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     GPDFSCENE_Find_Font find_font, void * find_font_user,
-    gpdfscene_Font ** out) {
+    const void * cmap_data, size_t cmap_data_size, gpdfscene_Font ** out) {
+  const gpdfscene_Pack pack = {cmap_data, cmap_data_size};
   static const char * const keys[] = {"FontFile", "FontFile2", "FontFile3"};
   const GPDF_Object * subtype = NULL;
   const GPDF_Object * descriptor = NULL;
@@ -1136,7 +1196,10 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     result = entry(doc, object, "Subtype", &subtype);
   }
   if (result == GPDFSCENE_OK && is_name(subtype, "Type0")) {
-    result = load_composite(doc, store, allocator, object, font);
+    result = load_composite(doc, store, allocator, object, &pack, font);
+    if (result == GPDFSCENE_OK && font->cmap && !font->to_unicode) {
+      result = read_collection(doc, allocator, object, &pack, font);
+    }
   }
   else if (result == GPDFSCENE_OK && is_name(subtype, "Type3")) {
     result = load_type3(doc, allocator, object, font);
@@ -1222,6 +1285,7 @@ void gpdfscene_font_destroy(
     gfnt_scene_font_destroy(font->scene);
     gpdfscene_cmap_destroy(allocator, font->cmap);
     gpdfscene_tounicode_destroy(allocator, font->to_unicode);
+    gpdfscene_tounicode_destroy(allocator, font->collection);
     if (font->reverse) {
       allocator->free_fn(allocator->ctx, font->reverse);
     }

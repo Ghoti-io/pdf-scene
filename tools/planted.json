@@ -1735,5 +1735,41 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "cmap-parent-not-read",
+    "file": "text/cmap.c",
+    "find": "  if (parent_length) {\n    result",
+    "replace": "  if (parent_length > 255) {\n    result",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cmap-vertical-lost",
+    "file": "text/cmap.c",
+    "find": "  cmap->vertical = flags & 1;\n",
+    "replace": "\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "collection-map-not-read",
+    "file": "text/font.c",
+    "find": "if (result == GPDFSCENE_OK && font->cmap && !font->to_unicode) {",
+    "replace": "if (result == GPDFSCENE_OK && !font->cmap && !font->to_unicode) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cmap-override-hides-the-rest",
+    "file": "text/cmap.c",
+    "find": "    at = end + 1;\n",
+    "replace": "    at = end + 1;\n    while (held) {\n      pop(heap, &held);\n    }\n",
+    "tests": [
+      "testRender"
+    ]
   }
 ]
