@@ -876,13 +876,14 @@ static void integers(Stack * s, Operator op) {
 static void logical(Stack * s, Operator op) {
   Value b = pop(s);
   Value a = op == OP_NOT ? b : pop(s);
-  uint32_t x = (uint32_t)(int64_t)a.number;
-  uint32_t y = (uint32_t)(int64_t)b.number;
   uint32_t out;
   if (a.kind == REAL || a.kind != b.kind) {
     s->failed = true;
     return;
   }
+  /* Only now is each known to fit: a real may be any size. */
+  uint32_t x = (uint32_t)(int64_t)a.number;
+  uint32_t y = (uint32_t)(int64_t)b.number;
   if (op == OP_NOT) {
     out = a.kind == BOOLEAN ? !x : ~x;
   } else {

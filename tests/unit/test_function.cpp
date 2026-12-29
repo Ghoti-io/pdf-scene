@@ -222,7 +222,9 @@ TEST(Function, CalculatorWithoutAValue) {
            "{ pop -1 sqrt }", "{ true add }", "{ pop true }", "{ pop }",
            "{ 1 index }", "{ -1 copy }", "{ 0 0 atan }", "{ 0 idiv }",
            "{ 1.5 and }", "{ { 1 } if }", "{ -8 0.5 exp }",
-           "{ 1000 exp 1000 exp 1000 exp 1000 exp }"}) {
+           "{ 1000 exp 1000 exp 1000 exp 1000 exp }",
+           /* A real too large to be an integer, given to a bit operator. */
+           "{ pop 10 36 exp 1 or }"}) {
     Loaded l({calculator(program)});
     ASSERT_EQ(l.result, GPDFSCENE_OK) << program;
     l.at({4000}, GPDFSCENE_ERR_CORRUPT);
