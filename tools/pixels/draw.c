@@ -97,6 +97,9 @@ static int write_ppm(const char * name, const GIMG_Raster * raster, int w,
 }
 
 /* Draw one page to a file; 0 when it was left out or could not be. */
+/* A page as a reader shows it. */
+static const GPDFSCENE_Render_Options SHOWN = {.annotations = true};
+
 static int page_to(GPDF_Doc * doc, size_t index, const char * name) {
   GSHSCENE_Store * store = NULL;
   GSHSCENE_List * list = NULL;
@@ -111,8 +114,8 @@ static int page_to(GPDF_Doc * doc, size_t index, const char * name) {
       h > 0 && w * SCALE <= MOST_SIDE && h * SCALE <= MOST_SIDE &&
       gshscene_store_create(NULL, NULL, &store) == GSHSCENE_OK &&
       gshscene_list_create(NULL, NULL, store, &list) == GSHSCENE_OK &&
-      paper(store, list, w, h) &&
-      gpdfscene_render_page(doc, index, store, list, NULL, &report) ==
+      paper(store, list, w + 1 / SCALE, h + 1 / SCALE) &&
+      gpdfscene_render_page(doc, index, store, list, &SHOWN, &report) ==
           GPDFSCENE_OK &&
       gpdfscene_report_complete(&report) &&
       !report.count[GPDFSCENE_APPROXIMATED_CMYK] &&

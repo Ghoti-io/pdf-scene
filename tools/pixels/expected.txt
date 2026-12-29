@@ -4,22 +4,16 @@ issue4260_reduced.pdf	0	Lines of no area: PDFium weighs them where they fall bet
 color-icc-cmyk.pdf	0	Black through the profile: ours as Poppler draws it, PDFium apart.
 color-lab.pdf	0	A color outside sRGB: ours clips as Poppler does.
 perf_text_truetype.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
-comments.pdf	2	Small text: the same glyphs, edges weighed differently by all three.
-file_pdfjs_test.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 issue7769.pdf	0	Small text: the same glyphs, edges weighed differently by both.
 perf_structure_annotations.pdf	0	Small text: the same glyphs, edges weighed differently by PDFium.
-issue17492.pdf	0	Lines thinner than a pixel: weighed here, drawn a whole pixel there.
 copy_paste_ligatures.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 issue11913.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
-issue18036.pdf	0	Lines thinner than a pixel: weighed here, drawn a whole pixel there.
-issue18693.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 issue4402_reduced.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 issue5334.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 perf_text_cff_embedded_variants.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 perf_text_cid_truetype.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 perf_text_cmap_mixed.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 knockout_smask.pdf	0	A masked object in a knockout group: the mask is opacity, not shape (ISO 32000-1 11.4), as Ghostscript draws it; PDFium lets what is under it through.
-160F-2019.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
 bug1799927.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
 pdfjs_wikipedia.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
 issue9972-1.pdf	0	Small text and thin lines weighed differently at the edges; the shapes agree.
@@ -29,3 +23,7 @@ chrome-text-selection-markedContent.pdf	0	Text held as one-bit images, shrunk: o
 perf_images_inline.pdf	0	Small images of noise, enlarged: a pixel of placement changes what each pixel holds.
 perf_images_stencil_masks.pdf	0	Small stencils: edges weighed differently; the shapes agree.
 perf_text_type3_bitmap.pdf	0	Glyphs that are tiny bitmaps: resampled apart; the shapes agree.
+bug1889122.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree more closely.
+issue18072.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree more closely.
+issue19505.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree more closely.
+issue21068.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree more closely.

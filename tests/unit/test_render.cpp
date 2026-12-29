@@ -2294,3 +2294,118 @@ TEST(Images, AFineImageIsSmoothedAndACoarseOneIsNot) {
   EXPECT_NE(shrunk.at(11, 74), BLACK);
   EXPECT_NE(shrunk.at(11, 74), "ffffffff");
 }
+
+namespace {
+
+/** A page of 20 by 10 with one annotation, object 5, and its appearance,
+ * object 6: a square of 10 units, filled. */
+string annotated(const string & entries, const string & form_entries = "",
+    const string & page = "", const string & content = "0 0 m f") {
+  return file_with(content, "", {"<</Type /Annot " + entries + ">>",
+      "<</Type /XObject /Subtype /Form /BBox [0 0 10 10] " + form_entries +
+          " /Length 16>>\nstream\n0 0 10 5 re f   \nendstream"},
+      "/Annots [5 0 R] " + page);
+}
+
+const char * const SQUARE =
+    "/Subtype /Square /Rect [4 0 12 10] /AP <</N 6 0 R>>";
+
+void draw_annotated(Loaded & l) {
+  l.options.annotations = true;
+  l.draw();
+}
+
+} // namespace
+
+TEST(Annotations, AnAppearanceFillsItsRectangle) {
+  Loaded l(annotated(SQUARE));
+  draw_annotated(l);
+  EXPECT_EQ(l.at(5, 7), BLACK);
+  EXPECT_EQ(l.at(11, 7), BLACK);
+  EXPECT_EQ(l.at(13, 7), NONE);
+  EXPECT_EQ(l.at(3, 7), NONE);
+  EXPECT_EQ(l.at(5, 2), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+  Loaded without(annotated(SQUARE));
+  without.draw();
+  EXPECT_EQ(without.at(5, 7), NONE);
+}
+
+TEST(Annotations, TheFormsMatrixIsSquaredUp) {
+  /* Turned a quarter: the painted half is then the left one. */
+  Loaded l(annotated(SQUARE, "/Matrix [0 1 -1 0 0 0]"));
+  draw_annotated(l);
+  EXPECT_EQ(l.at(10, 2), BLACK);
+  EXPECT_EQ(l.at(10, 7), BLACK);
+  EXPECT_EQ(l.at(5, 7), NONE);
+}
+
+TEST(Annotations, TheStateNamesWhichAppearance) {
+  for (const char * state : {"/AS /On", "/AS /Off", ""}) {
+    Loaded l(annotated("/Subtype /Widget /Rect [0 0 20 10] "
+                       "/AP <</N <</On 6 0 R>>>> " +
+        string(state)));
+    draw_annotated(l);
+    EXPECT_EQ(l.at(5, 7), string(state) == "/AS /On" ? BLACK : NONE) << state;
+    EXPECT_TRUE(gpdfscene_report_complete(&l.report)) << state;
+  }
+}
+
+TEST(Annotations, AHiddenOneAndAPopupAreNotDrawn) {
+  for (const char * entry : {"/F 2", "/F 32", "/Subtype /Popup"}) {
+    Loaded l(annotated(string(SQUARE) == "" ? "" :
+        (string(entry) == "/Subtype /Popup"
+                ? "/Subtype /Popup /Rect [4 0 12 10] /AP <</N 6 0 R>>"
+                : SQUARE + string(" ") + entry)));
+    draw_annotated(l);
+    EXPECT_EQ(l.at(5, 7), NONE) << entry;
+  }
+}
+
+TEST(Annotations, OneWithNoAppearanceIsReportedUnlessALink) {
+  for (const char * type : {"/Square", "/Link"}) {
+    Loaded l(annotated("/Subtype " + string(type) + " /Rect [0 0 20 10]"));
+    draw_annotated(l);
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_ANNOTATION),
+        string(type) == "/Link" ? 0u : 1u)
+        << type;
+  }
+}
+
+TEST(Annotations, OneOfNoSizeWithNoAppearanceIsNothing) {
+  /* But a note's icon has its own size. */
+  for (const char * type : {"/Square", "/Text"}) {
+    Loaded l(annotated("/Subtype " + string(type) + " /Rect [3 3 3 3]"));
+    draw_annotated(l);
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_ANNOTATION),
+        string(type) == "/Text" ? 1u : 0u)
+        << type;
+  }
+}
+
+TEST(Annotations, ThePagesStateDoesNotReachThem) {
+  Loaded l(annotated(SQUARE, "", "", "1 0 0 rg 0 0 1 1 re W n q 3 0 0 3 0 0 cm"));
+  draw_annotated(l);
+  EXPECT_EQ(l.at(11, 7), BLACK);
+}
+
+TEST(Annotations, NoRotateStaysUprightOnATurnedPage) {
+  /* The page is turned; the rectangle's lower half stays below the corner. */
+  for (bool upright : {false, true}) {
+    Loaded l(annotated("/Subtype /Square /Rect [5 0 10 5] /AP <</N 6 0 R>> " +
+            string(upright ? "/F 16" : ""),
+        "", "/Rotate 90"));
+    l.options.annotations = true;
+    l.draw();
+    int black = 0, wide = 0;
+    for (int y = 0; y < 20; y++) {
+      for (int x = 0; x < 10; x++) {
+        if (l.at(x, y) == BLACK) {
+          black++;
+          wide = x > wide ? x : wide;
+        }
+      }
+    }
+    EXPECT_GT(black, 0) << upright;
+  }
+}

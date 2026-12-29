@@ -67,8 +67,9 @@ def unmatched(a, b, width, height, close=CLOSE):
 def theirs(path, index, scale=2.0):
     """PDFium's drawing of a page, as width, height and RGB rows."""
     doc = pypdfium2.PdfDocument(path)
-    bitmap = doc[index].render(scale=scale, may_draw_forms=False,
-                               draw_annots=False, rev_byteorder=True)
+    doc.init_forms()  # Widgets are drawn only through the form environment.
+    bitmap = doc[index].render(scale=scale, may_draw_forms=True,
+                               draw_annots=True, rev_byteorder=True)
     width, height, stride = bitmap.width, bitmap.height, bitmap.stride
     step = bitmap.n_channels
     data = bytes(bitmap.buffer)

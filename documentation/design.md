@@ -237,6 +237,19 @@ Not yet drawn, and reported: CCITT, JBIG2 and JPEG 2000 images, a JPEG whose
 fonts that are not embedded where no stand-in is
 given, composite ones among them, and the other predefined CMaps.
 
+## Annotations
+
+With the `annotations` option, each annotation's normal appearance is drawn
+over the page after its content, in the order of `Annots`, starting from the
+initial graphics state (12.5.5).  The appearance's box, under its matrix, is
+carried onto the annotation's rectangle.  Where there is one appearance for
+each state, `AS` names it.  Hidden and `NoView` annotations, popups, and those
+in a layer that is off are not shown; one marked `NoRotate` stays upright
+about its upper left corner.  An annotation with no appearance is reported,
+except a link, and one other than a note whose rectangle has no size.  No appearance is made for one that
+states none, and `NeedAppearances` is not honored: that is a change to the
+document, which a caller makes first.
+
 ## Testing
 
 `make functions` evaluates 400 generated functions, and `make functions-check`
@@ -256,7 +269,7 @@ Other PDF software is used as an oracle for its behavior only. No source of
 another implementation is read or ported.
 
 `make pixels-check` draws every page nothing is left out of, at two pixels to
-a point, and compares it with PDFium's drawing without annotations, and with
+a point, and compares it with PDFium's drawing with annotations, and with
 MuPDF's where that one differs: matching either is matching. A pixel
 differs when nothing within one pixel of it in the other drawing is within 64
 of 255 in each channel, and a page differs when more than 0.2% of its pixels

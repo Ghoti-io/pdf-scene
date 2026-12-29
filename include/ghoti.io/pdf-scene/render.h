@@ -67,6 +67,9 @@ typedef enum {
   /** Transparency whose group states a CMYK or Lab space, composited in the
    * target's space.  Leaves nothing out. */
   GPDFSCENE_APPROXIMATED_BLEND_SPACE,
+  /** An annotation to be shown that states no appearance, so nothing is drawn
+   * for it. */
+  GPDFSCENE_SKIPPED_ANNOTATION,
   GPDFSCENE_FEATURE_COUNT ///< Number of entries; not itself one.
 } GPDFSCENE_Feature;
 
@@ -132,6 +135,9 @@ typedef struct GPDFSCENE_Render_Options {
    * leave such text out.  This library reads no files and holds no fonts. */
   GPDFSCENE_Find_Font find_font;
   void * find_font_user; ///< Passed to `find_font`.
+  /** Draw the appearances of the page's annotations over its content (12.5.5),
+   * as they are when the document is shown on a screen. */
+  bool annotations;
 } GPDFSCENE_Render_Options;
 
 /**

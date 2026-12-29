@@ -44,6 +44,9 @@ static GPDF_Result read_at(void * context, uint64_t offset, void * buffer,
   return ferror(file) ? GPDF_ERR_IO : GPDF_OK;
 }
 
+/* A page as a reader shows it. */
+static const GPDFSCENE_Render_Options SHOWN = {.annotations = true};
+
 /* A page is rendered when nothing on it was left out; anything else is a
  * refusal. */
 static int count(GPDF_Doc * doc, GSHSCENE_Store * store) {
@@ -58,7 +61,7 @@ static int count(GPDF_Doc * doc, GSHSCENE_Store * store) {
       return 2;
     }
     GPDFSCENE_Page_Report report;
-    if (gpdfscene_render_page(doc, i, store, list, NULL, &report) ==
+    if (gpdfscene_render_page(doc, i, store, list, &SHOWN, &report) ==
             GPDFSCENE_OK &&
         gpdfscene_report_complete(&report)) {
       rendered++;

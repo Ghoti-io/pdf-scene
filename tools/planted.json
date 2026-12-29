@@ -1222,5 +1222,59 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "annotation-hidden-drawn",
+    "file": "render/render.c",
+    "find": "(HIDDEN | NO_VIEW)",
+    "replace": "NO_VIEW",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "annotation-popup-drawn",
+    "file": "render/render.c",
+    "find": "annotation->type == GPDF_ANNOT_POPUP",
+    "replace": "0",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "annotation-matrix-ignored",
+    "file": "render/render.c",
+    "find": "return draw_form(in, form, multiply(form->matrix, place));",
+    "replace": "return draw_form(in, form, place);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "annotation-state-ignored",
+    "file": "render/render.c",
+    "find": "written = state ? gpdf_dictionary_find(normal, state) : NULL;",
+    "replace": "(void)state;\n    written = gpdf_dictionary_find(normal, \"On\");",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "annotation-link-reported",
+    "file": "render/render.c",
+    "find": "if (annotation->type != GPDF_ANNOT_LINK &&",
+    "replace": "if (1 ||",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "annotation-not-asked",
+    "file": "render/render.c",
+    "find": "options && options->annotations",
+    "replace": "options && 1",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

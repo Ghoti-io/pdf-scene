@@ -33,6 +33,7 @@
 
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf/content.h>
+#include <ghoti.io/pdf/annotation.h>
 #include <ghoti.io/pdf/filter.h>
 #include <ghoti.io/pdf/layer.h>
 #include <ghoti.io/pdf/page.h>
@@ -3162,8 +3163,23 @@ GPDFSCENE_Result gpdfscene_page_size(
 }
 
 /* Clip to the page, carry its content out, and pop whatever it left open. */
-static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
-    double width, double height) {
+/* The graphics state a page, and each annotation, starts with. */
+static void initial_state(Interpreter * in) {
+  State * state = &in->states[0];
+  memset(state, 0, sizeof *state);
+  state->ctm = (Matrix){1, 0, 0, 1, 0, 0};
+  state->fill.space = gpdfscene_device_space(1);
+  state->stroke.space = gpdfscene_device_space(1);
+  state->intent = 1;
+  state->scale = 1;
+  state->fill_alpha = state->stroke_alpha = 1;
+  state->width = 1;
+  state->miter_limit = 10;
+}
+
+/* Clip to the page as shown: the outermost clip of what is drawn. */
+static GPDFSCENE_Result clip_page(
+    Interpreter * in, double width, double height) {
   Matrix page = in->page;
   GPDFSCENE_Result result;
 
@@ -3183,11 +3199,11 @@ static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
     result = end_path(in, -1, false);
   }
   in->page = page;
-  if (result == GPDFSCENE_OK) {
-    result = run(in, content);
-  }
-  /* The page's clip is the outermost, so every state's are popped with it,
-   * after an error too. */
+  return result;
+}
+
+/* Every state's clips are popped with the page's, after an error too. */
+static GPDFSCENE_Result unwind(Interpreter * in, GPDFSCENE_Result result) {
   for (;;) {
     GPDFSCENE_Result popped = pop_clips(in);
     if (result == GPDFSCENE_OK) {
@@ -3198,10 +3214,161 @@ static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
     }
     in->depth--;
   }
-  if (result == GPDFSCENE_OK) {
-    result = left_unplaced(in);
-  }
   return result;
+}
+
+/* One annotation's appearance, its box carried to the annotation's rectangle
+ * (12.5.5). */
+static GPDFSCENE_Result draw_annotation(Interpreter * in,
+    const GPDF_Annotation * annotation, int rotate) {
+  enum { HIDDEN = 2, NO_ROTATE = 16, NO_VIEW = 32 };
+  const GPDF_Object * layer = NULL;
+  const GPDF_Object * all = NULL;
+  const GPDF_Object * normal = NULL;
+  const GPDF_Object * written = NULL;
+  const GPDF_Rect * rect = &annotation->rect;
+  GPDF_Ref ref = {0, 0};
+  Form * form = NULL;
+  double box[4];
+  double low[2] = {0, 0}, high[2] = {0, 0};
+  Matrix place;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  GPDF_Result read;
+  int i;
+
+  /* A popup is shown only when a reader opens it. */
+  if ((annotation->flags & (HIDDEN | NO_VIEW)) ||
+      annotation->type == GPDF_ANNOT_POPUP) {
+    return GPDFSCENE_OK;
+  }
+  read = gpdf_doc_dictionary_get(
+      in->doc, annotation->dictionary, "OC", &layer);
+  if (read == GPDF_OK && gpdf_object_type(layer) != GPDF_OBJECT_NULL) {
+    bool visible = true;
+    result = shown(in, layer, &visible);
+    if (!visible || result != GPDFSCENE_OK) {
+      return result;
+    }
+  }
+  if (read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(
+        in->doc, annotation->dictionary, "AP", &all);
+  }
+  if (read == GPDF_OK) {
+    written = gpdf_dictionary_find(all, "N");
+    read = gpdf_doc_get(in->doc, written, &normal);
+  }
+  /* One appearance for each state: `/AS` names the one shown. */
+  if (read == GPDF_OK &&
+      gpdf_object_type(normal) == GPDF_OBJECT_DICTIONARY) {
+    const char * state = annotation->appearance_state;
+    written = state ? gpdf_dictionary_find(normal, state) : NULL;
+    if (!written) {
+      return GPDFSCENE_OK; /* A state with no appearance shows nothing. */
+    }
+    read = gpdf_doc_get(in->doc, written, &normal);
+  }
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read != GPDF_OK ||
+      gpdf_object_type(normal) != GPDF_OBJECT_STREAM ||
+      gpdf_object_reference(written, &ref) != GPDF_OK) {
+    /* A link with no appearance has nothing to show, and neither has
+     * most else in a rectangle of no size. */
+    /* A reader draws a note's icon at its own size, whatever its box. */
+    if (annotation->type != GPDF_ANNOT_LINK &&
+        (annotation->type == GPDF_ANNOT_TEXT ||
+            (rect->right > rect->left && rect->top > rect->bottom))) {
+      note(in, GPDFSCENE_SKIPPED_ANNOTATION);
+    }
+    return GPDFSCENE_OK;
+  }
+  if (!numbers_of(in, normal, "BBox", box, 4, &read)) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  result = find_form(in, ref, normal, NULL, &form);
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (form == NULL || form->open) {
+    note(in, GPDFSCENE_SKIPPED_ANNOTATION);
+    return GPDFSCENE_OK;
+  }
+  /* The upright box of the form's box under its matrix. */
+  for (i = 0; i < 4; i++) {
+    const double x = box[i & 1 ? 2 : 0];
+    const double y = box[i & 2 ? 3 : 1];
+    const double at[2] = {
+        x * form->matrix.a + y * form->matrix.c + form->matrix.e,
+        x * form->matrix.b + y * form->matrix.d + form->matrix.f};
+    int k;
+    for (k = 0; k < 2; k++) {
+      low[k] = !i || at[k] < low[k] ? at[k] : low[k];
+      high[k] = !i || at[k] > high[k] ? at[k] : high[k];
+    }
+  }
+  if (!(high[0] > low[0] && high[1] > low[1] && rect->right > rect->left &&
+          rect->top > rect->bottom)) {
+    return GPDFSCENE_OK;
+  }
+  place.a = (rect->right - rect->left) / (high[0] - low[0]);
+  place.d = (rect->top - rect->bottom) / (high[1] - low[1]);
+  place.b = place.c = 0;
+  place.e = rect->left - low[0] * place.a;
+  place.f = rect->bottom - low[1] * place.d;
+  if ((annotation->flags & NO_ROTATE) && rotate % 360) {
+    /* Upright on a turned page, about its upper left corner (12.5.3). */
+    const double x = rect->left, y = rect->top;
+    const Matrix turn = rotate % 360 == 90 ? (Matrix){0, 1, -1, 0, x + y, y - x}
+        : rotate % 360 == 180 ? (Matrix){-1, 0, 0, -1, 2 * x, 2 * y}
+                              : (Matrix){0, -1, 1, 0, x - y, x + y};
+    place = multiply(place, turn);
+  }
+  return draw_form(in, form, multiply(form->matrix, place));
+}
+
+/* The annotations of a page, over its content. */
+static GPDFSCENE_Result draw_annotations(Interpreter * in, size_t page,
+    int rotate, double width, double height) {
+  size_t count = 0;
+  size_t i;
+  GPDF_Result read = gpdf_doc_annotation_count(in->doc, page, &count);
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  if (!count) {
+    return result;
+  }
+  initial_state(in);
+  in->hidden = 0;
+  result = clip_page(in, width, height);
+  for (i = 0; i < count && result == GPDFSCENE_OK; i++) {
+    GPDF_Annotation annotation;
+    read = gpdf_doc_annotation(in->doc, page, i, &annotation);
+    if (read == GPDF_ERR_OOM) {
+      result = GPDFSCENE_ERR_OOM;
+    }
+    else if (read != GPDF_OK) {
+      note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    }
+    else {
+      result = draw_annotation(in, &annotation, rotate);
+    }
+  }
+  return unwind(in, result);
+}
+
+static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
+    double width, double height) {
+  GPDFSCENE_Result result = clip_page(in, width, height);
+  if (result == GPDFSCENE_OK) {
+    result = run(in, content);
+  }
+  return unwind(in, result);
 }
 
 GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
@@ -3244,7 +3411,6 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     result = from_pdf(read);
   }
   else {
-    State * state = &in->states[0];
     in->doc = doc;
     in->allocator = allocator;
     in->find_font = options ? options->find_font : NULL;
@@ -3254,14 +3420,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     in->list = list;
     in->page = page_matrix(&found, &width, &height);
     in->clip_rule = -1;
-    state->ctm = (Matrix){1, 0, 0, 1, 0, 0};
-    state->fill.space = gpdfscene_device_space(1);
-    state->stroke.space = gpdfscene_device_space(1);
-    state->intent = 1;
-    state->scale = 1;
-    state->fill_alpha = state->stroke_alpha = 1;
-    state->width = 1;
-    state->miter_limit = 10;
+    initial_state(in);
     result = gpdfscene_colors_create(doc, allocator,
         options ? options->cmyk_profile : NULL,
         options ? options->cmyk_profile_size : 0, &in->colors);
@@ -3278,6 +3437,13 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     }
     if (result == GPDFSCENE_OK) {
       result = draw(in, content, width, height);
+    }
+    if (result == GPDFSCENE_OK && options && options->annotations) {
+      result =
+          draw_annotations(in, page, found.rotate, width, height);
+    }
+    if (result == GPDFSCENE_OK) {
+      result = left_unplaced(in);
     }
     drop_path(in);
     destroy_members(in);
@@ -3301,7 +3467,7 @@ const char * gpdfscene_feature_string(GPDFSCENE_Feature feature) {
       "xobject", "inline image", "shading", "color space", "transparency",
       "optional content", "unknown operator", "damage", "approximated CMYK",
       "approximated profile", "substituted font",
-      "approximated blend space"};
+      "approximated blend space", "annotation"};
   return (unsigned)feature < GPDFSCENE_FEATURE_COUNT ? names[feature]
                                                      : "unknown";
 }
