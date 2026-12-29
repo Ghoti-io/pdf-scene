@@ -1163,8 +1163,8 @@
   {
     "id": "image-short-data-silent",
     "file": "image/image.c",
-    "find": "out->damaged = plane.length < plane.stride * plane.height;",
-    "replace": "out->damaged = false;",
+    "find": "plane.short_of_rows || plane.length < plane.stride * plane.height;",
+    "replace": "plane.short_of_rows;",
     "tests": [
       "testRender"
     ]
@@ -1273,6 +1273,60 @@
     "file": "render/render.c",
     "find": "options && options->annotations",
     "replace": "options && 1",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-transform-ignored",
+    "file": "image/image.c",
+    "find": "options.jpeg_color_transform = GIMG_JPEG_COLOR_TRANSFORM_NONE;",
+    "replace": "options.jpeg_color_transform = GIMG_JPEG_COLOR_TRANSFORM_AUTO;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-fax-black-ignored",
+    "file": "image/image.c",
+    "find": "options.black_is_1 = p[BLACK] != 0;",
+    "replace": "options.black_is_1 = 0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-fax-short-black",
+    "file": "image/image.c",
+    "find": "options.black_is_1 ? 0x00 : 0xFF",
+    "replace": "options.black_is_1 ? 0xFF : 0x00",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-fax-short-unreported",
+    "file": "image/image.c",
+    "find": "plane->short_of_rows = true;",
+    "replace": "plane->short_of_rows = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-jpeg-alpha-counted",
+    "file": "image/image.c",
+    "find": "format->channel_model == GIMG_CHANNEL_RGBA",
+    "replace": "format->channel_model == GIMG_CHANNEL_GRAY",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "image-mask-always-stencil",
+    "file": "image/image.c",
+    "find": "(void)gpdf_object_boolean(value, &mask->stencil);",
+    "replace": "mask->stencil = true;",
     "tests": [
       "testRender"
     ]

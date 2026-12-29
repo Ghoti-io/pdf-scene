@@ -223,7 +223,9 @@ components, what composites in it is reported approximated.
 XObjects and inline images become images of the store: eight bits a sample in
 the target's space, converted through the color space, with `Decode`, an
 index, and a soft mask, matte, explicit mask or color key applied.  A stencil
-is an alpha-only image painted with the fill color.  An image is shrunk by
+is an alpha-only image painted with the fill color.  An explicit mask that does
+not say it is a stencil, as 8.9.6.3 has it, is read for alpha, which is what
+PDFium, Poppler and MuPDF do.  An image is shrunk by
 averaging.  It is enlarged smoothly where it says `Interpolate`, or has at
 least 48 texels to the inch of the page; a coarser one keeps hard edges.
 PDFium, Poppler and MuPDF smooth a moderate enlargement whatever the file
@@ -232,8 +234,7 @@ read once for each intent and resource dictionary it is drawn with.
 
 An image of more than 2^26 pixels is not drawn.  A JPEG is read by `image`.
 
-Not yet drawn, and reported: CCITT, JBIG2 and JPEG 2000 images, a JPEG whose
-`ColorTransform` differs from its default with no Adobe marker to settle it,
+Not yet drawn, and reported: JBIG2 and JPEG 2000 images,
 fonts that are not embedded where no stand-in is
 given, composite ones among them, and the other predefined CMaps.
 

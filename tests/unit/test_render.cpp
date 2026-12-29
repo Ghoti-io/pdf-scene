@@ -2225,6 +2225,17 @@ TEST(Images, AnExplicitMaskAndAColorKeyCutOut) {
   EXPECT_EQ(key.at(14, 5), NONE);
 }
 
+TEST(Images, AMaskThatIsNoStencilIsReadAsAlpha) {
+  /* The same bits as a stencil would cut out the other half. */
+  Loaded l(image_page(RGB2 + "/Mask 6 0 R", "ff0000 0000ff>", "",
+      {stream_of("/Subtype /Image /Width 2 /Height 1 /BitsPerComponent 1 "
+                 "/ColorSpace /DeviceGray /Filter /ASCIIHexDecode",
+          "80>")}));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), RED);
+  EXPECT_EQ(l.at(14, 5), NONE);
+}
+
 TEST(Images, AnInlineImageIsDrawnWithItsShortNames) {
   Loaded l(file("q 20 0 0 10 0 0 cm "
                 "BI /W 2 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000 0000ff> EI Q"));
@@ -2252,7 +2263,9 @@ TEST(Images, OneThatCannotBeReadIsStillMarked) {
            "/Width 65536 /Height 65536 /BitsPerComponent 1 "
            "/ColorSpace /DeviceGray",
            "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray "
-           "/Filter /DCTDecode"}) {
+           "/Filter /DCTDecode",
+           "/Width 1 /Height 1 /BitsPerComponent 1 /ColorSpace /DeviceGray "
+           "/Filter /CCITTFaxDecode /DecodeParms <</Columns 70000>>"}) {
     Loaded l(image_page(entries, "x"));
     ASSERT_EQ(l.render(), GPDFSCENE_OK) << entries;
     EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_IMAGE), 1u) << entries;
@@ -2408,4 +2421,50 @@ TEST(Annotations, NoRotateStaysUprightOnATurnedPage) {
     }
     EXPECT_GT(black, 0) << upright;
   }
+}
+
+TEST(Images, FaxDataIsReadWithItsParameters) {
+  /* Eight by two in Group 3: a black row, then a white one. */
+  const string entries = "/Width 8 /Height 2 /BitsPerComponent 1 "
+                         "/ColorSpace /DeviceGray "
+                         "/Filter [/ASCIIHexDecode /CCITTFaxDecode] ";
+  const string parms = "/DecodeParms [null <</Columns 8 /EndOfBlock false";
+  Loaded l(image_page(entries + parms + ">>]", "351660>"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 2), BLACK);
+  EXPECT_EQ(l.at(4, 7), "ffffffff");
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 0u);
+  Loaded turned(image_page(entries + parms + " /BlackIs1 true>>]", "351660>"));
+  turned.draw();
+  EXPECT_EQ(turned.at(4, 2), "ffffffff");
+  EXPECT_EQ(turned.at(4, 7), BLACK);
+}
+
+TEST(Images, FaxRowsTheDataDoesNotReachAreWhiteAndReported) {
+  /* One black row of two. */
+  Loaded l(image_page("/Width 8 /Height 2 /BitsPerComponent 1 "
+                      "/ColorSpace /DeviceGray "
+                      "/Filter [/ASCIIHexDecode /CCITTFaxDecode] "
+                      "/DecodeParms [null <</Columns 8 /EndOfBlock false>>]",
+      "3514>"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 2), BLACK);
+  EXPECT_EQ(l.at(4, 7), "ffffffff");
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+}
+
+TEST(Images, ColorTransformOverridesTheJpegsOwnMarkers) {
+  const string entries = "/Width 8 /Height 8 /BitsPerComponent 8 "
+                         "/ColorSpace /DeviceRGB "
+                         "/Filter [/ASCIIHexDecode /DCTDecode]";
+  const string jpeg = "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803011100021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00fc5faff29cff00bf83ffd9>";
+  Loaded plain(image_page(entries, jpeg));
+  plain.draw();
+  Loaded stored(image_page(
+      entries + " /DecodeParms [null <</ColorTransform 0>>]", jpeg));
+  stored.draw();
+  EXPECT_EQ(plain.count(GPDFSCENE_SKIPPED_IMAGE), 0u);
+  /* Red, and the Y, Cb and Cr it is coded as. */
+  EXPECT_EQ(plain.at(4, 5).substr(0, 2), "fe");
+  EXPECT_EQ(stored.at(4, 5).substr(0, 2), "4c");
 }

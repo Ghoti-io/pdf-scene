@@ -27,3 +27,11 @@ bug1889122.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree m
 issue18072.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree more closely.
 issue19505.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree more closely.
 issue21068.pdf	0	Thin form-field borders set down a pixel apart; MuPDF's agree more closely.
+bug1245391_reduced.pdf	0	Image edges anti-aliased where theirs are snapped to whole pixels.
+freeculture.pdf	0	Image edges anti-aliased where theirs are snapped to whole pixels.
+issue5747.pdf	0	A scanned or resampled image, sampled a fraction of a pixel apart.
+issue7229.pdf	0	A scanned or resampled image, sampled a fraction of a pixel apart.
+issue7229.pdf	1	A scanned or resampled image, sampled a fraction of a pixel apart.
+perf_images_inline_raw.pdf	0	A scanned or resampled image, sampled a fraction of a pixel apart.
+perf_images_jpeg_thumbnails.pdf	0	Image edges anti-aliased where theirs are snapped to whole pixels.
+perf_images_repeated.pdf	0	Image edges anti-aliased where theirs are snapped to whole pixels.

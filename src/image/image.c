@@ -9,6 +9,7 @@
 
 #include "image.h"
 
+#include <ghoti.io/image/ccitt.h>
 #include <ghoti.io/image/image.h>
 #include <ghoti.io/pdf/filter.h>
 #include <ghoti.io/shape-scene/image.h>
@@ -22,12 +23,16 @@ typedef struct {
   uint32_t width;
   uint32_t height;
   uint32_t components;
+  uint32_t step; /* Samples from one pixel to the next, where more. */
   uint32_t bits;
   size_t stride;
   const uint8_t * data;
   size_t length;
   GPDF_Decoded decoded;
   GIMG_Raster * raster;
+  GIMG_CCITT_Bitmap fax;
+  uint8_t * white; /* A fax's rows, filled out. */
+  bool short_of_rows;
 } Plane;
 
 typedef struct {
@@ -82,20 +87,58 @@ static double number_or(const GPDF_Object * object, double otherwise) {
 
 static void plane_clear(const gpdfscene_ImageContext * context, Plane * plane) {
   gimg_raster_destroy(plane->raster);
+  gimg_ccitt_bitmap_destroy(&plane->fax);
+  if (plane->white) {
+    context->allocator->free_fn(context->allocator->ctx, plane->white);
+  }
   gpdf_decoded_clear(&plane->decoded, gpdf_doc_allocator(context->doc));
   memset(plane, 0, sizeof *plane);
 }
 
+/* A decode parameter of the filter the decoding stopped at, or `otherwise`. */
+static GPDFSCENE_Result parameter(const gpdfscene_ImageContext * context,
+    const Plane * plane, const char * key, double otherwise, double * out) {
+  const GPDF_Object * value = NULL;
+  bool flag = false;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  if (plane->decoded.parameters) {
+    result = entry(context, plane->decoded.parameters, key, NULL, &value);
+  }
+  *out = gpdf_object_boolean(value, &flag) == GPDF_OK
+      ? (double)flag
+      : number_or(value, otherwise);
+  return result;
+}
+
 /* The samples a `DCTDecode` stream's JPEG holds.  `*ok` is false for one that
  * is not read. */
-static GPDFSCENE_Result jpeg_plane(Plane * plane, bool * ok) {
+static GPDFSCENE_Result jpeg_plane(
+    const gpdfscene_ImageContext * context, Plane * plane, bool * ok) {
+  GIMG_Load_Options options;
   GIMG_Stream * stream = NULL;
   GIMG_Doc * doc = NULL;
-  GIMG_Result result = gimg_stream_create_memory(
-      plane->decoded.data, plane->decoded.length, &stream);
+  GIMG_Result result;
+  double transform = -1;
+  GPDFSCENE_Result asked =
+      parameter(context, plane, "ColorTransform", -1, &transform);
+
   *ok = false;
+  if (asked != GPDFSCENE_OK) {
+    return asked;
+  }
+  /* Where the file states none, the JPEG's markers decide, which agrees with
+   * Table 13's default. */
+  gimg_load_options_default(&options);
+  if (transform == 0) {
+    options.jpeg_color_transform = GIMG_JPEG_COLOR_TRANSFORM_NONE;
+  }
+  else if (transform == 1) {
+    options.jpeg_color_transform = GIMG_JPEG_COLOR_TRANSFORM_YCC;
+  }
+  result = gimg_stream_create_memory(
+      plane->decoded.data, plane->decoded.length, &stream);
   if (result == GIMG_OK) {
-    result = gimg_doc_load(stream, NULL, NULL, &doc);
+    result = gimg_doc_load(stream, &options, NULL, &doc);
   }
   if (result == GIMG_OK) {
     GIMG_Item * first = gimg_doc_item(doc, 0);
@@ -106,7 +149,11 @@ static GPDFSCENE_Result jpeg_plane(Plane * plane, bool * ok) {
     const GIMG_Pixel_Format * format = gimg_raster_format(plane->raster);
     plane->width = gimg_raster_width(plane->raster);
     plane->height = gimg_raster_height(plane->raster);
-    plane->components = format->channel_count;
+    /* A color JPEG comes back with a fourth, opaque, channel. */
+    plane->step = format->channel_count;
+    plane->components = format->channel_model == GIMG_CHANNEL_RGBA
+        ? 3
+        : format->channel_count;
     plane->bits = 8;
     plane->stride = gimg_raster_stride_bytes(plane->raster);
     plane->data = gimg_raster_pixels_const(plane->raster);
@@ -119,36 +166,69 @@ static GPDFSCENE_Result jpeg_plane(Plane * plane, bool * ok) {
   return result == GIMG_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
 }
 
-/* Whether the file asks for its JPEG's colors to be taken otherwise than the
- * JPEG reader takes one with no Adobe marker: `/ColorTransform` against
- * table 13's default. */
-static GPDFSCENE_Result transform_asked(
-    const gpdfscene_ImageContext * context, const Plane * plane,
-    uint32_t components, bool * out) {
-  const GPDF_Object * value = NULL;
-  const uint8_t * data = plane->decoded.data;
-  double asked;
-  size_t i;
-  GPDFSCENE_Result result = GPDFSCENE_OK;
+/* The samples of `CCITTFaxDecode` data (7.4.6, Table 11), `width` by
+ * `height`.  `*ok` is false for data that is not read. */
+static GPDFSCENE_Result fax_plane(const gpdfscene_ImageContext * context,
+    Plane * plane, uint32_t width, uint32_t height, bool * ok) {
+  static const char * const keys[] = {"K", "Columns", "Rows", "EndOfLine",
+      "EncodedByteAlign", "EndOfBlock", "BlackIs1",
+      "DamagedRowsBeforeError"};
+  enum { K, COLUMNS, ROWS, END_OF_LINE, ALIGN, END_OF_BLOCK, BLACK, DAMAGED };
+  double p[] = {0, 1728, 0, 0, 0, 1, 0, 0};
+  GIMG_CCITT_Options options = GIMG_CCITT_OPTIONS_INIT;
+  GIMG_Result read;
+  size_t whole;
+  int i;
 
-  *out = false;
-  if (components < 3 || !plane->decoded.parameters) {
-    return result;
-  }
-  result = entry(context, plane->decoded.parameters, "ColorTransform", NULL,
-      &value);
-  asked = number_or(value, -1);
-  if (result != GPDFSCENE_OK || asked < 0 ||
-      (asked != 0) == (components == 3)) {
-    return result;
-  }
-  for (i = 0; i + 5 <= plane->decoded.length; i++) {
-    if (!memcmp(data + i, "Adobe", 5)) {
-      return result; /* The marker decides. */
+  *ok = false;
+  for (i = 0; i <= DAMAGED; i++) {
+    GPDFSCENE_Result result =
+        parameter(context, plane, keys[i], p[i], &p[i]);
+    if (result != GPDFSCENE_OK) {
+      return result;
     }
   }
-  *out = true;
-  return result;
+  /* A row narrower than the image would leave its right side unsaid. */
+  if (!(p[COLUMNS] >= width && p[COLUMNS] <= 65536)) {
+    return GPDFSCENE_OK;
+  }
+  options.k = p[K] < 0 ? -1 : p[K] > 0 ? 1 : 0;
+  options.columns = (uint32_t)p[COLUMNS];
+  options.rows = p[ROWS] >= 1 && p[ROWS] <= 65536 ? (uint32_t)p[ROWS] : height;
+  options.end_of_line = p[END_OF_LINE] != 0;
+  options.encoded_byte_align = p[ALIGN] != 0;
+  options.end_of_block = p[END_OF_BLOCK] != 0;
+  options.black_is_1 = p[BLACK] != 0;
+  options.damaged_rows_before_error =
+      p[DAMAGED] > 0 && p[DAMAGED] <= 65536 ? (uint32_t)p[DAMAGED] : 0;
+  read = gimg_ccitt_decode(plane->decoded.data, plane->decoded.length,
+      &options, NULL, NULL, &plane->fax);
+  if (read != GIMG_OK) {
+    return read == GIMG_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  plane->width = width;
+  plane->height = height;
+  plane->bits = 1;
+  plane->stride = plane->fax.row_bytes;
+  plane->data = plane->fax.data;
+  plane->length = plane->fax.size;
+  whole = plane->stride * height;
+  if (plane->length < whole) {
+    /* Rows the data does not reach are left white. */
+    plane->white = context->allocator->malloc_fn(context->allocator->ctx, whole);
+    if (!plane->white) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    memset(plane->white, options.black_is_1 ? 0x00 : 0xFF, whole);
+    if (plane->length) {
+      memcpy(plane->white, plane->data, plane->length);
+    }
+    plane->data = plane->white;
+    plane->length = whole;
+    plane->short_of_rows = true;
+  }
+  *ok = true;
+  return GPDFSCENE_OK;
 }
 
 /* Read the samples of an image of `components` components and `bits` bits.
@@ -188,14 +268,18 @@ static GPDFSCENE_Result plane_load(const gpdfscene_ImageContext * context,
     return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
   }
   if (plane->decoded.stopped == GPDF_FILTER_DCT) {
-    bool asked = false;
-    result = transform_asked(context, plane, components, &asked);
-    if (result != GPDFSCENE_OK || asked) {
-      return result;
-    }
-    result = jpeg_plane(plane, ok);
+    result = jpeg_plane(context, plane, ok);
     *ok = *ok && plane->components == components &&
         (uint64_t)plane->width * plane->height <= GPDFSCENE_MOST_PIXELS;
+    return result;
+  }
+  if (plane->decoded.stopped == GPDF_FILTER_CCITT_FAX) {
+    if (components != 1 || bits != 1) {
+      return GPDFSCENE_OK;
+    }
+    result =
+        fax_plane(context, plane, (uint32_t)width, (uint32_t)height, ok);
+    plane->components = 1;
     return result;
   }
   if (plane->decoded.stopped != GPDF_FILTER_NONE ||
@@ -216,7 +300,8 @@ static GPDFSCENE_Result plane_load(const gpdfscene_ImageContext * context,
 /* One sample; 0 past the end of data that stops early. */
 static uint32_t sample(
     const Plane * plane, uint32_t x, uint32_t y, uint32_t component) {
-  const size_t at = (size_t)x * plane->components + component;
+  const size_t at =
+      (size_t)x * (plane->step ? plane->step : plane->components) + component;
   const size_t row = (size_t)y * plane->stride;
   size_t byte = row + at * plane->bits / 8;
   if (plane->bits == 16) {
@@ -408,7 +493,12 @@ static GPDFSCENE_Result mask_load(const gpdfscene_ImageContext * context,
       }
       return result;
     }
-    mask->stencil = true;
+    /* One that does not say it is a stencil (8.9.6.3 has it be one) is read
+     * as PDFium, Poppler and MuPDF read it: its gray is the alpha. */
+    if (result == GPDFSCENE_OK) {
+      result = entry(context, object, "ImageMask", NULL, &value);
+      (void)gpdf_object_boolean(value, &mask->stencil);
+    }
   }
   else {
     out->soft = true;
@@ -610,7 +700,8 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
     plane_clear(context, &plane);
     return result;
   }
-  out->damaged = plane.length < plane.stride * plane.height;
+  out->damaged =
+      plane.short_of_rows || plane.length < plane.stride * plane.height;
   out->stencil = stencil;
   if (!stencil && object) {
     result = mask_load(context, dictionary, components, &mask, out);
