@@ -64,6 +64,9 @@ typedef enum {
   /** A font the document does not embed, drawn with one the caller gave.
    * Leaves nothing out; the report names it. */
   GPDFSCENE_SUBSTITUTED_FONT,
+  /** Transparency whose group states a CMYK or Lab space, composited in the
+   * target's space.  Leaves nothing out. */
+  GPDFSCENE_APPROXIMATED_BLEND_SPACE,
   GPDFSCENE_FEATURE_COUNT ///< Number of entries; not itself one.
 } GPDFSCENE_Feature;
 

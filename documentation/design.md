@@ -71,8 +71,7 @@ form that cannot be drawn, has a box where it would have been: the form's
 `/BBox` under its `/Matrix`, or an image's unit square. Text, shadings, colors and damage have one placeholder of
 each kind for the page and no box, since where they would have fallen is not
 known without fonts and shading dictionaries; so do forms and images past the
-first 64, and those that cannot be read. Transparency is drawn, opaque, so it
-has none.
+first 64, and those that cannot be read.
 
 Text can also be a clip (`Tr` 4 to 7). Its outlines are not known, and
 painting what it should have masked over the whole of the current clip would
@@ -204,6 +203,20 @@ The stated widths place the glyphs, or the stand-in's where none are stated;
 glyphs are not stretched to fit.  The report names each substitution.  The
 library reads no files and holds no fonts, so which font stands in for which
 is the caller's choice.
+
+## Transparency
+
+The constant alphas are the paints' alphas.  An object that blends or carries a
+soft mask is a group of one.  A form with a transparency group is a group of
+the display list, isolated and knockout as it says; its content starts opaque,
+and the state's alpha, blend mode and mask apply to the whole.  A path filled
+and stroked at once is a knockout group where either shows through.
+
+A soft mask's group is recorded as a picture and placed where its `gs` is met.
+A transfer function is sampled at 256 points.
+
+The waist blends in the target's space.  Where a group states a space of four
+components, what composites in it is reported approximated.
 
 Not yet drawn, and reported: fonts that are not embedded where no stand-in is
 given, composite ones among them, and the other predefined CMaps.

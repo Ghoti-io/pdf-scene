@@ -18,3 +18,4 @@ issue5334.pdf	0	Small text: the same glyphs, edges weighed differently by all th
 perf_text_cff_embedded_variants.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 perf_text_cid_truetype.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
 perf_text_cmap_mixed.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
+knockout_smask.pdf	0	A masked object in a knockout group: the mask is opacity, not shape (ISO 32000-1 11.4), as Ghostscript draws it; PDFium lets what is under it through.

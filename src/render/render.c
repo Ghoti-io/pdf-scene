@@ -40,6 +40,8 @@
 #include <ghoti.io/shape-geometry/path.h>
 #include <ghoti.io/shape-scene/clip_union.h>
 #include <ghoti.io/shape-scene/list.h>
+#include <ghoti.io/shape-scene/mask.h>
+#include <ghoti.io/pdf-scene/function.h>
 #include <ghoti.io/shape-scene/report.h>
 #include <ghoti.io/shape-scene/resource.h>
 #include <ghoti.io/shape-scene/stroke.h>
@@ -104,8 +106,24 @@ typedef struct Flat {
   bool flat;
 } Flat;
 
+/* A soft mask read for one state dictionary. */
+typedef struct Masked {
+  struct Masked * next;
+  const GPDF_Object * object;
+  const GSHSCENE_Resource * mask;
+  /* The mask's space to the space of the content `gs` was met in. */
+  Matrix map;
+} Masked;
+
 typedef struct State {
   Matrix ctm;
+  /* Transparency (11): the constant alphas, the blend mode, and the soft
+   * mask with where it lies in the space of the list being recorded. */
+  double fill_alpha;
+  double stroke_alpha;
+  uint32_t blend; /* A GSHSCENE_Composite. */
+  const Masked * mask; /* NULL for none. */
+  Matrix mask_map;
   Color fill;
   Color stroke;
   double width;
@@ -145,6 +163,10 @@ typedef struct Form {
   double box[4];
   Matrix matrix;
   bool glyph; /* A Type 3 font's: it has no box to clip to. */
+  bool group; /* A transparency group, */
+  bool isolated;
+  bool knockout;
+  bool foreign; /* whose space the target's is not. */
   Drawing * drawings;
   bool open; /* Being drawn, so that drawing it again would not end. */
 } Form;
@@ -165,6 +187,8 @@ struct gpdfscene_Interpreter {
   Matrix page; /* User space at the start to the page as shown. */
   gpdfscene_Colors * colors;
   Loaded * fonts;
+  Masked * masks;
+  bool foreign; /* The group in hand states a space not blended in. */
   GPDFSCENE_Find_Font find_font;
   void * find_font_user;
   Matrix text;      /* Tm. */
@@ -464,6 +488,13 @@ static GPDFSCENE_Result close_subpath(Interpreter * in) {
 
 /* The paint of a color.  `*paints` is false where there is nothing to paint
  * with: a space not drawn, which is counted, or one that marks nothing. */
+static GPDFSCENE_Result open_object(
+    Interpreter * in, double alpha, bool * opened);
+static GPDFSCENE_Result open_both(
+    Interpreter * in, bool * opened, const Masked ** held);
+static GPDFSCENE_Result pop_group(
+    Interpreter * in, bool opened, GPDFSCENE_Result result);
+
 static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
     GSHSCENE_Paint * paint, bool * paints) {
   gpdfscene_Paint_Kind kind = GPDFSCENE_PAINT_UNKNOWN;
@@ -507,11 +538,17 @@ static GPDFSCENE_Result fill_path(Interpreter * in,
   bool paints = false;
   GPDFSCENE_Result result =
       paint_of(in, &in->states[in->depth].fill, &paint, &paints);
+  bool opened = false;
   if (result != GPDFSCENE_OK || !paints) {
     return result;
   }
-  return from_scene(
-      in, gshscene_list_fill(in->list, path, map, rule, &paint, 0, 0.0));
+  paint.rgba[3] = in->states[in->depth].fill_alpha;
+  result = open_object(in, paint.rgba[3], &opened);
+  if (result == GPDFSCENE_OK) {
+    result = from_scene(
+        in, gshscene_list_fill(in->list, path, map, rule, &paint, 0, 0.0));
+  }
+  return pop_group(in, opened, result);
 }
 
 static GPDFSCENE_Result stroke_path(Interpreter * in,
@@ -550,11 +587,17 @@ static GPDFSCENE_Result stroke_path(Interpreter * in,
   result = from_scene(
       in, gshscene_store_intern_stroke_style(in->store, &style, &resource));
   if (result == GPDFSCENE_OK && resource) {
-    result = from_scene(in,
-        gshscene_list_stroke(
-            in->list, path, resource, &placed, &paint, 0, 0.0));
-    gshscene_resource_release(resource);
+    bool opened = false;
+    paint.rgba[3] = state->stroke_alpha;
+    result = open_object(in, paint.rgba[3], &opened);
+    if (result == GPDFSCENE_OK) {
+      result = from_scene(in,
+          gshscene_list_stroke(
+              in->list, path, resource, &placed, &paint, 0, 0.0));
+    }
+    result = pop_group(in, opened, result);
   }
+  gshscene_resource_release(resource);
   return result;
 }
 
@@ -584,9 +627,15 @@ static GPDFSCENE_Result fill_thin(Interpreter * in, const GSHGEOM_Map * map) {
   if (result == GPDFSCENE_OK && resource) {
     /* Whole pixels, as the line the device draws is one (10.6.4): weighed by
      * area, a line on a pixel boundary would be two faint ones. */
-    result = from_scene(in,
-        gshscene_list_stroke_antialias(in->list, path, resource, map, &paint,
-            GSHSCENE_ANTIALIAS_NONE, 0, 0.0));
+    bool opened = false;
+    paint.rgba[3] = in->states[in->depth].fill_alpha;
+    result = open_object(in, paint.rgba[3], &opened);
+    if (result == GPDFSCENE_OK) {
+      result = from_scene(in,
+          gshscene_list_stroke_antialias(in->list, path, resource, map, &paint,
+              GSHSCENE_ANTIALIAS_NONE, 0, 0.0));
+    }
+    result = pop_group(in, opened, result);
   }
   gshscene_resource_release(resource);
   gshscene_resource_release(path);
@@ -659,14 +708,23 @@ static GPDFSCENE_Result end_path(Interpreter * in, int rule, bool stroke) {
   else if (in->path && !mapped && (rule >= 0 || stroke)) {
     note(in, GPDFSCENE_SKIPPED_DAMAGE);
   }
-  if (result == GPDFSCENE_OK && resource && rule >= 0) {
-    result = fill_path(in, resource, &map, (GSHGEOM_Fill_Rule)rule);
-  }
-  if (result == GPDFSCENE_OK && resource && rule >= 0 && in->thin) {
-    result = fill_thin(in, &map);
-  }
-  if (result == GPDFSCENE_OK && resource && stroke) {
-    result = stroke_path(in, resource, &map);
+  if (result == GPDFSCENE_OK && resource) {
+    bool opened = false;
+    const Masked * held = in->states[in->depth].mask;
+    if (rule >= 0 && stroke) {
+      result = open_both(in, &opened, &held);
+    }
+    if (result == GPDFSCENE_OK && rule >= 0) {
+      result = fill_path(in, resource, &map, (GSHGEOM_Fill_Rule)rule);
+    }
+    if (result == GPDFSCENE_OK && rule >= 0 && in->thin) {
+      result = fill_thin(in, &map);
+    }
+    if (result == GPDFSCENE_OK && stroke) {
+      result = stroke_path(in, resource, &map);
+    }
+    in->states[in->depth].mask = held;
+    result = pop_group(in, opened, result);
   }
   if (result == GPDFSCENE_OK && clip >= 0) {
     GSHSCENE_Result pushed = resource
@@ -699,6 +757,126 @@ static GPDFSCENE_Result pop_clips(Interpreter * in) {
   }
   return result;
 }
+
+/* ---- Transparency ------------------------------------------------------- */
+
+/* Begin a group that composites as the state says.  Its items are of the
+ * list in hand. */
+static GPDFSCENE_Result push_group(Interpreter * in, double opacity,
+    uint32_t blend, const Masked * mask, Matrix mask_map, bool isolated,
+    bool knockout, bool * opened) {
+  const double linear[4] = {mask_map.a, mask_map.c, mask_map.b, mask_map.d};
+  const double move[2] = {mask_map.e, mask_map.f};
+  GSHSCENE_Group group;
+  GPDFSCENE_Result result;
+
+  *opened = false;
+  memset(&group, 0, sizeof group);
+  group.opacity = opacity;
+  group.composite = blend;
+  group.isolation = isolated ? GSHSCENE_ISOLATION_ISOLATED
+                             : GSHSCENE_ISOLATION_NON_ISOLATED;
+  group.knockout = knockout;
+  if (mask) {
+    if (gshgeom_map_from_matrix(2, linear, move, &group.soft_mask_map) !=
+        GSHGEOM_OK) {
+      note(in, GPDFSCENE_SKIPPED_DAMAGE);
+      memset(&group.soft_mask_map, 0, sizeof group.soft_mask_map);
+    }
+    else {
+      group.soft_mask = mask->mask;
+    }
+  }
+  if (in->foreign && (blend || mask || opacity < 1)) {
+    note(in, GPDFSCENE_APPROXIMATED_BLEND_SPACE);
+  }
+  result = from_scene(in, gshscene_list_group_push(in->list, &group, 0, 0.0));
+  *opened = result == GPDFSCENE_OK;
+  return result;
+}
+
+static GPDFSCENE_Result pop_group(
+    Interpreter * in, bool opened, GPDFSCENE_Result result) {
+  if (opened) {
+    GPDFSCENE_Result popped =
+        from_scene(in, gshscene_list_group_pop(in->list));
+    if (result == GPDFSCENE_OK) {
+      result = popped;
+    }
+  }
+  return result;
+}
+
+/* One object that blends or is masked is a group of its own.  Its alpha is
+ * its paint's. */
+static GPDFSCENE_Result open_object(
+    Interpreter * in, double alpha, bool * opened) {
+  const State * state = &in->states[in->depth];
+  *opened = false;
+  if (!state->blend && !state->mask) {
+    if (in->foreign && alpha < 1) {
+      note(in, GPDFSCENE_APPROXIMATED_BLEND_SPACE);
+    }
+    return GPDFSCENE_OK;
+  }
+  return push_group(
+      in, 1, state->blend, state->mask, state->mask_map, true, false, opened);
+}
+
+/* A path filled and stroked at once is painted as a knockout group, so that
+ * the stroke does not composite with the fill under it (11.7.4.4).  The mask
+ * is the group's and not its elements'; the caller puts `held` back. */
+static GPDFSCENE_Result open_both(
+    Interpreter * in, bool * opened, const Masked ** held) {
+  State * state = &in->states[in->depth];
+  GPDFSCENE_Result result;
+
+  *opened = false;
+  *held = state->mask;
+  if (state->fill_alpha >= 1 && state->stroke_alpha >= 1 && !state->blend &&
+      !state->mask) {
+    return GPDFSCENE_OK;
+  }
+  result = push_group(
+      in, 1, 0, state->mask, state->mask_map, false, true, opened);
+  state->mask = NULL;
+  return result;
+}
+
+static uint32_t blend_of(const GPDF_Object * name, bool * known) {
+  static const struct {
+    const char * name;
+    uint32_t composite;
+  } modes[] = {{"Normal", GSHSCENE_COMPOSITE_SRC_OVER},
+      {"Compatible", GSHSCENE_COMPOSITE_SRC_OVER},
+      {"Multiply", GSHSCENE_COMPOSITE_MULTIPLY},
+      {"Screen", GSHSCENE_COMPOSITE_SCREEN},
+      {"Overlay", GSHSCENE_COMPOSITE_OVERLAY},
+      {"Darken", GSHSCENE_COMPOSITE_DARKEN},
+      {"Lighten", GSHSCENE_COMPOSITE_LIGHTEN},
+      {"ColorDodge", GSHSCENE_COMPOSITE_COLOR_DODGE},
+      {"ColorBurn", GSHSCENE_COMPOSITE_COLOR_BURN},
+      {"HardLight", GSHSCENE_COMPOSITE_HARD_LIGHT},
+      {"SoftLight", GSHSCENE_COMPOSITE_SOFT_LIGHT},
+      {"Difference", GSHSCENE_COMPOSITE_DIFFERENCE},
+      {"Exclusion", GSHSCENE_COMPOSITE_EXCLUSION},
+      {"Hue", GSHSCENE_COMPOSITE_HUE},
+      {"Saturation", GSHSCENE_COMPOSITE_SATURATION},
+      {"Color", GSHSCENE_COMPOSITE_COLOR},
+      {"Luminosity", GSHSCENE_COMPOSITE_LUMINOSITY}};
+  size_t i;
+  for (i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+    if (is_name(name, modes[i].name)) {
+      *known = true;
+      return modes[i].composite;
+    }
+  }
+  *known = false;
+  return GSHSCENE_COMPOSITE_SRC_OVER;
+}
+
+static GPDFSCENE_Result load_mask(
+    Interpreter * in, const GPDF_Object * dictionary);
 
 /* ---- Graphics state ----------------------------------------------------- */
 
@@ -842,18 +1020,43 @@ static GPDFSCENE_Result apply_state(
     set_dashes(in, lengths, x);
   }
   for (i = CA; i <= ca; i++) {
-    transparent |=
-        gpdf_object_number(value[i], &x) == GPDF_OK && x < 1;
+    if (gpdf_object_number(value[i], &x) == GPDF_OK) {
+      x = x > 0 ? (x < 1 ? x : 1) : 0;
+      *(i == CA ? &in->states[in->depth].stroke_alpha
+                : &in->states[in->depth].fill_alpha) = x;
+    }
   }
-  if (gpdf_object_type(value[BM]) == GPDF_OBJECT_ARRAY) {
-    transparent = true;
-  }
-  else if (gpdf_object_type(value[BM]) == GPDF_OBJECT_NAME) {
-    transparent |=
-        !is_name(value[BM], "Normal") && !is_name(value[BM], "Compatible");
+  /* The first mode of an array that is known (11.3.5). */
+  if (gpdf_object_type(value[BM]) == GPDF_OBJECT_ARRAY ||
+      gpdf_object_type(value[BM]) == GPDF_OBJECT_NAME) {
+    const size_t modes = gpdf_object_type(value[BM]) == GPDF_OBJECT_ARRAY
+        ? gpdf_array_count(value[BM])
+        : 1;
+    bool known = false;
+    size_t m;
+    in->states[in->depth].blend = GSHSCENE_COMPOSITE_SRC_OVER;
+    for (m = 0; m < modes && !known; m++) {
+      const GPDF_Object * mode = value[BM];
+      if (gpdf_object_type(value[BM]) == GPDF_OBJECT_ARRAY) {
+        read = gpdf_doc_get(in->doc, gpdf_array_get(value[BM], m), &mode);
+        if (read != GPDF_OK) {
+          return from_pdf(read);
+        }
+      }
+      in->states[in->depth].blend = blend_of(mode, &known);
+    }
+    if (!known) {
+      note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
+    }
   }
   if (gpdf_object_type(value[SMASK]) == GPDF_OBJECT_DICTIONARY) {
-    transparent = true;
+    GPDFSCENE_Result loaded = load_mask(in, value[SMASK]);
+    if (loaded != GPDFSCENE_OK) {
+      return loaded;
+    }
+  }
+  else if (is_name(value[SMASK], "None")) {
+    in->states[in->depth].mask = NULL;
   }
   /* A transfer function changes what every color after it comes out as. */
   for (i = TR; i <= TR2; i++) {
@@ -1335,6 +1538,8 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   const GSHSCENE_Resource * outline = NULL;
   GSHSCENE_Glyph_Run content;
   GSHGEOM_Path * path = NULL;
+  const Masked * held = NULL;
+  bool opened = false;
   GSHGEOM_Map map;
   GPDFSCENE_Result result;
   Matrix m = multiply(multiply(to_user, state->ctm), in->page);
@@ -1357,6 +1562,10 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   if (result == GPDFSCENE_OK && run && clips) {
     result = add_member(in, run, &map);
   }
+  held = in->states[in->depth].mask;
+  if (result == GPDFSCENE_OK && run && fills && strokes) {
+    result = open_both(in, &opened, &held);
+  }
   if (result == GPDFSCENE_OK && run && fills) {
     result = fill_path(in, run, &map, GSHGEOM_FILL_NONZERO);
   }
@@ -1372,6 +1581,8 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
       }
     }
   }
+  in->states[in->depth].mask = held;
+  result = pop_group(in, opened, result);
   gshscene_resource_release(outline);
   gshscene_resource_release(run);
   gshgeom_path_destroy(path);
@@ -1973,6 +2184,57 @@ static void destroy_forms(Interpreter * in) {
   }
 }
 
+/* Whether the space `group` states is one that is not blended in. */
+static GPDFSCENE_Result foreign_space(
+    Interpreter * in, const GPDF_Object * group, bool * out) {
+  const GPDF_Object * name = NULL;
+  const gpdfscene_Space * space = NULL;
+  GPDF_Result read = gpdf_doc_dictionary_get(in->doc, group, "CS", &name);
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read == GPDF_OK && gpdf_object_type(name) != GPDF_OBJECT_NULL) {
+    result = gpdfscene_colors_space(in->colors, name, in->resources, &space);
+    *out = space && gpdfscene_space_components(space) == 4;
+  }
+  return result;
+}
+
+/* A form's `/Group`, if it makes it a transparency group (11.6.6). */
+static GPDFSCENE_Result read_group(
+    Interpreter * in, const GPDF_Object * object, Form * form) {
+  const GPDF_Object * group = NULL;
+  const GPDF_Object * value = NULL;
+  GPDF_Result read =
+      gpdf_doc_dictionary_get(in->doc, object, "Group", &group);
+
+  if (read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(in->doc, group, "S", &value);
+  }
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read != GPDF_OK || !is_name(value, "Transparency")) {
+    return GPDFSCENE_OK;
+  }
+  form->group = true;
+  read = gpdf_doc_dictionary_get(in->doc, group, "I", &value);
+  if (read == GPDF_OK) {
+    (void)gpdf_object_boolean(value, &form->isolated);
+    read = gpdf_doc_dictionary_get(in->doc, group, "K", &value);
+  }
+  if (read == GPDF_OK) {
+    (void)gpdf_object_boolean(value, &form->knockout);
+  }
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  form->foreign = in->foreign;
+  return foreign_space(in, group, &form->foreign);
+}
+
 /* The form at `ref`, read if this is the first use of it.  `*out` is NULL for
  * one that cannot be drawn. */
 static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
@@ -1982,6 +2244,7 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
   Form ** bucket = &in->forms[ref.number % FORM_BUCKETS];
   const GPDF_Object * resources = NULL;
   Form * form;
+  GPDFSCENE_Result result;
   double m[6] = {1, 0, 0, 1, 0, 0};
   double box[4];
   GPDF_Result matrix_read = GPDF_OK;
@@ -2036,6 +2299,14 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
   }
   form->ref = ref;
   form->glyph = glyph;
+  if (!glyph) {
+    result = read_group(in, object, form);
+    if (result != GPDFSCENE_OK) {
+      gpdf_decoded_clear(&form->content, gpdf_doc_allocator(in->doc));
+      in->allocator->free_fn(in->allocator->ctx, form);
+      return result;
+    }
+  }
   form->resources = resources;
   memcpy(form->box, box, sizeof box);
   form->matrix = (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]};
@@ -2060,6 +2331,9 @@ static bool same_inherited(const State * a, const State * b) {
       a->join == b->join && a->dash_offset == b->dash_offset &&
       a->dash_count == b->dash_count && a->text_mode == b->text_mode &&
       a->intent == b->intent && a->font == b->font && a->size == b->size &&
+      a->fill_alpha == b->fill_alpha && a->stroke_alpha == b->stroke_alpha &&
+      a->blend == b->blend && a->mask == b->mask &&
+      (!a->mask || memcmp(&a->mask_map, &b->mask_map, sizeof a->mask_map) == 0) &&
       a->char_space == b->char_space && a->word_space == b->word_space &&
       a->scale == b->scale && a->leading == b->leading && a->rise == b->rise &&
       memcmp(a->dashes, b->dashes, a->dash_count * sizeof a->dashes[0]) == 0;
@@ -2230,16 +2504,46 @@ static GPDFSCENE_Result record_form(
   return GPDFSCENE_OK;
 }
 
+/* The inverse of a matrix, or the identity where it has none. */
+static Matrix inverse(Matrix m) {
+  const double d = m.a * m.d - m.b * m.c;
+  Matrix out = {1, 0, 0, 1, 0, 0};
+  if (d != 0) {
+    out.a = m.d / d;
+    out.b = -m.b / d;
+    out.c = -m.c / d;
+    out.d = m.a / d;
+    out.e = (m.c * m.f - m.d * m.e) / d;
+    out.f = (m.b * m.e - m.a * m.f) / d;
+  }
+  return out;
+}
+
 /* Draw a form that `matrix` carries into user space. */
 static GPDFSCENE_Result draw_form(
     Interpreter * in, Form * form, Matrix matrix) {
-  const State * state = &in->states[in->depth];
+  const State outer = in->states[in->depth];
+  State * state = &in->states[in->depth];
+  const bool foreign = in->foreign;
   Drawing * drawing;
   GSHGEOM_Map map;
-  Matrix m;
-  GPDFSCENE_Result result;
+  Matrix m = multiply(multiply(matrix, state->ctm), in->page);
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  bool opened = false;
   int i;
 
+  /* A group's content starts with no transparency of its own, which applies
+   * to the group as a whole; any other's inherits it, and a mask lies where
+   * it did. */
+  if (form->group) {
+    state->fill_alpha = state->stroke_alpha = 1;
+    state->blend = GSHSCENE_COMPOSITE_SRC_OVER;
+    state->mask = NULL;
+    in->foreign = form->foreign;
+  }
+  else if (state->mask) {
+    state->mask_map = multiply(state->mask_map, inverse(m));
+  }
   for (drawing = form->drawings; drawing; drawing = drawing->next) {
     if (same_inherited(&drawing->inherited, state)) {
       break;
@@ -2254,21 +2558,215 @@ static GPDFSCENE_Result draw_form(
   }
   else {
     result = record_form(in, form, &drawing);
-    if (result != GPDFSCENE_OK || !drawing) {
-      return result;
-    }
   }
-  m = multiply(multiply(matrix, in->states[in->depth].ctm), in->page);
-  {
+  *state = outer;
+  if (result == GPDFSCENE_OK && drawing) {
     const double linear[4] = {m.a, m.c, m.b, m.d};
     const double move[2] = {m.e, m.f};
     if (gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
       note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    }
+    else {
+      if (form->group) {
+        /* The space the group composites in is its own. */
+        result = push_group(in, outer.fill_alpha, outer.blend, outer.mask,
+            outer.mask_map, form->isolated, form->knockout, &opened);
+      }
+      if (result == GPDFSCENE_OK) {
+        result = from_scene(in,
+            gshscene_list_instance(
+                in->list, drawing->picture, &map, 0, 0.0));
+      }
+      result = pop_group(in, opened, result);
+    }
+  }
+  in->foreign = foreign;
+  return result;
+}
+
+/* The soft mask of a graphics state (11.6.5.2): its group recorded as a
+ * picture, placed where `gs` is met. */
+static GPDFSCENE_Result load_mask(
+    Interpreter * in, const GPDF_Object * dictionary) {
+  const State saved = in->states[in->depth];
+  State * state = &in->states[in->depth];
+  const GPDF_Object * object = NULL;
+  const GPDF_Object * written;
+  const GPDF_Object * value = NULL;
+  const GPDF_Object * transfer = NULL;
+  const GPDF_Object * backdrop = NULL;
+  const bool foreign = in->foreign;
+  Matrix map;
+  Masked * masked;
+  Form * form = NULL;
+  Drawing * drawing = NULL;
+  GSHSCENE_Mask mask;
+  double samples[256];
+  GPDF_Ref ref = {0, 0};
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  GPDF_Result read;
+  size_t i;
+
+  state->mask = NULL;
+  written = gpdf_dictionary_find(dictionary, "G");
+  read = gpdf_doc_get(in->doc, written, &object);
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read != GPDF_OK || gpdf_object_type(object) != GPDF_OBJECT_STREAM ||
+      gpdf_object_reference(written, &ref) != GPDF_OK ||
+      in->form_depth >= MOST_FORMS || in->depth + 1 >= MOST_STATES) {
+    note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
+    return GPDFSCENE_OK;
+  }
+  result = find_form(in, ref, object, NULL, &form);
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  /* A mask whose group asks for itself is not drawn. */
+  if (form == NULL || form->open) {
+    note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
+    return GPDFSCENE_OK;
+  }
+  map = multiply(multiply(form->matrix, state->ctm), in->page);
+  for (masked = in->masks; masked; masked = masked->next) {
+    if (masked->object == dictionary &&
+        memcmp(&masked->map, &map, sizeof map) == 0) {
+      state->mask = masked;
+      state->mask_map = map;
       return GPDFSCENE_OK;
     }
   }
-  return from_scene(
-      in, gshscene_list_instance(in->list, drawing->picture, &map, 0, 0.0));
+  state->fill_alpha = state->stroke_alpha = 1;
+  state->blend = GSHSCENE_COMPOSITE_SRC_OVER;
+  in->foreign = form->foreign;
+  for (drawing = form->drawings; drawing; drawing = drawing->next) {
+    if (same_inherited(&drawing->inherited, state)) {
+      break;
+    }
+  }
+  if (!drawing) {
+    result = record_form(in, form, &drawing);
+  }
+  *state = saved;
+  state->mask = NULL;
+  in->foreign = foreign;
+  if (result != GPDFSCENE_OK || !drawing) {
+    return result;
+  }
+  memset(&mask, 0, sizeof mask);
+  mask.picture = drawing->picture;
+  read = gpdf_doc_dictionary_get(in->doc, dictionary, "S", &value);
+  if (read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(in->doc, dictionary, "TR", &transfer);
+  }
+  if (read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(in->doc, dictionary, "BC", &backdrop);
+  }
+  if (read != GPDF_OK) {
+    return from_pdf(read);
+  }
+  mask.mode = GSHSCENE_MASK_LUMINANCE;
+  mask.coefficients = GSHSCENE_MASK_COEFF_LUM;
+  if (is_name(value, "Alpha")) {
+    mask.mode = GSHSCENE_MASK_ALPHA;
+    mask.coefficients = 0;
+  }
+  else if (gpdf_array_count(backdrop)) {
+    /* The backdrop is in the group's space; black where none is stated. */
+    const GPDF_Object * group = NULL;
+    const GPDF_Object * name = NULL;
+    const gpdfscene_Space * space = NULL;
+    read = gpdf_doc_dictionary_get(in->doc, object, "Group", &group);
+    if (read == GPDF_OK) {
+      read = gpdf_doc_dictionary_get(in->doc, group, "CS", &name);
+    }
+    if (read == GPDF_ERR_OOM) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    if (read == GPDF_OK) {
+      result =
+          gpdfscene_colors_space(in->colors, name, form->resources, &space);
+      if (result != GPDFSCENE_OK) {
+        return result;
+      }
+    }
+    if (space) {
+      Color color = {space, {0}};
+      GSHSCENE_Paint paint;
+      bool paints = false;
+      gpdfscene_space_initial(space, color.c);
+      for (i = 0; i < gpdfscene_space_components(space) &&
+           i < gpdf_array_count(backdrop);
+           i++) {
+        (void)gpdf_object_number(gpdf_array_get(backdrop, i), &color.c[i]);
+      }
+      gpdfscene_space_clamp(space, color.c);
+      result = paint_of(in, &color, &paint, &paints);
+      if (result != GPDFSCENE_OK) {
+        return result;
+      }
+      if (paints) {
+        memcpy(mask.backdrop, paint.rgba, sizeof mask.backdrop);
+      }
+    }
+  }
+  if (gpdf_object_type(transfer) != GPDF_OBJECT_NULL &&
+      !is_name(transfer, "Identity")) {
+    GPDFSCENE_Function * function = NULL;
+    result = gpdfscene_function_load(in->doc, transfer, in->allocator,
+        &function);
+    if (result == GPDFSCENE_ERR_OOM) {
+      return result;
+    }
+    if (result == GPDFSCENE_OK &&
+        gpdfscene_function_inputs(function) == 1 &&
+        gpdfscene_function_outputs(function) == 1) {
+      for (i = 0; i < 256 && result == GPDFSCENE_OK; i++) {
+        const double at = (double)i / 255;
+        result = gpdfscene_function_evaluate(function, &at, &samples[i]);
+        samples[i] = samples[i] > 0 ? (samples[i] < 1 ? samples[i] : 1) : 0;
+      }
+    }
+    else {
+      result = GPDFSCENE_ERR_UNSUPPORTED;
+    }
+    gpdfscene_function_free(function);
+    if (result == GPDFSCENE_OK) {
+      mask.transfer.kind = GSHSCENE_TRANSFER_TABLE;
+      mask.transfer.sample_count = 256;
+      mask.transfer.samples = samples;
+    }
+    else {
+      note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
+    }
+  }
+  masked = in->allocator->calloc_fn(in->allocator->ctx, 1, sizeof *masked);
+  if (!masked) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  result = from_scene(
+      in, gshscene_store_intern_mask(in->store, &mask, &masked->mask));
+  if (result != GPDFSCENE_OK || !masked->mask) {
+    in->allocator->free_fn(in->allocator->ctx, masked);
+    return result;
+  }
+  masked->object = dictionary;
+  masked->map = map;
+  masked->next = in->masks;
+  in->masks = masked;
+  state->mask = masked;
+  state->mask_map = map;
+  return GPDFSCENE_OK;
+}
+
+static void destroy_masks(Interpreter * in) {
+  while (in->masks) {
+    Masked * masked = in->masks;
+    in->masks = masked->next;
+    gshscene_resource_release(masked->mask);
+    in->allocator->free_fn(in->allocator->ctx, masked);
+  }
 }
 
 /* `Do`: a form is drawn; an image is marked where it would be; either may be
@@ -2510,16 +3008,29 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     state->stroke.space = gpdfscene_device_space(1);
     state->intent = 1;
     state->scale = 1;
+    state->fill_alpha = state->stroke_alpha = 1;
     state->width = 1;
     state->miter_limit = 10;
     result = gpdfscene_colors_create(doc, allocator,
         options ? options->cmyk_profile : NULL,
         options ? options->cmyk_profile_size : 0, &in->colors);
     if (result == GPDFSCENE_OK) {
+      /* The page's own group states the space the page blends in. */
+      const GPDF_Object * group = NULL;
+      read = gpdf_doc_dictionary_get(doc, found.dictionary, "Group", &group);
+      if (read == GPDF_ERR_OOM) {
+        result = GPDFSCENE_ERR_OOM;
+      }
+      else if (read == GPDF_OK) {
+        result = foreign_space(in, group, &in->foreign);
+      }
+    }
+    if (result == GPDFSCENE_OK) {
       result = draw(in, content, width, height);
     }
     drop_path(in);
     destroy_members(in);
+    destroy_masks(in);
     destroy_forms(in);
     gpdfscene_colors_destroy(in->colors);
     destroy_fonts(in);
@@ -2537,7 +3048,8 @@ const char * gpdfscene_feature_string(GPDFSCENE_Feature feature) {
   static const char * const names[GPDFSCENE_FEATURE_COUNT] = {"text",
       "xobject", "inline image", "shading", "color space", "transparency",
       "optional content", "unknown operator", "damage", "approximated CMYK",
-      "approximated profile", "substituted font"};
+      "approximated profile", "substituted font",
+      "approximated blend space"};
   return (unsigned)feature < GPDFSCENE_FEATURE_COUNT ? names[feature]
                                                      : "unknown";
 }
@@ -2550,7 +3062,8 @@ bool gpdfscene_report_complete(const GPDFSCENE_Page_Report * report) {
   for (i = 0; i < GPDFSCENE_FEATURE_COUNT; i++) {
     if (i != GPDFSCENE_APPROXIMATED_CMYK &&
         i != GPDFSCENE_APPROXIMATED_PROFILE &&
-        i != GPDFSCENE_SUBSTITUTED_FONT && report->count[i]) {
+        i != GPDFSCENE_SUBSTITUTED_FONT &&
+        i != GPDFSCENE_APPROXIMATED_BLEND_SPACE && report->count[i]) {
       return false;
     }
   }

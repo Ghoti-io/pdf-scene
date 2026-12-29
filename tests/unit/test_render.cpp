@@ -243,18 +243,10 @@ TEST(Render, AnExternalStateSetsTheStroke) {
   EXPECT_TRUE(gpdfscene_report_complete(&l.report));
 }
 
-TEST(Render, TransparencyIsReported) {
-  for (const char * entry :
-      {"/ca 0.5", "/CA 0", "/BM /Multiply", "/SMask <</S /Alpha>>"}) {
-    Loaded l(file("/A gs",
-        "/Resources <</ExtGState <</A <<" + string(entry) + ">>>>>>"));
-    ASSERT_EQ(l.render(), GPDFSCENE_OK);
-    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_GRAPHICS_STATE), 1u) << entry;
-  }
-  Loaded opaque(file("/A gs",
-      "/Resources <</ExtGState <</A <</ca 1 /BM /Normal /SMask /None>>>>>>"));
-  ASSERT_EQ(opaque.render(), GPDFSCENE_OK);
-  EXPECT_TRUE(gpdfscene_report_complete(&opaque.report));
+TEST(Render, AnUnknownBlendModeIsReported) {
+  Loaded l(file("/A gs", "/Resources <</ExtGState <</A <</BM /Foo>>>>>>"));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_GRAPHICS_STATE), 1u);
 }
 
 TEST(Render, EvenOddLeavesTheHole) {
@@ -1912,4 +1904,189 @@ TEST(Composite, ACidKeyedProgramUsedTwiceFindsItsGlyphs) {
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+namespace {
+
+/** A page of 20 by 10 whose objects from number 5 are `more`. */
+string file_with(const string & content, const string & resources,
+    const std::vector<string> & more, const string & page = "") {
+  std::vector<string> objects = {"<</Type /Catalog /Pages 2 0 R>>",
+      "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+      "<</Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Contents 4 0 R " +
+          page + " /Resources <<" + resources + ">>>>",
+      stream_object(content)};
+  objects.insert(objects.end(), more.begin(), more.end());
+  string out = "%PDF-1.7\n";
+  std::vector<size_t> offsets;
+  for (size_t i = 0; i < objects.size(); i++) {
+    offsets.push_back(out.size());
+    out += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const size_t at = out.size();
+  out += "xref\n0 " + std::to_string(objects.size() + 1) +
+      "\n0000000000 65535 f \n";
+  for (size_t offset : offsets) {
+    char line[32];
+    snprintf(line, sizeof line, "%010zu 00000 n \n", offset);
+    out += line;
+  }
+  return out + "trailer\n<</Size " + std::to_string(objects.size() + 1) +
+      " /Root 1 0 R>>\nstartxref\n" + std::to_string(at) + "\n%%EOF\n";
+}
+
+/** A form over the page, a transparency group if `group` adds its entries. */
+string form(const string & content, const string & group = "") {
+  return "<</Type /XObject /Subtype /Form /BBox [0 0 20 10] " +
+      (group.empty() ? string() : "/Group <</S /Transparency " + group + ">> ") +
+      "/Length " + std::to_string(content.size()) + ">>\nstream\n" + content +
+      "\nendstream";
+}
+
+int alpha_at(const Loaded & l, int x, int y) {
+  return std::stoi(l.at(x, y).substr(6), nullptr, 16);
+}
+
+/** Objects 5 up: the mask's group.  `state` adds to the soft mask. */
+string masked(const string & content, const string & mask,
+    const string & state, const string & group = "/CS /DeviceGray") {
+  return file_with(content,
+      "/ExtGState <</M <</SMask <</G 5 0 R " + state +
+          ">>>> /N <</SMask /None>>>>",
+      {form(mask, group)});
+}
+
+} // namespace
+
+TEST(Transparency, TheConstantAlphasAreTheFillsAndTheStrokes) {
+  Loaded l(file("/A gs 0 0 8 10 re f 4 w 14 0 m 14 10 l S",
+      "/Resources <</ExtGState <</A <</ca 0.5 /CA 0.25>>>>>>"));
+  l.draw();
+  EXPECT_NEAR(alpha_at(l, 4, 5), 128, 1);
+  EXPECT_NEAR(alpha_at(l, 14, 5), 64, 1);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Transparency, AGroupIsFadedAsOne) {
+  const string twice = "0 0 12 10 re f 8 0 12 10 re f";
+  for (bool group : {true, false}) {
+    Loaded l(file_with("/A gs /F Do",
+        "/ExtGState <</A <</ca 0.5>>>> /XObject <</F 5 0 R>>",
+        {form(twice, group ? "/I true" : "")}));
+    l.draw();
+    EXPECT_NEAR(alpha_at(l, 2, 5), 128, 1) << group;
+    EXPECT_NEAR(alpha_at(l, 10, 5), group ? 128 : 191, 1) << group;
+  }
+}
+
+TEST(Transparency, AKnockoutGroupsElementsDoNotPileUp) {
+  Loaded l(file_with("/F Do", "/XObject <</F 5 0 R>>",
+      {"<</Type /XObject /Subtype /Form /BBox [0 0 20 10] "
+       "/Group <</S /Transparency /I true /K true>> "
+       "/Resources <</ExtGState <</A <</ca 0.5>>>>>> /Length 40>>\n"
+       "stream\n/A gs 0 0 12 10 re f 8 0 12 10 re f \nendstream"}));
+  l.draw();
+  EXPECT_NEAR(alpha_at(l, 10, 5), 128, 1);
+}
+
+TEST(Transparency, BlendModesBlend) {
+  const string page = "/Resources <</ExtGState <</M <</BM /Multiply>> "
+      "/S <</BM [/Foo /Screen]>> /N <</BM /Normal>>>>>>";
+  const string red = "1 0 0 rg 0 0 20 10 re f ";
+  const string blue = " gs 0 0 1 rg 0 0 20 10 re f";
+  Loaded multiply(file(red + "/M" + blue, page));
+  multiply.draw();
+  EXPECT_EQ(multiply.at(5, 5), BLACK);
+  Loaded screen(file(red + "/S" + blue, page));
+  screen.draw();
+  EXPECT_EQ(screen.at(5, 5), "ff00ffff");
+  EXPECT_TRUE(gpdfscene_report_complete(&screen.report));
+  Loaded normal(file(red + "/M gs /N" + blue, page));
+  normal.draw();
+  EXPECT_EQ(normal.at(5, 5), BLUE);
+}
+
+TEST(Transparency, AStrokeDoesNotCompositeWithItsOwnFill) {
+  Loaded l(file("/A gs 4 w 4 0 12 10 re B",
+      "/Resources <</ExtGState <</A <</ca 0.5 /CA 0.5>>>>>>"));
+  l.draw();
+  EXPECT_NEAR(alpha_at(l, 5, 5), 128, 1);
+  EXPECT_NEAR(alpha_at(l, 10, 5), 128, 1);
+}
+
+TEST(Transparency, AnAlphaMaskKeepsWhereItsGroupPaints) {
+  Loaded l(masked("q /M gs 0 0 20 5 re f Q 0 5 20 5 re f", "0 0 10 10 re f",
+      "/S /Alpha"));
+  l.draw();
+  EXPECT_EQ(l.at(5, 7), BLACK);
+  EXPECT_EQ(l.at(15, 7), NONE);
+  EXPECT_EQ(l.at(15, 2), BLACK);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Transparency, NoneLiftsTheMask) {
+  Loaded l(masked("/M gs /N gs 0 0 20 10 re f", "0 0 10 10 re f",
+      "/S /Alpha"));
+  l.draw();
+  EXPECT_EQ(l.at(15, 5), BLACK);
+}
+
+TEST(Transparency, ALuminosityMaskKeepsWhereItsGroupIsLight) {
+  Loaded l(masked("/M gs 0 0 20 10 re f", "1 g 0 0 10 10 re f",
+      "/S /Luminosity"));
+  l.draw();
+  EXPECT_EQ(l.at(5, 5), BLACK);
+  EXPECT_EQ(l.at(15, 5), NONE);
+  /* The backdrop is what the group does not paint. */
+  Loaded white(masked("/M gs 0 0 20 10 re f", "0 g 0 0 10 10 re f",
+      "/S /Luminosity /BC [1]"));
+  white.draw();
+  EXPECT_EQ(white.at(5, 5), NONE);
+  EXPECT_EQ(white.at(15, 5), BLACK);
+}
+
+TEST(Transparency, AMasksTransferFunctionIsApplied) {
+  Loaded l(masked("/M gs 0 0 20 10 re f", "1 g 0 0 10 10 re f",
+      "/S /Luminosity /TR <</FunctionType 2 /Domain [0 1] /N 1 /C0 [1] "
+      "/C1 [0]>>"));
+  l.draw();
+  EXPECT_EQ(l.at(5, 5), NONE);
+  EXPECT_EQ(l.at(15, 5), BLACK);
+}
+
+TEST(Transparency, AMaskLiesWhereItsStateWasSet) {
+  /* Set, then the space moves: the fill moves and the mask does not.  A form
+   * with no group carries it along. */
+  Loaded l(file_with("/M gs 1 0 0 1 5 0 cm /F Do",
+      "/ExtGState <</M <</SMask <</G 5 0 R /S /Alpha>>>>>> "
+      "/XObject <</F 6 0 R>>",
+      {form("0 0 10 10 re f", "/I true"), form("0 0 15 10 re f")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), NONE);
+  EXPECT_EQ(l.at(7, 5), BLACK);
+  EXPECT_EQ(l.at(12, 5), NONE);
+}
+
+TEST(Transparency, AMaskWhoseGroupAsksForItselfEnds) {
+  Loaded l(file_with("/M gs 0 0 20 10 re f",
+      "/ExtGState <</M <</SMask <</G 5 0 R /S /Alpha>>>>>>",
+      {"<</Type /XObject /Subtype /Form /BBox [0 0 20 10] "
+       "/Group <</S /Transparency>> /Resources <</ExtGState <</M "
+       "<</SMask <</G 5 0 R /S /Alpha>>>>>>>> /Length 24>>\n"
+       "stream\n/M gs 0 0 10 10 re f   \nendstream"}));
+  l.draw();
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_GRAPHICS_STATE), 1u);
+  EXPECT_EQ(l.at(5, 5), BLACK);
+  EXPECT_EQ(l.at(15, 5), NONE);
+}
+
+TEST(Transparency, ABlendSpaceThatIsNotTheTargetsIsReported) {
+  for (const char * space : {"/DeviceCMYK", "/DeviceRGB"}) {
+    Loaded l(file_with("/A gs 0 0 20 10 re f", "/ExtGState <</A <</ca 0.5>>>>",
+        {}, "/Group <</S /Transparency /CS " + string(space) + ">>"));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK);
+    EXPECT_EQ(l.count(GPDFSCENE_APPROXIMATED_BLEND_SPACE),
+        string(space) == "/DeviceCMYK" ? 1u : 0u);
+    EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+  }
 }

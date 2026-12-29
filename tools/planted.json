@@ -47,8 +47,8 @@
  {
   "id": "render-clip-before-fill",
   "file": "render/render.c",
-  "find": "  if (result == GPDFSCENE_OK && resource && rule >= 0) {",
-  "replace": "  if (result == GPDFSCENE_OK && resource && rule >= 0 && clip < 0) {",
+  "find": "    if (result == GPDFSCENE_OK && rule >= 0) {\n      result = fill_path(",
+  "replace": "    if (result == GPDFSCENE_OK && rule >= 0 && clip < 0) {\n      result = fill_path(",
   "tests": [
    "testRender"
   ]
@@ -974,8 +974,125 @@
   {
     "id": "substitute-incomplete",
     "file": "render/render.c",
-    "find": "i != GPDFSCENE_SUBSTITUTED_FONT && report->count[i]) {",
-    "replace": "report->count[i]) {",
+    "find": "i != GPDFSCENE_SUBSTITUTED_FONT &&\n        i != GPDFSCENE_APPROXIMATED_BLEND_SPACE && report->count[i]) {",
+    "replace": "i != GPDFSCENE_APPROXIMATED_BLEND_SPACE && report->count[i]) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "alpha-fill-ignored",
+    "file": "render/render.c",
+    "find": "paint.rgba[3] = in->states[in->depth].fill_alpha;\n  result = open_object",
+    "replace": "result = open_object",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "alpha-stroke-is-fills",
+    "file": "render/render.c",
+    "find": "paint.rgba[3] = state->stroke_alpha;",
+    "replace": "paint.rgba[3] = state->fill_alpha;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "alpha-keys-swapped",
+    "file": "render/render.c",
+    "find": "i == CA ? &in->states",
+    "replace": "i == ca ? &in->states",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "blend-first-only",
+    "file": "render/render.c",
+    "find": "for (m = 0; m < modes && !known; m++) {",
+    "replace": "for (m = 0; m < 1; m++) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "blend-no-group",
+    "file": "render/render.c",
+    "find": "if (!state->blend && !state->mask) {",
+    "replace": "if (!state->mask) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "both-not-knockout",
+    "file": "render/render.c",
+    "find": "false, true, opened);\n  state->mask = NULL;",
+    "replace": "false, false, opened);\n  state->mask = NULL;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mask-none-kept",
+    "file": "render/render.c",
+    "find": "else if (is_name(value[SMASK], \"None\")) {",
+    "replace": "else if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mask-always-luminosity",
+    "file": "render/render.c",
+    "find": "if (is_name(value, \"Alpha\")) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mask-no-transfer",
+    "file": "render/render.c",
+    "find": "!is_name(transfer, \"Identity\")) {",
+    "replace": "!is_name(transfer, \"Identity\") && 0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mask-black-backdrop",
+    "file": "render/render.c",
+    "find": "memcpy(mask.backdrop, paint.rgba, sizeof mask.backdrop);",
+    "replace": "(void)0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mask-not-carried-into-form",
+    "file": "render/render.c",
+    "find": "state->mask_map = multiply(state->mask_map, inverse(m));",
+    "replace": "(void)inverse;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "group-ignored",
+    "file": "render/render.c",
+    "find": "form->group = true;\n",
+    "replace": "form->group = false;\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "foreign-unreported",
+    "file": "render/render.c",
+    "find": "if (in->foreign && alpha < 1) {",
+    "replace": "if (0) {",
     "tests": [
       "testRender"
     ]
