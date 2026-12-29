@@ -317,8 +317,8 @@
  {
   "id": "write-alpha-dropped",
   "file": "write/sink.c",
-  "find": "  if (rgba[3] < 1.0) {\n    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);\n  }\n  if (result == GSHSCENE_OK) {\n    write_color(run, rgba, \"rg\\n\");",
-  "replace": "  if (result == GSHSCENE_OK) {\n    write_color(run, rgba, \"rg\\n\");",
+  "find": "  if (rgba[3] < 1.0) {\n    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);\n  }\n  if (result == GSHSCENE_OK && !shade) {",
+  "replace": "  if (result == GSHSCENE_OK && !shade) {",
   "tests": [
    "testWrite"
   ]
@@ -2031,6 +2031,24 @@
     "replace": "const double place = values[0] - sampler->low + 0 * span;",
     "tests": [
       "testRender"
+    ]
+  },
+  {
+    "id": "write-gradient-geometry-uncut",
+    "file": "write/sink.c",
+    "find": "const double w = i < 2 ? from : to;",
+    "replace": "const double w = i < 2 ? 0 : 1;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-stop-alpha-ignored",
+    "file": "write/sink.c",
+    "find": "if (result == GSHSCENE_OK && rgba[3] < 1.0) {\n      result = GSHSCENE_ERR_REFUSED;",
+    "replace": "if (result == GSHSCENE_OK && rgba[3] < 0.0) {\n      result = GSHSCENE_ERR_REFUSED;",
+    "tests": [
+      "testWrite"
     ]
   }
 ]

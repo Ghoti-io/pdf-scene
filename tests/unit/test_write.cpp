@@ -51,6 +51,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -688,6 +689,119 @@ TEST(Write, APictureWithADeviceWidthIsWrittenInPlace) {
   dump("framed", pdf, draw(drawn.list));
 }
 
+/* A gradient paint over `stops`, each an offset, then a color. */
+GSHSCENE_Paint graded(Scene & s, GSHSCENE_Gradient gradient,
+    const std::vector<std::array<double, 4>> & stops, double alpha = 1.0,
+    double stop_alpha = 1.0) {
+  std::vector<GSHSCENE_Gradient_Stop> made(stops.size());
+  for (size_t i = 0; i < stops.size(); i++) {
+    made[i] = {};
+    made[i].offset = stops[i][0];
+    made[i].color = rgba(stops[i][1], stops[i][2], stops[i][3], stop_alpha);
+  }
+  gradient.stops = made.data();
+  gradient.stop_count = made.size();
+  const GSHSCENE_Resource * r = nullptr;
+  EXPECT_EQ(
+      gshscene_store_intern_gradient(s.store, &gradient, &r), GSHSCENE_OK);
+  s.held.push_back(r);
+  GSHSCENE_Paint paint = {};
+  paint.kind = GSHSCENE_PAINT_GRADIENT;
+  paint.resource = r;
+  paint.rgba[3] = alpha;
+  return paint;
+}
+
+GSHSCENE_Gradient axis(double x0, double y0, double x1, double y1,
+    uint32_t start = GSHSCENE_EXTEND_PAD, uint32_t end = GSHSCENE_EXTEND_PAD) {
+  GSHSCENE_Gradient g = {};
+  g.kind = GSHSCENE_GRADIENT_LINEAR;
+  g.p0[0] = x0;
+  g.p0[1] = y0;
+  g.p1[0] = x1;
+  g.p1[1] = y1;
+  g.map = identity();
+  g.extend_start = start;
+  g.extend_end = end;
+  return g;
+}
+
+GSHSCENE_Gradient circles(double x0, double y0, double r0, double x1,
+    double y1, double r1, const GSHGEOM_Map & map = identity()) {
+  GSHSCENE_Gradient g = {};
+  g.kind = GSHSCENE_GRADIENT_RADIAL;
+  g.c0[0] = x0;
+  g.c0[1] = y0;
+  g.r0 = r0;
+  g.c1[0] = x1;
+  g.c1[1] = y1;
+  g.r1 = r1;
+  g.map = map;
+  g.extend_start = g.extend_end = GSHSCENE_EXTEND_PAD;
+  return g;
+}
+
+TEST(Write, GradientsAreShadings) {
+  Scene s;
+  const std::vector<std::array<double, 4>> two = {
+      {0, 1, 0, 0}, {1, 0, 0, 1}};
+  /* Padded, and with ends left unpainted. */
+  s.fill(s.box(2, 2, 20, 14), graded(s, axis(6, 0, 18, 0), two));
+  s.fill(s.box(24, 2, 20, 14),
+      graded(s, axis(28, 0, 40, 0, GSHSCENE_EXTEND_NONE, GSHSCENE_EXTEND_NONE),
+          two));
+  /* Stops inside the line, two of them a step. */
+  s.fill(s.box(2, 18, 42, 8),
+      graded(s, axis(2, 0, 44, 0),
+          {{0.2, 0, 0.6, 0}, {0.5, 1, 1, 0}, {0.5, 0, 0, 1},
+              {0.8, 1, 0, 1}}));
+  /* Circles, one of them through a map, translucent as a whole. */
+  s.fill(s.box(2, 28, 20, 20),
+      graded(s, circles(12, 38, 1, 12, 38, 9), two));
+  s.fill(s.box(24, 28, 20, 20),
+      graded(s, circles(0, 0, 1, 2, 0, 9, move(34, 38)), two, 0.5));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_TRUE(has(pdf, "/ShadingType 2"));
+  EXPECT_TRUE(has(pdf, "/ShadingType 3"));
+  EXPECT_TRUE(has(pdf, "sh\n"));
+  /* The stops begin a fifth of the way along the third line. */
+  EXPECT_TRUE(has(pdf, "10.4 0.0 35.6 0.0"));
+  dump("gradients", pdf, draw(s.list));
+}
+
+TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
+  Scene s;
+  s.stroke(s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(6, 6));
+    gshgeom_path_line_to(p, P(40, 10));
+    gshgeom_path_line_to(p, P(10, 30));
+  }), s.style([](GSHSCENE_Stroke_Style & st) { st.width = 5; }),
+      graded(s, axis(0, 0, 44, 0), {{0, 0, 0, 0}, {1, 1, 0.5, 0}}));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  dump("gradient-stroke", pdf, draw(s.list));
+
+  /* A stop that shows what is under it, a sweep over no length, and
+   * circles that would have to be smaller than nothing. */
+  Scene bad;
+  const std::vector<std::array<double, 4>> two = {
+      {0, 1, 0, 0}, {1, 0, 0, 1}};
+  bad.fill(bad.box(0, 0, 5, 5), graded(bad, axis(0, 0, 5, 0), two, 1.0, 0.5));
+  bad.fill(bad.box(6, 0, 5, 5),
+      graded(bad, axis(0, 0, 5, 0), {{0.5, 1, 0, 0}, {0.5, 0, 0, 1}}));
+  bad.fill(bad.box(12, 0, 5, 5),
+      graded(bad, circles(14, 2, 1, 14, 2, 4),
+          {{-1, 1, 0, 0}, {1, 0, 0, 1}}));
+  ASSERT_EQ(gshscene_list_close(bad.list), GSHSCENE_OK);
+  write(bad.list, &refused);
+  EXPECT_EQ(refused, 3u);
+}
+
 TEST(Write, WhatIsNotWrittenIsReported) {
   Scene s;
   GSHSCENE_Gradient gradient;
@@ -702,6 +816,7 @@ TEST(Write, WhatIsNotWrittenIsReported) {
   stops[1].color = rgba(1, 1, 1);
   gradient.stops = stops;
   gradient.stop_count = 2;
+  gradient.extend_start = gradient.extend_end = GSHSCENE_EXTEND_REPEAT;
   const GSHSCENE_Resource * r = nullptr;
   ASSERT_EQ(
       gshscene_store_intern_gradient(s.store, &gradient, &r), GSHSCENE_OK);

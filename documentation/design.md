@@ -119,6 +119,12 @@ The tests read the written files back with this library where it can read what
 is in them, and `make write-check` compares them in three other renderers, one
 pixel of tolerance at edges. The differences left are how each smooths an edge.
 
+A linear or radial gradient is written as an axial or radial shading, painted
+through the outline as a clip, where its ends are padded or left unpainted, its
+stops opaque and its colors interpolated in sRGB. The shading's line is cut to
+run from the first stop to the last. A gradient that says anything else is
+refused.
+
 Glyphs from a font are written as text. The writer collects the glyphs each
 program draws, across lists and pages, and when the document is asked for
 embeds one subset of it that keeps glyph ids, with its widths and a `ToUnicode`

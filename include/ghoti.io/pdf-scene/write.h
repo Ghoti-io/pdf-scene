@@ -31,7 +31,9 @@
  * their opacity and blend mode, and pictures placed more than once (written as
  * form XObjects) are written as PDF operators.  A stroke PDF cannot state is
  * written as the filled outline of the same region.  Conic arcs become cubics
- * within the tolerance.  Gradients, images, patterns, hatches, soft masks,
+ * within the tolerance.  Linear and radial
+ * gradients are written as shadings where their ends are padded or left unpainted and their stops opaque; other
+ * gradients, images, patterns, hatches, soft masks,
  * and filters are refused, and the render's report says so.  Glyphs named by a
  * font are written as filled outlines, so their text cannot be searched or
  * copied from the file.
