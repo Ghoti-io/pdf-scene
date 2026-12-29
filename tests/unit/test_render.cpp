@@ -2714,12 +2714,15 @@ TEST(Shading, ARadialShadingRunsFromTheFirstCircleToTheSecond) {
   EXPECT_TRUE(gpdfscene_report_complete(&l.report));
 }
 
-TEST(Shading, CrossingCirclesThatDoNotExtendAreReported) {
+TEST(Shading, CrossingCirclesPaintTheLastCircleThatIsOne) {
   Loaded l(shaded_page("/S sh",
       "<</ShadingType 3 /Coords [5 5 3 15 5 3] /ColorSpace /DeviceGray "
       "/Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>"));
-  ASSERT_EQ(l.render(), GPDFSCENE_OK);
-  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_SHADING), 1u);
+  l.draw();
+  /* Also on a circle past the end, which is not painted. */
+  EXPECT_NE(l.at(16, 5), NONE);
+  EXPECT_EQ(l.at(0, 5), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
 }
 
 TEST(Shading, ACurveIsFollowedClosely) {

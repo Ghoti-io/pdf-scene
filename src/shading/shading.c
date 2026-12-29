@@ -104,8 +104,7 @@ static bool color_at(Sampler * sampler, double t, double * rgb) {
   return true;
 }
 
-static void add_stop(
-    Sampler * sampler, double offset, const double * rgb, double alpha) {
+static void add_stop(Sampler * sampler, double offset, const double * rgb) {
   gpdfscene_Shading * out = sampler->out;
   GSHSCENE_Gradient_Stop * stop;
   if (out->stop_count == sampler->room) {
@@ -125,7 +124,7 @@ static void add_stop(
   stop->offset = offset;
   stop->color.kind = GSHSCENE_PAINT_SOLID;
   memcpy(stop->color.rgba, rgb, 3 * sizeof *rgb);
-  stop->color.rgba[3] = alpha;
+  stop->color.rgba[3] = 1;
 }
 
 /* The stops after the one at `a`, through the one at `b`. */
@@ -149,41 +148,26 @@ static void between(Sampler * sampler, double a, const double * at_a, double b,
     return;
   }
   if (!straight) {
-    add_stop(sampler, middle, rgb, 1);
+    add_stop(sampler, middle, rgb);
   }
-  add_stop(sampler, b, at_b, 1);
+  add_stop(sampler, b, at_b);
 }
 
-/* The stops of the whole color line, with transparent ones at an end that
- * does not extend. */
-static void sample(Sampler * sampler, const bool * extend) {
+/* The stops of the whole color line. */
+static void sample(Sampler * sampler) {
   double at[3];
   double next[3];
   unsigned i;
   if (!color_at(sampler, 0, at)) {
     return;
   }
-  if (!extend[0]) {
-    add_stop(sampler, 0, at, 0);
-  }
-  add_stop(sampler, 0, at, 1);
+  add_stop(sampler, 0, at);
   for (i = 0; i < STEPS && !sampler->nothing; i++) {
     if (color_at(sampler, (double)(i + 1) / STEPS, next)) {
       between(sampler, (double)i / STEPS, at, (double)(i + 1) / STEPS, next, 0);
       memcpy(at, next, sizeof at);
     }
   }
-  if (!extend[1] && !sampler->nothing) {
-    add_stop(sampler, 1, at, 0);
-  }
-}
-
-/* Whether no point lies on two of the circles: one end's holds the other's. */
-static bool nested(const double * c) {
-  const double x = c[3] - c[0];
-  const double y = c[4] - c[1];
-  const double r = c[5] - c[2];
-  return x * x + y * y <= r * r;
 }
 
 static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
@@ -194,7 +178,6 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
   GPDFSCENE_Function * function = NULL;
   Sampler sampler = {allocator, NULL, colors, NULL, resources, intent, 0, 1,
       out, 0, false, GPDFSCENE_OK};
-  bool extend[2] = {false, false};
   double domain[2] = {0, 1};
   double type = 0;
   size_t i;
@@ -237,7 +220,7 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
        i++) {
     const GPDF_Object * side = NULL;
     if (gpdf_doc_get(doc, gpdf_array_get(value, i), &side) == GPDF_OK) {
-      (void)gpdf_object_boolean(side, &extend[i]);
+      (void)gpdf_object_boolean(side, &out->extend[i]);
     }
   }
   if (result == GPDFSCENE_OK) {
@@ -278,10 +261,8 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
       gpdfscene_function_outputs(function) ==
           gpdfscene_space_components(sampler.space)) {
     sampler.function = function;
-    sample(&sampler, extend);
+    sample(&sampler);
     *drawn = !sampler.nothing;
-    out->inexact =
-        out->radial && !(extend[0] && extend[1]) && !nested(out->coords);
   }
   gpdfscene_function_free(function);
   return sampler.result;

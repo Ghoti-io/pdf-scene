@@ -31,15 +31,13 @@
 typedef struct gpdfscene_Shading {
   bool radial;
   double coords[6]; ///< `x0 y0 x1 y1`, or `x0 y0 r0 x1 y1 r1`.
+  bool extend[2];   ///< Whether each end's color continues.
   GSHSCENE_Gradient_Stop * stops; ///< None for one that marks nothing.
   size_t stop_count;
   bool has_box;
   double box[4];
   bool has_background;
   double background[3];
-  /** Painted, but not as stated everywhere: a radial one whose circles cross
-   * and do not extend both ways. */
-  bool inexact;
   gpdfscene_Color_Use use;
 } gpdfscene_Shading;
 

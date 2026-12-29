@@ -1422,37 +1422,10 @@
     ]
   },
   {
-    "id": "shading-end-extends",
-    "file": "shading/shading.c",
-    "find": "add_stop(sampler, 0, at, 0);",
-    "replace": "add_stop(sampler, 0, at, 1);",
-    "tests": [
-      "testRender"
-    ]
-  },
-  {
-    "id": "shading-far-end-extends",
-    "file": "shading/shading.c",
-    "find": "add_stop(sampler, 1, at, 0);",
-    "replace": "add_stop(sampler, 1, at, 1);",
-    "tests": [
-      "testRender"
-    ]
-  },
-  {
     "id": "shading-not-refined",
     "file": "shading/shading.c",
     "find": "if (depth < DEPTH && !straight &&",
     "replace": "if (depth < 0 && !straight &&",
-    "tests": [
-      "testRender"
-    ]
-  },
-  {
-    "id": "shading-crossing-unreported",
-    "file": "shading/shading.c",
-    "find": "out->inexact =\n        out->radial && !(extend[0] && extend[1]) && !nested(out->coords);",
-    "replace": "out->inexact = false;",
     "tests": [
       "testRender"
     ]
@@ -1489,6 +1462,24 @@
     "file": "render/render.c",
     "find": "if (shading->has_box) {\n    memcpy(box",
     "replace": "if (shading->has_box && false) {\n    memcpy(box",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "shading-end-extends",
+    "file": "render/render.c",
+    "find": "shading->extend[0] ? GSHSCENE_EXTEND_PAD : GSHSCENE_EXTEND_NONE;",
+    "replace": "GSHSCENE_EXTEND_PAD;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "shading-far-end-extends",
+    "file": "render/render.c",
+    "find": "shading->extend[1] ? GSHSCENE_EXTEND_PAD : GSHSCENE_EXTEND_NONE;",
+    "replace": "GSHSCENE_EXTEND_PAD;",
     "tests": [
       "testRender"
     ]

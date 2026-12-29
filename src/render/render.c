@@ -576,7 +576,10 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
     memcpy(gradient.p0, c, sizeof gradient.p0);
     memcpy(gradient.p1, c + 2, sizeof gradient.p1);
   }
-  gradient.extend = GSHSCENE_EXTEND_PAD;
+  gradient.extend_start =
+      shading->extend[0] ? GSHSCENE_EXTEND_PAD : GSHSCENE_EXTEND_NONE;
+  gradient.extend_end =
+      shading->extend[1] ? GSHSCENE_EXTEND_PAD : GSHSCENE_EXTEND_NONE;
   gradient.stop_count = shading->stop_count;
   gradient.stops = shading->stops;
   if (gshgeom_map_from_matrix(2, linear, move, &gradient.map) != GSHGEOM_OK) {
@@ -599,9 +602,6 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
   }
   if (shading->use.profile_bad) {
     note(in, GPDFSCENE_APPROXIMATED_PROFILE);
-  }
-  if (shading->inexact) {
-    note(in, GPDFSCENE_SKIPPED_SHADING);
   }
   paint->kind = GSHSCENE_PAINT_GRADIENT;
   paint->rgba[3] = 1;

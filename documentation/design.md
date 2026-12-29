@@ -244,10 +244,7 @@ Axial and radial shadings, painted with `sh` or as a pattern, become
 gradients.  The function is sampled at 32 even steps and each step is halved,
 to eight times, while the color in its middle is more than 1/512 from the
 straight line between its ends, so a shading is within that of what its
-function states, converted to sRGB.  An end that does not extend is a
-transparent stop.  That is exact for an axial shading and for a radial one
-whose circles are nested or extend both ways; a radial one with crossing
-circles that does not is painted and reported.  Function-based and mesh
+function states, converted to sRGB.  Function-based and mesh
 shadings, tiling patterns, and a `BBox` on a shading pattern are reported.
 
 ## Annotations
