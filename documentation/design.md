@@ -270,6 +270,16 @@ A composite font with no `/ToUnicode` is not named at all, and the program's
 own character map is not read backwards.  Optional content that is off and
 invisible text are read, and say so.
 
+`gpdfscene_text_layout()` puts the glyphs into reading order by where they
+are.  Glyphs whose baselines run the same way and whose heights overlap make a
+line; a gap of more than 1.5 heights splits it, and one of more than 0.2 makes
+a word.  The pieces are ordered by cutting the page at its widest gaps, so
+columns are read one after the other, and each region that cannot be cut is a
+block.  A line whose letters are mostly right-to-left is read from the right,
+left-to-right runs in it from their own left.  Hidden optional content and a
+glyph drawn twice in one place are left out; invisible text is kept.  A tagged
+document's structure tree is not consulted.
+
 ## Annotations
 
 With the `annotations` option, each annotation's normal appearance is drawn

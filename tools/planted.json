@@ -1600,5 +1600,41 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "layout-doubles-kept",
+    "file": "extract/layout.c",
+    "find": "if (kept && s && doubled(text, &placed[kept - 1], &p)) {",
+    "replace": "if (!kept && s && doubled(text, &placed[kept - 1], &p)) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "layout-spaces-ignored",
+    "file": "extract/layout.c",
+    "find": "space || gap > options->word_gap",
+    "replace": "gap > options->word_gap",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "layout-columns-unread",
+    "file": "extract/layout.c",
+    "find": "if (depth < MOST_CUTS && across >= options->column_gap &&",
+    "replace": "if (depth < MOST_CUTS && across < 0 &&",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "layout-digits-set-direction",
+    "file": "extract/layout.c",
+    "find": "balance += letter_strength(text, placed[i].glyph);",
+    "replace": "balance += glyph_strength(text, placed[i].glyph);",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

@@ -3093,3 +3093,65 @@ TEST(Text, InvisibleTextIsReadAndSaysSo) {
   EXPECT_EQ(e.glyphs[0].mode, 3u);
   EXPECT_FALSE(e.glyphs[0].hidden);
 }
+
+namespace {
+
+/* The reading order of a page of 200 by 100 drawn with `content`. */
+string read_as(const string & content, const string & more_font = "",
+    std::vector<string> more = {}) {
+  std::vector<string> objects = {"<</Type /Font /Subtype /Type1"
+      " /BaseFont /Helvetica /Encoding /WinAnsiEncoding " + more_font + ">>"};
+  objects.insert(objects.end(), more.begin(), more.end());
+  Extracted e(file_with(content, "/Font <</F 5 0 R>>", objects));
+  GPDFSCENE_Layout * layout = nullptr;
+  EXPECT_EQ(gpdfscene_text_layout(e.text, nullptr, &layout), GPDFSCENE_OK);
+  string out = layout ? gpdfscene_layout_utf8(layout, nullptr) : "";
+  gpdfscene_layout_free(layout);
+  return out;
+}
+
+/* Every glyph 500 thousandths wide, so 5 points at size 10. */
+const char * const EVEN_WIDTHS = "/FirstChar 0 /LastChar 0 /Widths [500]"
+    " /FontDescriptor <</Type /FontDescriptor /MissingWidth 500>>";
+
+} // namespace
+
+TEST(Layout, WordsArePartedByGapsAndBySpaces) {
+  EXPECT_EQ(read_as("BT /F 10 Tf 10 5 Td (ab) Tj 14 0 Td (cd) Tj"
+                    " 12 0 Td (e f) Tj ET", EVEN_WIDTHS),
+      "ab cde f\n");
+  /* A space that word spacing has taken the width from. */
+  EXPECT_EQ(read_as("BT /F 10 Tf -5 Tw 10 5 Td (g h) Tj ET", EVEN_WIDTHS),
+      "g h\n");
+}
+
+TEST(Layout, LinesAreReadFromTheTopWhateverTheOrderDrawn) {
+  EXPECT_EQ(read_as("BT /F 2 Tf 0 2 Td (two) Tj 0 2.5 Td (one) Tj ET"),
+      "one\ntwo\n");
+}
+
+TEST(Layout, ColumnsAreReadOneAfterTheOther) {
+  EXPECT_EQ(read_as("BT /F 1 Tf 1 6 Td (a1) Tj 10 0 Td (b1) Tj"
+                    " -10 -1.2 Td (a2) Tj 10 0 Td (b2) Tj ET", EVEN_WIDTHS),
+      "a1\na2\n\nb1\nb2\n");
+}
+
+TEST(Layout, ADoubledGlyphIsReadOnce) {
+  EXPECT_EQ(read_as("BT /F 4 Tf 1 2 Td (a) Tj 0.05 0 Td (a) Tj ET"), "a\n");
+}
+
+TEST(Layout, TurnedTextIsALineOfItsOwn) {
+  EXPECT_EQ(read_as("BT /F 1 Tf 1 2 Td (up) Tj ET"
+                    " BT /F 1 Tf 0 1 -1 0 15 2 Tm (side) Tj ET"),
+      "up\n\nside\n");
+}
+
+TEST(Layout, RightToLeftTextIsPutInLogicalOrder) {
+  /* Drawn left to right: two Hebrew letters after the digits "12". */
+  const string map = "beginbfchar <41> <05D1> <42> <05D0> <31> <0031>"
+                     " <32> <0032> endbfchar";
+  EXPECT_EQ(read_as("BT /F 1 Tf 1 2 Td (12) Tj 2 0 Td (AB) Tj ET",
+                "/ToUnicode 6 0 R " + string(EVEN_WIDTHS),
+                {stream_of("", map)}),
+      "\xD7\x90\xD7\x91 12\n");
+}

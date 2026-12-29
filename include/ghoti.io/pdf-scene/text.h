@@ -91,6 +91,69 @@ GPDFSCENE_API const GPDFSCENE_Text_Glyph * gpdfscene_text_glyphs(
 GPDFSCENE_API const uint32_t * gpdfscene_text_characters(
     const GPDFSCENE_Text * text, size_t * count);
 
+/** How glyphs are taken to make words, lines and blocks.  Every length is a
+ * share of the height of the glyphs concerned; 0 takes the default. */
+typedef struct GPDFSCENE_Layout_Options {
+  double word_gap;   ///< The least space between two words: 0.2.
+  double column_gap; ///< The least space that splits a line in two: 1.5.
+  double block_gap;  ///< The least space between two blocks: 0.8.
+} GPDFSCENE_Layout_Options;
+
+/** A page's text in reading order. */
+typedef struct GPDFSCENE_Layout GPDFSCENE_Layout;
+
+/** One glyph in reading order. */
+typedef struct GPDFSCENE_Layout_Item {
+  size_t glyph;      ///< Its index in gpdfscene_text_glyphs().
+  bool space_before; ///< It begins a word that another precedes on its line.
+} GPDFSCENE_Layout_Item;
+
+/** One line: the items from `first`, `count` of them. */
+typedef struct GPDFSCENE_Layout_Line {
+  size_t first;
+  size_t count;
+  size_t block;  ///< Lines of one block have one number, rising in order.
+  double box[4]; ///< `x0 y0 x1 y1` in page space, around its glyphs.
+  bool right_to_left;
+} GPDFSCENE_Layout_Line;
+
+/**
+ * Put a page's glyphs into reading order by where they are: into lines of one
+ * direction and baseline, the lines into blocks, and the blocks in order by
+ * cutting the page at its widest gaps (columns are read one after the other).
+ * These are heuristics; a document that states its structure may mean another
+ * order.
+ *
+ * Glyphs of optional content that is off are left out, as is a second drawing
+ * of a glyph on the first (an imitation of bold).  Invisible text is kept: it
+ * is what a scanned page's text is.
+ *
+ * @param text The page's text; it must outlive the layout.
+ * @param options Thresholds, or NULL for the defaults.
+ * @param out Receives the layout, released with gpdfscene_layout_free().
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_text_layout(
+    const GPDFSCENE_Text * text, const GPDFSCENE_Layout_Options * options,
+    GPDFSCENE_Layout ** out);
+
+/** The lines, in reading order. */
+GPDFSCENE_API const GPDFSCENE_Layout_Line * gpdfscene_layout_lines(
+    const GPDFSCENE_Layout * layout, size_t * count);
+
+/** The glyphs the lines index, in logical order within each. */
+GPDFSCENE_API const GPDFSCENE_Layout_Item * gpdfscene_layout_items(
+    const GPDFSCENE_Layout * layout, size_t * count);
+
+/**
+ * The page as UTF-8: each line ended by a newline, and a blank line between
+ * blocks.  Zero-terminated, and owned by the layout.
+ */
+GPDFSCENE_API const char * gpdfscene_layout_utf8(
+    const GPDFSCENE_Layout * layout, size_t * length);
+
+/** Release a layout; NULL is ignored. */
+GPDFSCENE_API void gpdfscene_layout_free(GPDFSCENE_Layout * layout);
+
 /** Release a page's text; NULL is ignored. */
 GPDFSCENE_API void gpdfscene_text_free(GPDFSCENE_Text * text);
 
