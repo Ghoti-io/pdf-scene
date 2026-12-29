@@ -21,6 +21,9 @@
 
 #include <string.h>
 
+/* The most elements a mesh is read to; what follows is left out. */
+#define MOST_ELEMENTS (1u << 17)
+
 /* The function is first sampled at this many even steps, so that a stitched
  * one's parts are met, and each step is halved until the color in its middle
  * is within TOLERANCE of the straight line between its ends. */
@@ -228,6 +231,375 @@ static void sample_area(Sampler * sampler, GSHSCENE_Store * store) {
   gimg_raster_destroy(raster);
 }
 
+/* ---- Meshes, types 4 to 7 (8.7.4.5.5 to .8) ----------------------------- */
+
+/* One vertex or control point as the data gives it: where, and its color as a
+ * paint or as a place on the color line. */
+typedef struct {
+  double at[2];
+} Point;
+typedef struct {
+  GSHSCENE_Paint color;
+  double place;
+} Shade;
+
+typedef struct {
+  const uint8_t * data;
+  size_t length;
+  size_t bit;
+  unsigned flag_bits;
+  unsigned coordinate_bits;
+  unsigned component_bits;
+  double decode[4 + 2 * GPDFSCENE_MOST_COMPONENTS];
+  size_t components; /* 1 with a `Function`. */
+  Sampler * sampler;
+  bool line; /* Colors are places on the color line. */
+  size_t room; /* Elements there is room for. */
+} Mesh_Data;
+
+/* The next `bits` bits, high first; false past the end. */
+static bool take(Mesh_Data * mesh, unsigned bits, uint32_t * out) {
+  uint32_t value = 0;
+  unsigned i;
+  if ((uint64_t)mesh->bit + bits > (uint64_t)mesh->length * 8) {
+    return false;
+  }
+  for (i = 0; i < bits; i++, mesh->bit++) {
+    value = value << 1 |
+        (mesh->data[mesh->bit / 8] >> (7 - mesh->bit % 8) & 1u);
+  }
+  *out = value;
+  return true;
+}
+
+/* A field of `bits` bits, taken through its pair of `/Decode`. */
+static bool take_number(
+    Mesh_Data * mesh, unsigned bits, size_t pair, double * out) {
+  uint32_t raw = 0;
+  const double * d = &mesh->decode[2 * pair];
+  if (!take(mesh, bits, &raw)) {
+    return false;
+  }
+  *out = d[0] + raw / (double)((UINT64_C(1) << bits) - 1) * (d[1] - d[0]);
+  return true;
+}
+
+static bool take_point(Mesh_Data * mesh, Point * out) {
+  return take_number(mesh, mesh->coordinate_bits, 0, &out->at[0]) &&
+      take_number(mesh, mesh->coordinate_bits, 1, &out->at[1]);
+}
+
+static bool take_shade(Mesh_Data * mesh, Shade * out) {
+  double values[GPDFSCENE_MOST_COMPONENTS] = {0};
+  Sampler * sampler = mesh->sampler;
+  size_t i;
+  memset(out, 0, sizeof *out);
+  for (i = 0; i < mesh->components; i++) {
+    if (!take_number(mesh, mesh->component_bits, 2 + i, &values[i])) {
+      return false;
+    }
+  }
+  if (mesh->line) {
+    const double span = sampler->high - sampler->low;
+    const double place = (values[0] - sampler->low) / span;
+    out->place = place > 0 ? (place < 1 ? place : 1) : 0;
+    return true;
+  }
+  gpdfscene_Paint_Kind kind = GPDFSCENE_PAINT_UNKNOWN;
+  gpdfscene_Color_Use use = {0, false};
+  double rgb[3];
+  gpdfscene_space_clamp(sampler->space, values);
+  const GPDFSCENE_Result result = gpdfscene_colors_convert(sampler->colors,
+      sampler->space, sampler->resources, values, sampler->intent, rgb, &kind,
+      &use);
+  if (result != GPDFSCENE_OK || kind != GPDFSCENE_PAINT_COLOR) {
+    if (result == GPDFSCENE_ERR_OOM || result == GPDFSCENE_ERR_LIMIT) {
+      sampler->result = result;
+    }
+    sampler->nothing = true;
+    return false;
+  }
+  sampler->out->use.cmyk |= use.cmyk;
+  sampler->out->use.profile_bad |= use.profile_bad;
+  out->color.kind = GSHSCENE_PAINT_SOLID;
+  for (i = 0; i < 3; i++) {
+    out->color.rgba[i] = rgb[i] > 0 ? (rgb[i] < 1 ? rgb[i] : 1) : 0;
+  }
+  out->color.rgba[3] = 1;
+  return true;
+}
+
+/* Add an element of `points` points and `corners` corners. */
+static bool add_element(Mesh_Data * mesh, const Point * points, size_t count,
+    const Shade * shades, size_t corners) {
+  Sampler * sampler = mesh->sampler;
+  gpdfscene_Shading * out = sampler->out;
+  const GPDF_Allocator * a = sampler->allocator;
+  size_t i;
+  if (out->element_count >= MOST_ELEMENTS) {
+    return false;
+  }
+  if (out->element_count == mesh->room) {
+    const size_t room = mesh->room ? 2 * mesh->room : 16;
+    double * grown = a->realloc_fn(
+        a->ctx, out->points, room * count * 2 * sizeof *grown);
+    void * second = NULL;
+    if (grown) {
+      out->points = grown;
+      second = mesh->line
+          ? a->realloc_fn(
+                a->ctx, out->params, room * corners * sizeof *out->params)
+          : a->realloc_fn(
+                a->ctx, out->colors, room * corners * sizeof *out->colors);
+    }
+    if (!second) {
+      sampler->result = GPDFSCENE_ERR_OOM;
+      sampler->nothing = true;
+      return false;
+    }
+    if (mesh->line) {
+      out->params = second;
+    }
+    else {
+      out->colors = second;
+    }
+    mesh->room = room;
+  }
+  for (i = 0; i < count; i++) {
+    memcpy(&out->points[(out->element_count * count + i) * 2], points[i].at,
+        sizeof points[i].at);
+  }
+  for (i = 0; i < corners; i++) {
+    const size_t at = out->element_count * corners + i;
+    if (mesh->line) {
+      out->params[at] = shades[i].place;
+    }
+    else {
+      out->colors[at] = shades[i].color;
+    }
+  }
+  out->element_count++;
+  return true;
+}
+
+/* A vertex of a type 4 or 5 mesh, which fills whole bytes. */
+static bool take_vertex(Mesh_Data * mesh, Point * point, Shade * shade) {
+  const bool got = take_point(mesh, point) && take_shade(mesh, shade);
+  mesh->bit = (mesh->bit + 7) / 8 * 8;
+  return got;
+}
+
+static void free_triangles(Mesh_Data * mesh) {
+  Point points[3];
+  Shade shades[3];
+  bool have = false;
+  for (;;) {
+    uint32_t flag = 0;
+    Point point;
+    Shade shade;
+    if (!take(mesh, mesh->flag_bits, &flag) ||
+        !take_vertex(mesh, &point, &shade)) {
+      return;
+    }
+    flag &= 3;
+    if (flag == 0) {
+      /* The two that follow finish the triangle, whatever their flags. */
+      points[0] = point;
+      shades[0] = shade;
+      for (int i = 1; i < 3; i++) {
+        if (!take(mesh, mesh->flag_bits, &flag) ||
+            !take_vertex(mesh, &points[i], &shades[i])) {
+          return;
+        }
+      }
+    }
+    else if (!have || flag == 3) {
+      return;
+    }
+    else {
+      if (flag == 1) {
+        points[0] = points[1];
+        shades[0] = shades[1];
+      }
+      points[1] = points[2];
+      shades[1] = shades[2];
+      points[2] = point;
+      shades[2] = shade;
+    }
+    have = true;
+    if (!add_element(mesh, points, 3, shades, 3)) {
+      return;
+    }
+  }
+}
+
+static void lattice(Mesh_Data * mesh, size_t row) {
+  const GPDF_Allocator * a = mesh->sampler->allocator;
+  Point * points = a->malloc_fn(a->ctx, 2 * row * sizeof *points);
+  Shade * shades = a->malloc_fn(a->ctx, 2 * row * sizeof *shades);
+  size_t rows = 0;
+  bool more = points && shades;
+  if (!more) {
+    mesh->sampler->result = GPDFSCENE_ERR_OOM;
+    mesh->sampler->nothing = true;
+  }
+  while (more) {
+    Point * const next = points + (rows % 2) * row;
+    Shade * const next_shades = shades + (rows % 2) * row;
+    const Point * const last = points + ((rows + 1) % 2) * row;
+    const Shade * const last_shades = shades + ((rows + 1) % 2) * row;
+    size_t i;
+    for (i = 0; more && i < row; i++) {
+      more = take_vertex(mesh, &next[i], &next_shades[i]);
+    }
+    for (i = 0; more && rows && i + 1 < row; i++) {
+      const Point one[3] = {last[i], last[i + 1], next[i]};
+      const Shade one_shades[3] = {
+          last_shades[i], last_shades[i + 1], next_shades[i]};
+      const Point two[3] = {last[i + 1], next[i + 1], next[i]};
+      const Shade two_shades[3] = {
+          last_shades[i + 1], next_shades[i + 1], next_shades[i]};
+      more = add_element(mesh, one, 3, one_shades, 3) &&
+          add_element(mesh, two, 3, two_shades, 3);
+    }
+    rows++;
+  }
+  a->free_fn(a->ctx, points);
+  a->free_fn(a->ctx, shades);
+}
+
+/* Coons patches (`count` 12) and tensor ones (16). */
+static void patches(Mesh_Data * mesh, size_t count) {
+  Point points[16];
+  Shade shades[4];
+  bool have = false;
+  for (;;) {
+    Point shared[4];
+    Shade shared_shades[2];
+    uint32_t flag = 0;
+    size_t i;
+    if (!take(mesh, mesh->flag_bits, &flag)) {
+      return;
+    }
+    flag &= 3;
+    if (flag) {
+      if (!have) {
+        return;
+      }
+      /* The side of the last patch this one starts from (Table 85). */
+      for (i = 0; i < 4; i++) {
+        shared[i] = points[(3 * flag + i) % 12];
+      }
+      shared_shades[0] = shades[flag];
+      shared_shades[1] = shades[(flag + 1) % 4];
+      memcpy(points, shared, sizeof shared);
+      memcpy(shades, shared_shades, sizeof shared_shades);
+    }
+    for (i = flag ? 4 : 0; i < count; i++) {
+      if (!take_point(mesh, &points[i])) {
+        return;
+      }
+    }
+    for (i = flag ? 2 : 0; i < 4; i++) {
+      if (!take_shade(mesh, &shades[i])) {
+        return;
+      }
+    }
+    mesh->bit = (mesh->bit + 7) / 8 * 8;
+    have = true;
+    if (!add_element(mesh, points, count, shades, 4)) {
+      return;
+    }
+  }
+}
+
+/* One of the widths a field may have. */
+static bool width_in(double value, const unsigned * widths, size_t count,
+    unsigned * out) {
+  size_t i;
+  for (i = 0; i < count; i++) {
+    if (value == widths[i]) {
+      *out = widths[i];
+      return true;
+    }
+  }
+  return false;
+}
+
+static GPDFSCENE_Result number_entry(GPDF_Doc * doc,
+    const GPDF_Object * dictionary, const char * key, double * out) {
+  const GPDF_Object * value = NULL;
+  const GPDFSCENE_Result result = entry(doc, dictionary, key, &value);
+  *out = -1;
+  (void)gpdf_object_number(value, out);
+  return result;
+}
+
+/* The elements of a mesh shading's stream. */
+static GPDFSCENE_Result read_mesh(GPDF_Doc * doc, const GPDF_Object * stream,
+    const GPDF_Object * object, int type, Sampler * sampler) {
+  static const unsigned coordinates[] = {1, 2, 4, 8, 12, 16, 24, 32};
+  static const unsigned components[] = {1, 2, 4, 8, 12, 16};
+  static const unsigned flags[] = {2, 4, 8};
+  gpdfscene_Shading * out = sampler->out;
+  const GPDF_Object * value = NULL;
+  Mesh_Data mesh = {0};
+  double coordinate = 0, component = 0, flag = 0, row = 0;
+  GPDFSCENE_Result result;
+
+  mesh.sampler = sampler;
+  mesh.line = sampler->function != NULL;
+  mesh.components =
+      mesh.line ? 1 : gpdfscene_space_components(sampler->space);
+  result = number_entry(doc, object, "BitsPerCoordinate", &coordinate);
+  if (result == GPDFSCENE_OK) {
+    result = number_entry(doc, object, "BitsPerComponent", &component);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = number_entry(doc, object, "BitsPerFlag", &flag);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = number_entry(doc, object, "VerticesPerRow", &row);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, object, "Decode", &value);
+  }
+  if (result != GPDFSCENE_OK ||
+      !width_in(coordinate, coordinates, 8, &mesh.coordinate_bits) ||
+      !width_in(component, components, 6, &mesh.component_bits) ||
+      (type != 5 && !width_in(flag, flags, 3, &mesh.flag_bits)) ||
+      (type == 5 && !(row >= 2 && row <= MOST_ELEMENTS)) ||
+      !numbers(doc, value, 4 + 2 * mesh.components, mesh.decode, &result)) {
+    return result;
+  }
+  GPDF_Decoded data = {0};
+  const GPDF_Result decoded = gpdf_doc_stream_decode(doc, stream, &data);
+  if (decoded == GPDF_ERR_OOM) {
+    result = GPDFSCENE_ERR_OOM;
+  }
+  else if (decoded == GPDF_ERR_LIMIT) {
+    result = GPDFSCENE_ERR_LIMIT;
+  }
+  else if (decoded == GPDF_OK) {
+    mesh.data = data.data;
+    mesh.length = data.length;
+    out->mesh = type < 6 ? GSHSCENE_MESH_TRIANGLES
+        : type == 6     ? GSHSCENE_MESH_COONS
+                        : GSHSCENE_MESH_TENSOR;
+    if (type == 4) {
+      free_triangles(&mesh);
+    }
+    else if (type == 5) {
+      lattice(&mesh, (size_t)row);
+    }
+    else {
+      patches(&mesh, type == 6 ? 12 : 16);
+    }
+  }
+  gpdf_decoded_clear(&data, sampler->allocator);
+  return result;
+}
+
 static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
     const GPDF_Object * object, gpdfscene_Colors * colors,
     const GPDF_Object * resources, int intent, GSHSCENE_Store * store,
@@ -240,12 +612,21 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
   bool area;
   double type = 0;
   size_t i;
+  /* A mesh is a stream, and its dictionary is the shading's. */
+  const GPDF_Object * const stream = object;
+  bool mesh;
+  if (gpdf_object_type(object) == GPDF_OBJECT_STREAM) {
+    object = gpdf_stream_dictionary(object);
+  }
   GPDFSCENE_Result result = entry(doc, object, "ShadingType", &value);
 
   *drawn = false;
   (void)gpdf_object_number(value, &type);
   area = type == 1;
-  if (result != GPDFSCENE_OK || (type != 2 && type != 3 && !(area && store))) {
+  mesh = (type == 4 || type == 5 || type == 6 || type == 7) &&
+      gpdf_object_type(stream) == GPDF_OBJECT_STREAM;
+  if (result != GPDFSCENE_OK ||
+      (type != 2 && type != 3 && !(area && store) && !mesh)) {
     return result;
   }
   out->radial = type == 3;
@@ -268,7 +649,7 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
       return result;
     }
   }
-  else {
+  else if (!mesh) {
     result = entry(doc, object, "Coords", &value);
     if (result != GPDFSCENE_OK ||
         !numbers(doc, value, out->radial ? 6 : 4, out->coords, &result) ||
@@ -284,11 +665,11 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
   if (result != GPDFSCENE_OK || !sampler.space) {
     return result;
   }
-  result = area ? result : entry(doc, object, "Domain", &value);
+  result = area || mesh ? result : entry(doc, object, "Domain", &value);
   if (result != GPDFSCENE_OK) {
     return result;
   }
-  if (!area && numbers(doc, value, 2, domain, &result)) {
+  if (!area && !mesh && numbers(doc, value, 2, domain, &result)) {
     sampler.low = domain[0];
     sampler.high = domain[1];
   }
@@ -328,6 +709,13 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
   if (result == GPDFSCENE_OK) {
     result = entry(doc, object, "Function", &value);
   }
+  if (result == GPDFSCENE_OK && mesh && gpdf_object_type(value) ==
+          GPDF_OBJECT_NULL) {
+    /* A color at each corner. */
+    result = read_mesh(doc, stream, object, (int)type, &sampler);
+    *drawn = result == GPDFSCENE_OK && !sampler.nothing && out->element_count;
+    return result == GPDFSCENE_OK ? sampler.result : result;
+  }
   if (result == GPDFSCENE_OK) {
     result = gpdfscene_function_load(doc, value, allocator, &function);
     if (result == GPDFSCENE_ERR_CORRUPT ||
@@ -345,13 +733,32 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
     if (area) {
       sample_area(&sampler, store);
     }
+    else if (mesh) {
+      /* The color line runs over the last pair of `/Decode`, and each corner
+       * has a place on it. */
+      double decode[6] = {0};
+      result = entry(doc, object, "Decode", &value);
+      if (result == GPDFSCENE_OK &&
+          numbers(doc, value, 6, decode, &result) && decode[4] < decode[5]) {
+        sampler.low = decode[4];
+        sampler.high = decode[5];
+        sample(&sampler);
+        if (!sampler.nothing) {
+          result = read_mesh(doc, stream, object, (int)type, &sampler);
+        }
+      }
+      else {
+        sampler.nothing = true;
+      }
+    }
     else {
       sample(&sampler);
     }
-    *drawn = !sampler.nothing;
+    *drawn = result == GPDFSCENE_OK && !sampler.nothing &&
+        (!mesh || out->element_count);
   }
   gpdfscene_function_free(function);
-  return sampler.result;
+  return result == GPDFSCENE_OK ? sampler.result : result;
 }
 
 GPDFSCENE_Result gpdfscene_shading_load(GPDF_Doc * doc,
@@ -384,6 +791,15 @@ void gpdfscene_shading_free(
     gshscene_resource_release(shading->image);
     if (shading->stops) {
       allocator->free_fn(allocator->ctx, shading->stops);
+    }
+    if (shading->points) {
+      allocator->free_fn(allocator->ctx, shading->points);
+    }
+    if (shading->colors) {
+      allocator->free_fn(allocator->ctx, shading->colors);
+    }
+    if (shading->params) {
+      allocator->free_fn(allocator->ctx, shading->params);
     }
     allocator->free_fn(allocator->ctx, shading);
   }

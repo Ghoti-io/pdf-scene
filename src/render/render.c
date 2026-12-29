@@ -786,6 +786,67 @@ static GPDFSCENE_Result samples_of(Interpreter * in,
   return GPDFSCENE_OK;
 }
 
+/* A mesh shading as a paint; `map` takes its space to the item's. */
+static GPDFSCENE_Result mesh_of(Interpreter * in,
+    const gpdfscene_Shading * shading, Matrix map, GSHSCENE_Paint * paint,
+    bool * paints) {
+  const double linear[4] = {map.a, map.c, map.b, map.d};
+  const double move[2] = {map.e, map.f};
+  const Transfer * transfer = in->states[in->depth].transfer;
+  const size_t corners = shading->element_count *
+      gshscene_mesh_corners(shading->mesh);
+  GSHSCENE_Gradient_Stop stops[TRANSFERRED_STOPS];
+  GSHSCENE_Paint * colors = NULL;
+  GSHSCENE_Mesh mesh;
+  GSHSCENE_Result made;
+
+  memset(&mesh, 0, sizeof mesh);
+  mesh.kind = shading->mesh;
+  mesh.element_count = shading->element_count;
+  mesh.points = shading->points;
+  mesh.colors = shading->colors;
+  mesh.params = shading->params;
+  mesh.stop_count = shading->stop_count;
+  mesh.stops = shading->stops;
+  if (gshgeom_map_from_matrix(2, linear, move, &mesh.map) != GSHGEOM_OK) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  if (transfer && shading->stop_count) {
+    resampled(transfer, shading, stops);
+    mesh.stop_count = TRANSFERRED_STOPS;
+    mesh.stops = stops;
+  }
+  else if (transfer) {
+    colors = in->allocator->malloc_fn(
+        in->allocator->ctx, corners * sizeof *colors);
+    if (!colors) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    memcpy(colors, shading->colors, corners * sizeof *colors);
+    for (size_t i = 0; i < corners; i++) {
+      transferred(transfer, colors[i].rgba);
+    }
+    mesh.colors = colors;
+  }
+  made = gshscene_store_intern_mesh(in->store, &mesh, &paint->resource);
+  if (colors) {
+    in->allocator->free_fn(in->allocator->ctx, colors);
+  }
+  if (made == GSHSCENE_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (made != GSHSCENE_OK) {
+    note(in, GPDFSCENE_SKIPPED_SHADING);
+    return GPDFSCENE_OK;
+  }
+  note_shading(in, shading);
+  paint->kind = GSHSCENE_PAINT_MESH;
+  paint->rgba[3] = 1;
+  *paints = true;
+  return GPDFSCENE_OK;
+}
+
 static GPDFSCENE_Result gradient_of(Interpreter * in,
     const gpdfscene_Shading * shading, Matrix map, GSHSCENE_Paint * paint,
     bool * paints) {
@@ -801,6 +862,9 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
   if (shading->image) {
     return samples_of(in, shading, pixels_of(shading, map),
         GSHSCENE_IMAGE_EXTEND_NONE, paint, paints);
+  }
+  if (shading->mesh) {
+    return mesh_of(in, shading, map, paint, paints);
   }
   memset(&gradient, 0, sizeof gradient);
   if (shading->radial) {

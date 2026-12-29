@@ -26,6 +26,7 @@
 
 #include <ghoti.io/pdf-scene/macros.h>
 
+#include <ghoti.io/shape-scene/mesh.h>
 #include <ghoti.io/shape-scene/resource.h>
 
 /** A shading read, its colors converted. */
@@ -45,13 +46,21 @@ typedef struct gpdfscene_Shading {
   bool has_background;
   double background[3];
   gpdfscene_Color_Use use;
+  /** A mesh's elements (types 4 to 7), 0 for the other kinds: their points,
+   * two numbers each, and at each corner a color, or where `stops` is the
+   * color line, a place on it from 0 to 1. */
+  uint32_t mesh; ///< A ::GSHSCENE_Mesh_Kind.
+  size_t element_count;
+  double * points;
+  GSHSCENE_Paint * colors;
+  double * params;
 } gpdfscene_Shading;
 
 /** The samples of a function-based shading, along each side. */
 #define GPDFSCENE_SHADING_SAMPLES 256
 
 /** Read the shading `object`.  `*out` is NULL for one that is not drawn: a
- * type other than 1 to 3, or one that cannot be read.  A type 1 is sampled
+ * type other than 1 to 7, or one that cannot be read.  A type 1 is sampled
  * into `store`, and is not drawn where `store` is NULL. */
 GPDFSCENE_Result gpdfscene_shading_load(GPDF_Doc * doc,
     const GPDF_Allocator * allocator, const GPDF_Object * object,

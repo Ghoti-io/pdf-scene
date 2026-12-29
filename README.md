@@ -5,9 +5,10 @@ lines, curves, fills, strokes and clipping, in every color space but patterns,
 forms, layers that are on or off, and text in embedded Type 1, TrueType and
 CFF fonts, simple and composite,
 and in Type 3 fonts, and clipping to text, with the caller's fonts standing
-in for those not embedded; transparency; images; the appearances annotations state; other text, images and shadings are left out, and counted
-for the caller. Writing, it turns paths, strokes, clips, solid colors and groups
-into PDF; text, gradients, images and patterns are refused, and reported.
+in for those not embedded; transparency; images; shadings; the appearances
+annotations state. What is not drawn is left out, and counted for the caller.
+Writing, it turns paths, strokes, clips, solid colors, groups and text into PDF;
+gradients, meshes, images and patterns are refused, and reported.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF
 pages. It is written in C17, works from C++, and is part of the

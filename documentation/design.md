@@ -266,7 +266,15 @@ straight line between its ends, so a shading is within that of what its
 function states, converted to sRGB.  A function-based shading is sampled into
 a 256 by 256 image over its domain, painted through its matrix, and reported as
 approximated; a document is read for at most 64 of them.  A shading
-pattern's `BBox` clips what the pattern paints.  Mesh shadings are reported.
+pattern's `BBox` clips what the pattern paints.  
+
+A mesh shading (types 4 to 7) becomes the scene's mesh paint. Edge flags and
+lattice rows are resolved into whole triangles and patches here. With a
+`Function` each corner keeps its place on a color line sampled over the last
+pair of `/Decode`, so the function is applied after interpolation; without one,
+the corner colors are converted to sRGB and interpolated there, which differs
+from interpolating in a shading's own CMYK or Lab. Data that ends mid-element
+paints what came before it. A mesh of more than 131072 elements is cut there.
 
 A tiling pattern's cell is recorded once as a picture, from the state a
 content stream starts with, and repeated by a pattern paint at its steps; an

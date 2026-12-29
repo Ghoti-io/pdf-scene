@@ -1978,5 +1978,59 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "mesh-triangle-flag-shares-wrong",
+    "file": "shading/shading.c",
+    "find": "if (flag == 1) {\n        points[0] = points[1];",
+    "replace": "if (flag == 2) {\n        points[0] = points[1];",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mesh-patch-side-wrong",
+    "file": "shading/shading.c",
+    "find": "shared[i] = points[(3 * flag + i) % 12];",
+    "replace": "shared[i] = points[(3 * flag + i + 3) % 12];",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mesh-patch-colors-wrong",
+    "file": "shading/shading.c",
+    "find": "shared_shades[1] = shades[(flag + 1) % 4];",
+    "replace": "shared_shades[1] = shades[flag];",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mesh-vertex-not-padded",
+    "file": "shading/shading.c",
+    "find": "mesh->bit = (mesh->bit + 7) / 8 * 8;\n  return got;",
+    "replace": "return got;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mesh-lattice-second-triangle",
+    "file": "shading/shading.c",
+    "find": "const Point two[3] = {last[i + 1], next[i + 1], next[i]};",
+    "replace": "const Point two[3] = {last[i], next[i + 1], next[i]};",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "mesh-place-unscaled",
+    "file": "shading/shading.c",
+    "find": "const double place = (values[0] - sampler->low) / span;",
+    "replace": "const double place = values[0] - sampler->low + 0 * span;",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

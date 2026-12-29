@@ -2799,9 +2799,178 @@ TEST(Shading, APatternTakenIntoAFormStaysWhereItWas) {
   EXPECT_EQ(l.at(18, 5), BLUE);
 }
 
+namespace {
+
+/* A mesh's data, field by field, each vertex or patch filled to whole bytes. */
+struct Bits {
+  string bytes;
+  unsigned held = 0;
+  Bits & put(unsigned width, uint32_t value) {
+    for (unsigned i = width; i-- > 0; held++) {
+      if (held % 8 == 0) {
+        bytes += '\0';
+      }
+      bytes.back() = (char)(bytes.back() |
+          (char)((value >> i & 1u) << (7 - held % 8)));
+    }
+    return *this;
+  }
+  Bits & close() {
+    held = (held + 7) / 8 * 8;
+    return *this;
+  }
+  /* Points as whole page units, 8 bits each, and colors of 8 bits each. */
+  Bits & at(std::initializer_list<std::pair<int, int>> points) {
+    for (const auto & p : points) {
+      put(8, p.first).put(8, p.second);
+    }
+    return *this;
+  }
+  Bits & rgb(int r, int g, int b) {
+    return put(8, r).put(8, g).put(8, b);
+  }
+};
+
+string mesh_page(int type, const Bits & data, const string & entries = "",
+    const string & decode = "0 255 0 255 0 1 0 1 0 1",
+    const string & widths =
+        "/BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8") {
+  return shaded_page("/S sh",
+      "<</ShadingType " + std::to_string(type) + " /ColorSpace /DeviceRGB " +
+          widths + " /Decode [" + decode + "] " + entries + " /Length " +
+          std::to_string(data.bytes.size()) + ">>\nstream\n" + data.bytes +
+          "\nendstream");
+}
+
+} // namespace
+
+TEST(Shading, AFreeFormMeshSharesEdgesByItsFlags) {
+  /* A red triangle, then one on its side from the second vertex to the third
+   * (flag 1), then one from the first to the third of that (flag 2). */
+  Bits data;
+  data.put(8, 0).at({{0, 0}}).rgb(255, 0, 0).close();
+  data.put(8, 0).at({{10, 0}}).rgb(255, 0, 0).close();
+  data.put(8, 0).at({{0, 10}}).rgb(255, 0, 0).close();
+  data.put(8, 1).at({{10, 10}}).rgb(255, 0, 0).close();
+  data.put(8, 2).at({{20, 10}}).rgb(255, 0, 0).close();
+  Loaded l(mesh_page(4, data));
+  l.draw();
+  EXPECT_EQ(l.at(1, 8), RED);
+  EXPECT_EQ(l.at(8, 1), RED);
+  EXPECT_EQ(l.at(12, 1), RED);
+  EXPECT_EQ(l.at(18, 8), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Shading, ALatticeMeshBlendsItsCornersAndReadsFieldsOfAnyWidth) {
+  /* Twelve-bit coordinates and four-bit colors, a vertex filled to 6 bytes. */
+  Bits data;
+  for (int y : {0, 10}) {
+    for (int x : {0, 20}) {
+      data.put(12, x).put(12, y).put(4, x ? 0 : 15).put(4, 0)
+          .put(4, x ? 15 : 0).close();
+    }
+  }
+  Loaded l(mesh_page(5, data, "/VerticesPerRow 2",
+      "0 4095 0 4095 0 1 0 1 0 1",
+      "/BitsPerCoordinate 12 /BitsPerComponent 4"));
+  l.draw();
+  EXPECT_GT(channel(l, 1, 5, 0), 220);
+  EXPECT_GT(channel(l, 18, 5, 2), 220);
+  EXPECT_NEAR(channel(l, 10, 5, 0), 122, 8);
+  EXPECT_EQ(channel(l, 10, 1, 3), 255);
+}
+
+TEST(Shading, PatchesShareTheSideTheirFlagNames) {
+  for (int type : {6, 7}) {
+    /* A red square, and one built on its right side that runs to blue. */
+    Bits data;
+    data.put(8, 0).at({{0, 0}, {0, 3}, {0, 7}, {0, 10}, {3, 10}, {7, 10},
+        {10, 10}, {10, 7}, {10, 3}, {10, 0}, {7, 0}, {3, 0}});
+    if (type == 7) {
+      data.at({{3, 3}, {3, 7}, {7, 7}, {7, 3}});
+    }
+    /* The last corner, at (10, 0), is green. */
+    data.rgb(255, 0, 0).rgb(255, 0, 0).rgb(255, 0, 0).rgb(0, 255, 0).close();
+    data.put(8, 2).at({{13, 0}, {17, 0}, {20, 0}, {20, 3}, {20, 7},
+        {20, 10}, {17, 10}, {13, 10}});
+    if (type == 7) {
+      data.at({{13, 7}, {17, 7}, {17, 3}, {13, 3}});
+    }
+    data.rgb(0, 0, 255).rgb(0, 0, 255).close();
+    Loaded l(mesh_page(type, data));
+    l.draw();
+    EXPECT_GT(channel(l, 2, 1, 0), 200) << type;
+    /* The second patch starts with that side's colors. */
+    EXPECT_GT(channel(l, 10, 9, 1), 180) << type;
+    EXPECT_GT(channel(l, 10, 0, 0), 180) << type;
+    EXPECT_GT(channel(l, 18, 5, 2), 200) << type;
+    EXPECT_EQ(channel(l, 18, 1, 3), 255) << type;
+  }
+}
+
+TEST(Shading, AMeshWithAFunctionColorsByPlaceOnIt) {
+  Bits data;
+  const int corners[4][3] = {{0, 0, 0}, {20, 0, 255}, {0, 10, 0},
+      {20, 10, 255}};
+  for (const auto & c : corners) {
+    data.at({{c[0], c[1]}}).put(8, c[2]).close();
+  }
+  /* A step halfway: interpolating the parameter keeps it sharp. */
+  Loaded l(mesh_page(5, data,
+      "/VerticesPerRow 2 /Function <</FunctionType 3 /Domain [0 1] "
+      "/Bounds [0.5] /Encode [0 1 0 1] /Functions ["
+      "<</FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [1 0 0]>> "
+      "<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 1] /C1 [0 0 1]>>]>>",
+      "0 255 0 255 0 1", "/BitsPerCoordinate 8 /BitsPerComponent 8"));
+  l.draw();
+  EXPECT_EQ(l.at(8, 5), RED);
+  EXPECT_EQ(l.at(11, 5), BLUE);
+
+  /* A place is where the parameter falls in `/Decode`'s range: here the
+   * right corners are halfway along it, short of the step. */
+  Bits half;
+  for (const auto & c : corners) {
+    half.at({{c[0], c[1]}}).put(8, c[2] ? 128 : 0).close();
+  }
+  Loaded ranged(mesh_page(5, half,
+      "/VerticesPerRow 2 /Function <</FunctionType 3 /Domain [0 2] "
+      "/Bounds [1.5] /Encode [0 1 0 1] /Functions ["
+      "<</FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [1 0 0]>> "
+      "<</FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 1] /C1 [0 0 1]>>]>>",
+      "0 255 0 255 0 2", "/BitsPerCoordinate 8 /BitsPerComponent 8"));
+  ranged.draw();
+  EXPECT_EQ(ranged.at(18, 5), RED);
+}
+
+TEST(Shading, AMeshCutShortPaintsWhatItHadAndABadOneNothing) {
+  Bits data;
+  data.put(8, 0).at({{0, 0}}).rgb(255, 0, 0).close();
+  data.put(8, 0).at({{20, 0}}).rgb(255, 0, 0).close();
+  data.put(8, 0).at({{0, 10}}).rgb(255, 0, 0).close();
+  data.put(8, 1).at({{20, 10}});
+  Loaded cut(mesh_page(4, data));
+  cut.draw();
+  EXPECT_EQ(cut.at(1, 8), RED);
+  EXPECT_EQ(cut.at(18, 1), NONE);
+  /* A first patch that shares a side it does not have, a width that is none,
+   * and no data. */
+  Bits orphan;
+  orphan.put(8, 1).at({{0, 0}});
+  for (const string & pdf : {mesh_page(6, orphan), mesh_page(4, Bits()),
+           mesh_page(4, data, "", "0 255 0 255 0 1 0 1 0 1",
+               "/BitsPerCoordinate 9 /BitsPerComponent 8 /BitsPerFlag 8"),
+           mesh_page(5, data, "/VerticesPerRow 1"),
+           mesh_page(4, data, "", "0 255 0 255")}) {
+    Loaded l(pdf);
+    ASSERT_EQ(l.render(), GPDFSCENE_OK);
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_SHADING), 1u);
+  }
+}
+
 TEST(Shading, WhatIsNotDrawnIsReported) {
   for (const char * shading :
-      {"<</ShadingType 1>>", "<</ShadingType 4>>",
+      {"<</ShadingType 1>>", "<</ShadingType 4>>", "<</ShadingType 8>>",
           "<</ShadingType 2 /Coords [0 0 1]>>",
           "<</ShadingType 2 /Coords [0 0 1 0] /ColorSpace /DeviceGray>>",
           "<</ShadingType 2 /Coords [0 0 1 0] /ColorSpace /DeviceRGB "
