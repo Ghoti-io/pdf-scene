@@ -246,8 +246,8 @@ to eight times, while the color in its middle is more than 1/512 from the
 straight line between its ends, so a shading is within that of what its
 function states, converted to sRGB.  A function-based shading is sampled into
 a 256 by 256 image over its domain, painted through its matrix, and reported as
-approximated; a document is read for at most 64 of them.  Mesh shadings, and a
-`BBox` on a shading pattern, are reported.
+approximated; a document is read for at most 64 of them.  A shading
+pattern's `BBox` clips what the pattern paints.  Mesh shadings are reported.
 
 A tiling pattern's cell is recorded once as a picture, from the state a
 content stream starts with, and repeated by a pattern paint at its steps; an

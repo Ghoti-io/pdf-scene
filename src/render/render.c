@@ -802,6 +802,68 @@ static Matrix placed_of(const Interpreter * in) {
   return multiply(in->states[in->depth].ctm, in->page);
 }
 
+/* Clip to the `/BBox` of a shading pattern's shading, which lies where the
+ * pattern does; `*pushed` says there is a clip for close_box() to take off. */
+static GPDFSCENE_Result open_box(
+    Interpreter * in, const Color * color, bool * pushed) {
+  const GSHSCENE_Resource * resource = NULL;
+  GSHGEOM_Path * path = NULL;
+  GSHGEOM_Map map;
+  Matrix place;
+  const double * box;
+  GPDFSCENE_Result result;
+  int i;
+
+  *pushed = false;
+  if (!color->patterned || !color->shading || !color->shading->has_box) {
+    return GPDFSCENE_OK;
+  }
+  box = color->shading->box;
+  place = multiply(color->base, in->page);
+  {
+    const double linear[4] = {place.a, place.c, place.b, place.d};
+    const double move[2] = {place.e, place.f};
+    if (gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
+      note(in, GPDFSCENE_SKIPPED_DAMAGE);
+      return GPDFSCENE_OK;
+    }
+  }
+  result = from_geometry(in, gshgeom_path_create(NULL, NULL, 2, &path));
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(in,
+        gshgeom_path_move_to(path, (GSHGEOM_Point){box[0], box[1], 0}));
+  }
+  for (i = 0; i < 3 && result == GPDFSCENE_OK; i++) {
+    result = from_geometry(in,
+        gshgeom_path_line_to(path,
+            (GSHGEOM_Point){box[i < 2 ? 2 : 0], box[i > 0 ? 3 : 1], 0}));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(in, gshgeom_path_close(path));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_scene(
+        in, gshscene_store_intern_path(in->store, path, &resource));
+  }
+  gshgeom_path_destroy(path);
+  if (result == GPDFSCENE_OK && resource) {
+    result = from_scene(in,
+        gshscene_list_clip_push(
+            in->list, resource, &map, GSHGEOM_FILL_NONZERO, 0, 0.0));
+    *pushed = result == GPDFSCENE_OK;
+  }
+  gshscene_resource_release(resource);
+  return result;
+}
+
+static GPDFSCENE_Result close_box(
+    Interpreter * in, bool pushed, GPDFSCENE_Result result) {
+  if (pushed && result == GPDFSCENE_OK) {
+    result = from_scene(in, gshscene_list_clip_pop(in->list));
+  }
+  return result;
+}
+
 /* `local` is the matrix `map` was made from. */
 static GPDFSCENE_Result fill_path(Interpreter * in,
     const GSHSCENE_Resource * path, const GSHGEOM_Map * map, Matrix local,
@@ -813,11 +875,15 @@ static GPDFSCENE_Result fill_path(Interpreter * in,
   bool paints = false;
   GPDFSCENE_Result result = paint_of(in, color, &local, &paint, &paints);
   bool opened = false;
+  bool boxed = false;
   if (result != GPDFSCENE_OK || !paints) {
     return result;
   }
   paint.rgba[3] = alpha;
   result = open_object(in, alpha, &opened);
+  if (result == GPDFSCENE_OK) {
+    result = open_box(in, color, &boxed);
+  }
   if (result == GPDFSCENE_OK && color->patterned && color->shading &&
       color->shading->has_background) {
     GSHSCENE_Paint under;
@@ -834,6 +900,7 @@ static GPDFSCENE_Result fill_path(Interpreter * in,
         in, gshscene_list_fill(in->list, path, map, rule, &paint, 0, 0.0));
   }
   gshscene_resource_release(paint.resource);
+  result = close_box(in, boxed, result);
   return pop_group(in, opened, result);
 }
 
@@ -875,12 +942,17 @@ static GPDFSCENE_Result stroke_path(Interpreter * in,
   if (result == GPDFSCENE_OK && resource) {
     bool opened = false;
     paint.rgba[3] = state->stroke_alpha;
+    bool boxed = false;
     result = open_object(in, paint.rgba[3], &opened);
+    if (result == GPDFSCENE_OK) {
+      result = open_box(in, &state->stroke, &boxed);
+    }
     if (result == GPDFSCENE_OK) {
       result = from_scene(in,
           gshscene_list_stroke(
               in->list, path, resource, &placed, &paint, 0, 0.0));
     }
+    result = close_box(in, boxed, result);
     result = pop_group(in, opened, result);
   }
   gshscene_resource_release(paint.resource);
@@ -917,12 +989,17 @@ static GPDFSCENE_Result fill_thin(Interpreter * in, const GSHGEOM_Map * map) {
      * area, a line on a pixel boundary would be two faint ones. */
     bool opened = false;
     paint.rgba[3] = in->states[in->depth].fill_alpha;
+    bool boxed = false;
     result = open_object(in, paint.rgba[3], &opened);
+    if (result == GPDFSCENE_OK) {
+      result = open_box(in, &in->states[in->depth].fill, &boxed);
+    }
     if (result == GPDFSCENE_OK) {
       result = from_scene(in,
           gshscene_list_stroke_antialias(in->list, path, resource, map, &paint,
               GSHSCENE_ANTIALIAS_NONE, 0, 0.0));
     }
+    result = close_box(in, boxed, result);
     result = pop_group(in, opened, result);
   }
   gshscene_resource_release(paint.resource);
@@ -1742,7 +1819,6 @@ static GPDFSCENE_Result set_pattern(
   double m[6] = {1, 0, 0, 1, 0, 0};
   size_t i;
   GPDF_Result read;
-  GPDFSCENE_Result result;
 
   color->shading = NULL;
   color->tile = NULL;
@@ -1783,11 +1859,7 @@ static GPDFSCENE_Result set_pattern(
   if (type == 1) {
     return set_tile(in, color, op, pattern);
   }
-  result = shaded(in, shading, &color->shading);
-  if (color->shading && color->shading->has_box) {
-    note(in, GPDFSCENE_SKIPPED_SHADING);
-  }
-  return result;
+  return shaded(in, shading, &color->shading);
 }
 
 /* `sc`, `SC`, `scn` and `SCN`. */

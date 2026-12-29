@@ -3330,3 +3330,26 @@ TEST(Text, AGlyphIsNamedByTheProgramsCmapReadBackwards) {
   EXPECT_EQ(glyphs[0].source, GPDFSCENE_TEXT_FONT_CMAP);
   EXPECT_EQ(glyphs[2].source, GPDFSCENE_TEXT_FONT_CMAP);
 }
+
+TEST(Shading, AShadingPatternsBoxBoundsWhatItPaints) {
+  const string boxed = axial("/Extend [true true] /BBox [0 0 10 10]");
+  Loaded filled(shaded_page("/Pattern cs /P scn 0 0 20 5 re f", boxed));
+  filled.draw();
+  EXPECT_EQ(filled.at(1, 7), RED);
+  EXPECT_EQ(filled.at(1, 2), NONE);
+  EXPECT_EQ(filled.at(15, 7), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&filled.report));
+  Loaded stroked(
+      shaded_page("/Pattern CS /P SCN 4 w 0 5 m 20 5 l S", boxed));
+  stroked.draw();
+  EXPECT_EQ(stroked.at(1, 5), RED);
+  EXPECT_EQ(stroked.at(15, 5), NONE);
+  /* The box is the pattern's, wherever the path is drawn from, and it is
+   * off again afterwards. */
+  Loaded after(shaded_page("/Pattern cs /P scn 1 0 0 1 4 0 cm -4 0 20 10 re f"
+                           " 1 0 0 rg 8 0 4 5 re f",
+      boxed));
+  after.draw();
+  EXPECT_EQ(after.at(1, 5), RED);
+  EXPECT_EQ(after.at(15, 7), RED);
+}

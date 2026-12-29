@@ -1708,5 +1708,14 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "shading-pattern-box-ignored",
+    "file": "render/render.c",
+    "find": "if (!color->patterned || !color->shading || !color->shading->has_box) {",
+    "replace": "if (!color->patterned || !color->shading || color->shading->has_box) {",
+    "tests": [
+      "testRender"
+    ]
   }
 ]
