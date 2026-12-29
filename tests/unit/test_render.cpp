@@ -26,6 +26,8 @@
 
 #include <ghoti.io/pdf-scene/appearance.h>
 #include <ghoti.io/pdf-scene/render.h>
+#include <ghoti.io/pdf-scene/write.h>
+#include <ghoti.io/font/core.h>
 #include <ghoti.io/pdf-scene/text.h>
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/color/icc.h>
@@ -3624,4 +3626,84 @@ TEST(Substitution, AStandInsGlyphIsMadeAsWideAsTheDocumentSays) {
   }
   EXPECT_GT(own_ink, 0u);
   EXPECT_EQ(wide_ink, 2 * own_ink);
+}
+
+TEST(Write, TextFromAFontIsWrittenAsOutlines) {
+  Loaded page(text_file("BT /F 10 Tf (AB) Tj ET", TYPE1, fonts::type1()));
+  page.draw();
+  double w = 0, h = 0;
+  ASSERT_EQ(gpdfscene_page_size(page.doc, 0, &w, &h), GPDFSCENE_OK);
+  GPDFSCENE_Writer * writer = nullptr;
+  GSHSCENE_Report * report = nullptr;
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+  ASSERT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  EXPECT_EQ(
+      gpdfscene_writer_add_page(writer, page.list, w, h, 0, report),
+      GPDFSCENE_OK);
+  GSHSCENE_Report_Summary summary = {};
+  EXPECT_EQ(gshscene_report_summary(report, &summary), GSHSCENE_OK);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 0u);
+  string saved;
+  const GPDF_Write keep = [](void * to, const void * bytes, size_t size) {
+    static_cast<string *>(to)->append(static_cast<const char *>(bytes), size);
+    return GPDF_OK;
+  };
+  EXPECT_EQ(
+      gpdfscene_writer_save(writer, nullptr, keep, &saved), GPDFSCENE_OK);
+  gshscene_report_destroy(report);
+  gpdfscene_writer_destroy(writer);
+
+  Loaded again(saved);
+  again.draw();
+  size_t ink = 0;
+  for (int y = 0; y < static_cast<int>(h); y++) {
+    for (int x = 0; x < page.width; x++) {
+      EXPECT_EQ(page.at(x, y), again.at(x, y)) << x << "," << y;
+      ink += page.at(x, y) == BLACK;
+    }
+  }
+  EXPECT_GT(ink, 0u);
+}
+
+TEST(Fonts, AFontPastTheCallersLimitsIsNotDrawn) {
+  Loaded page(text_file("BT /F 10 Tf (AB) Tj ET", TYPE1, fonts::type1()));
+  GFNT_Limits limits = {};
+  limits.max_blob_bytes = 8;
+  page.options.font_limits = &limits;
+  EXPECT_EQ(page.render(), GPDFSCENE_OK);
+  EXPECT_GT(page.count(GPDFSCENE_SKIPPED_TEXT), 0u);
+}
+
+TEST(Fonts, FontsAreAllocatedFromTheCallersAllocator) {
+  struct Count {
+    size_t calls = 0;
+  };
+  const string file = text_file("BT /F 10 Tf (AB) Tj ET", TYPE1,
+      fonts::type1());
+  size_t with[2] = {0, 0};
+  for (int text = 0; text < 2; text++) {
+    Count count;
+    GPDF_Allocator allocator = *gpdf_allocator_default();
+    static Count * counting;
+    counting = &count;
+    allocator.malloc_fn = [](void * c, size_t n) {
+      counting->calls++;
+      (void)c;
+      return malloc(n ? n : 1);
+    };
+    allocator.calloc_fn = [](void * c, size_t n, size_t m) {
+      counting->calls++;
+      (void)c;
+      return calloc(n ? n : 1, m ? m : 1);
+    };
+    allocator.realloc_fn = [](void *, void * p, size_t n) {
+      return realloc(p, n ? n : 1);
+    };
+    allocator.free_fn = [](void *, void * p) { free(p); };
+    Loaded page(text ? file : objects_file("", "", {}));
+    ASSERT_EQ(page.render(&allocator), GPDFSCENE_OK);
+    with[text] = count.calls;
+  }
+  /* A face and its tables are dozens of allocations. */
+  EXPECT_GT(with[1], with[0] + 12);
 }

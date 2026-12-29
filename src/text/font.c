@@ -84,6 +84,7 @@ struct gpdfscene_Font {
   bool by_character;
   bool has_unicode;
   GFNT_CmapSubtable unicode;
+  const GFNT_Limits * limits; /* The caller's, or NULL. */
 
   bool substituted;
   char name[GPDFSCENE_FONT_NAME_SIZE]; /* Of the font stood in for. */
@@ -446,12 +447,14 @@ static GPDFSCENE_Result load_bytes(GSHSCENE_Store * store, const void * bytes,
   bool truetype;
   unsigned code;
 
-  /* The face outlives this page's drawing, so it is allocated by default. */
-  made = gfnt_blob_create_memory(
-      bytes, length, GFNT_BLOB_COPY, NULL, NULL, &blob, &error);
+  /* The face outlives this page's drawing: the caller's allocator must
+   * outlive the store that keeps it. */
+  made = gfnt_blob_create_memory(bytes, length, GFNT_BLOB_COPY, font->limits,
+      font->allocator, &blob, &error);
   if (made == GFNT_OK) {
     /* A file's own fonts are often a little wrong, and readers draw them. */
-    made = gfnt_face_load_damaged(blob, index, NULL, NULL, &face, &error);
+    made = gfnt_face_load_damaged(
+        blob, index, font->limits, font->allocator, &face, &error);
   }
   if (made == GFNT_OK) {
     /* Subsetting tools write glyphs out of order, and readers draw them. */
@@ -1269,7 +1272,8 @@ GPDFSCENE_Result gpdfscene_font_glyph_stream(GPDF_Doc * doc,
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     GPDFSCENE_Find_Font find_font, void * find_font_user,
-    const void * cmap_data, size_t cmap_data_size, gpdfscene_Font ** out) {
+    const void * cmap_data, size_t cmap_data_size,
+    const GFNT_Limits * font_limits, gpdfscene_Font ** out) {
   const gpdfscene_Pack pack = {cmap_data, cmap_data_size};
   static const char * const keys[] = {"FontFile", "FontFile2", "FontFile3"};
   const GPDF_Object * subtype = NULL;
@@ -1287,6 +1291,7 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
   *out = NULL;
   if (font) {
     font->allocator = allocator;
+    font->limits = font_limits;
   }
   if (!font) {
     return GPDFSCENE_ERR_OOM;

@@ -29,6 +29,7 @@
 
 #include <ghoti.io/pdf-scene/macros.h>
 
+#include <ghoti.io/font/core.h>
 #include <ghoti.io/pdf-scene/core.h>
 #include <ghoti.io/pdf/doc.h>
 #include <ghoti.io/shape-scene/types.h>
@@ -133,7 +134,9 @@ typedef bool (*GPDFSCENE_Find_Font)(void * user,
 
 /** @brief How a page is drawn.  Zeroed is the default. */
 typedef struct GPDFSCENE_Render_Options {
-  const GPDF_Allocator * allocator; ///< For what drawing needs; NULL for the default.
+  /** For what drawing needs, fonts among it; NULL for the default.  The list's
+   * store keeps the fonts, so it must outlive that store. */
+  const GPDF_Allocator * allocator;
   /** An ICC profile for DeviceCMYK where the document states none; NULL for
    * the simple formula. */
   const void * cmyk_profile;
@@ -154,6 +157,9 @@ typedef struct GPDFSCENE_Render_Options {
    * is read. */
   const void * cmap_data;
   size_t cmap_data_size; ///< Its length.
+  /** `GFNT_Limits` for the fonts read, `font`'s own type; NULL for its
+   * defaults.  A font past them is not drawn, and is reported. */
+  const GFNT_Limits * font_limits;
 } GPDFSCENE_Render_Options;
 
 /**

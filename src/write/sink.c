@@ -601,8 +601,7 @@ static GSHSCENE_Result outline_of(Gpdfw_Run * run,
   }
   GSHSCENE_Glyph_Run glyphs;
   if (gshscene_resource_kind(resource) != GSHSCENE_RESOURCE_GLYPH_RUN ||
-      gshscene_resource_glyph_run(resource, &glyphs) != GSHSCENE_OK ||
-      glyphs.source != GSHSCENE_GLYPHS_FROM_OUTLINES) {
+      gshscene_resource_glyph_run(resource, &glyphs) != GSHSCENE_OK) {
     return GSHSCENE_ERR_REFUSED;
   }
   GSHSCENE_Glyph_Note * notes = run->sink->allocator.calloc_fn(
@@ -613,6 +612,19 @@ static GSHSCENE_Result outline_of(Gpdfw_Run * run,
   }
   GSHSCENE_Result result = gshscene_glyph_run_centerline(
       resource, &run->sink->allocator, NULL, owned, notes);
+  /* A glyph left out of the outline would be a hole in the page. */
+  for (size_t i = 0; result == GSHSCENE_OK && i < glyphs.glyph_count; i++) {
+    if (notes[i].entry_class == GSHSCENE_ENTRY_REFUSED) {
+      result = GSHSCENE_ERR_REFUSED;
+    }
+  }
+  /* A run from a face that is not bound cannot be read. */
+  if (result == GSHSCENE_ERR_INVALID) {
+    result = GSHSCENE_ERR_REFUSED;
+  }
+  if (result == GSHSCENE_OK && !*owned) {
+    result = GSHSCENE_ERR_REFUSED;
+  }
   run->sink->allocator.free_fn(run->sink->allocator.ctx, notes);
   *out = *owned;
   return result;
@@ -1439,7 +1451,8 @@ static GSHSCENE_Result op_caps(void * impl, const GSHSCENE_Target * target,
       GSHSCENE_STROKE_NATIVE_DEGENERATE_DRAW;
   out->flags = GSHSCENE_CAP_CAN_BLOCK | GSHSCENE_CAP_CLIP_AA |
       GSHSCENE_CAP_STROKE_EXPAND | GSHSCENE_CAP_GROUP_NON_ISOLATED |
-      GSHSCENE_CAP_GROUP_KNOCKOUT;
+      GSHSCENE_CAP_GROUP_KNOCKOUT | GSHSCENE_CAP_GLYPHS_FROM_FONT |
+      GSHSCENE_CAP_STROKE_RUNS;
   out->cancel_unit = GSHSCENE_CANCEL_BETWEEN_UNITS;
   out->cancel_work_bound = 1;
   out->work_measure = "units";

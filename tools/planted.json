@@ -1798,5 +1798,32 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "write-font-runs-refused",
+    "file": "write/sink.c",
+    "find": "      gshscene_resource_glyph_run(resource, &glyphs) != GSHSCENE_OK) {",
+    "replace": "      gshscene_resource_glyph_run(resource, &glyphs) != GSHSCENE_OK ||\n      glyphs.source != GSHSCENE_GLYPHS_FROM_OUTLINES) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-limits-ignored",
+    "file": "text/font.c",
+    "find": "font->limits = font_limits;",
+    "replace": "(void)font_limits;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "write-font-glyphs-not-claimed",
+    "file": "write/sink.c",
+    "find": "GSHSCENE_CAP_GROUP_KNOCKOUT | GSHSCENE_CAP_GLYPHS_FROM_FONT |",
+    "replace": "GSHSCENE_CAP_GROUP_KNOCKOUT |",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

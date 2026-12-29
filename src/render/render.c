@@ -257,6 +257,7 @@ struct gpdfscene_Interpreter {
   void * find_font_user;
   const void * cmap_data; /* The predefined CMaps, or NULL. */
   size_t cmap_data_size;
+  const GFNT_Limits * font_limits;
   Matrix text;      /* Tm. */
   Matrix line;      /* Tlm. */
 
@@ -2114,7 +2115,7 @@ static GPDFSCENE_Result set_font(
   }
   result = gpdfscene_font_load(in->doc, in->store, in->allocator, object,
       in->find_font, in->find_font_user, in->cmap_data, in->cmap_data_size,
-      &loaded->font);
+      in->font_limits, &loaded->font);
   if (result != GPDFSCENE_OK) {
     in->allocator->free_fn(in->allocator->ctx, loaded);
     return result;
@@ -4570,6 +4571,7 @@ static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     in->find_font_user = options ? options->find_font_user : NULL;
     in->cmap_data = options ? options->cmap_data : NULL;
     in->cmap_data_size = options ? options->cmap_data_size : 0;
+    in->font_limits = options ? options->font_limits : NULL;
     in->resources = found.resources;
     in->store = store;
     in->list = list;

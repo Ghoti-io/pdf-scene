@@ -62,7 +62,8 @@ typedef struct gpdfscene_Code {
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     GPDFSCENE_Find_Font find_font, void * find_font_user,
-    const void * cmap_data, size_t cmap_data_size, gpdfscene_Font ** out);
+    const void * cmap_data, size_t cmap_data_size,
+    const GFNT_Limits * font_limits, gpdfscene_Font ** out);
 
 /** The name of the font that was stood in for, or NULL where none was. */
 const char * gpdfscene_font_substituted(const gpdfscene_Font * font);

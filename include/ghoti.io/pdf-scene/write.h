@@ -32,8 +32,9 @@
  * form XObjects) are written as PDF operators.  A stroke PDF cannot state is
  * written as the filled outline of the same region.  Conic arcs become cubics
  * within the tolerance.  Gradients, images, patterns, hatches, soft masks,
- * filters and glyphs named by a font are refused, and the render's report says
- * so.
+ * and filters are refused, and the render's report says so.  Glyphs named by a
+ * font are written as filled outlines, so their text cannot be searched or
+ * copied from the file.
  */
 
 #ifndef GHOTI_IO_GPDFSCENE_WRITE_H

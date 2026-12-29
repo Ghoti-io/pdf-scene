@@ -111,8 +111,8 @@ approximated as every sink does, and it includes nothing of the reading half
 - Colors are written as DeviceRGB, taken to be sRGB; a color given in another
   space is converted.
 - Not yet written, and refused: gradients, images, patterns, hatches, soft
-  masks, filters and glyphs named by a font. Glyph runs that carry their
-  outlines are filled as paths, so their text cannot be extracted.
+  masks and filters. Glyph runs are filled as paths, whether they carry their
+  outlines or name a font's glyphs, so their text cannot be extracted.
 - The same list gives the same bytes.
 
 The tests read the written files back with this library where it can read what
@@ -196,11 +196,12 @@ reported, and nothing is painted after it until `Q`, since painting all over
 what it would have clipped is worse.
 
 A simple font with no program that can be read is drawn with one the caller
-gives (`find_font` in the options), asked once for each such font.  Its codes
+gives (`find_font` in the options), asked once for each such font (a composite
+one is described under "Fonts that are not embedded").  Its codes
 name glyphs as the encoding says, StandardEncoding where a nonsymbolic font
 states none, and those are looked for in the stand-in by name and character.
-The stated widths place the glyphs, or the stand-in's where none are stated;
-glyphs are not stretched to fit.  The report names each substitution.  The
+The stated widths place the glyphs, or the stand-in's where none are stated.
+The report names each substitution.  The
 library reads no files and holds no fonts, so which font stands in for which
 is the caller's choice.
 
