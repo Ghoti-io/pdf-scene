@@ -147,6 +147,9 @@ A mesh paint is written as a type 4, 6 or 7 shading, each element whole, with
 a color at each corner or a function for its color line. A color that is not
 opaque, and a parameter or stop outside `[0, 1]`, refuse it.
 
+A run with a glyph that has no outline to read is written without it, and the
+report names why.
+
 Glyphs from a font are written as text. The writer collects the glyphs each
 program draws, across lists and pages, and when the document is asked for
 embeds one subset of it that keeps glyph ids, with its widths and a `ToUnicode`

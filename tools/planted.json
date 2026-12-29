@@ -2176,5 +2176,14 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "write-lost-glyph-unreported",
+    "file": "write/sink.c",
+    "find": "      run->lost = true;\n",
+    "replace": "",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]

@@ -1604,6 +1604,26 @@ TEST(Write, TextOfOutlinedRunsIsStillThere) {
   EXPECT_EQ(said(pdf), U"AB\U0001F600z" + std::u32string(40, U'q'));
 }
 
+TEST(Write, ARunWithAGlyphThatCannotBeReadDrawsTheOthers) {
+  Font font;
+  Scene s;
+  /* Filled even-odd, so written as outlines; the middle glyph is none of the
+   * font's. */
+  font.show(s, {1, 60000, 2}, 10, nullptr, {}, 1.0, true);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 0;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 1u);
+  EXPECT_TRUE(has(pdf, "f*\n"));
+
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(writer, s.list, WIDTH, HEIGHT,
+                GSHSCENE_RENDER_STRICT, nullptr),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  gpdfscene_writer_destroy(writer);
+}
+
 TEST(Write, OneProgramIsOneFontAcrossListsAndPages) {
   Font font;
   Scene one;

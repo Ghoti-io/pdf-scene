@@ -136,6 +136,9 @@ typedef struct {
   size_t pattern_capacity;
   /* How many pattern tiles the walk is inside, and whether one of them held
    * something that is not written. */
+  /* Set where the outline of the unit in hand lacks a glyph, and why. */
+  bool lost;
+  GSHSCENE_Reason lost_glyph;
   size_t tile_depth;
   bool tile_refused;
   Gpdfw_Shading * shadings;
@@ -681,10 +684,12 @@ static GSHSCENE_Result outline_of(Gpdfw_Run * run,
   }
   GSHSCENE_Result result = gshscene_glyph_run_centerline(
       resource, &run->sink->allocator, NULL, owned, notes);
-  /* A glyph left out of the outline would be a hole in the page. */
+  /* A glyph with no outline to read is left out and reported, and the rest
+   * of the run drawn, as the rasterizer draws it. */
   for (size_t i = 0; result == GSHSCENE_OK && i < glyphs.glyph_count; i++) {
     if (notes[i].entry_class == GSHSCENE_ENTRY_REFUSED) {
-      result = GSHSCENE_ERR_REFUSED;
+      run->lost_glyph = (GSHSCENE_Reason)notes[i].reason;
+      run->lost = true;
     }
   }
   /* A run from a face that is not bound cannot be read. */
@@ -2153,6 +2158,30 @@ static GSHSCENE_Result instance_unit(
 static GSHSCENE_Result mask_of(Gpdfw_Run * run, const GSHSCENE_Item * item,
     size_t count, size_t * out);
 
+/* Report a unit that was drawn without some of its glyphs.  Nothing is
+ * skipped: what could be drawn has been. */
+static GSHSCENE_Result report_lost(Gpdfw_Run * run, GSHSCENE_Result result,
+    const size_t * chain, size_t count) {
+  const bool lost = run->lost;
+  run->lost = false;
+  if (result != GSHSCENE_OK || !lost) {
+    return result;
+  }
+  if (run->tile_depth) {
+    run->tile_refused = true;
+    return GSHSCENE_OK;
+  }
+  result = gshscene_job_report(
+      run->job, GSHSCENE_ENTRY_REFUSED, run->lost_glyph, chain, count);
+  if (result == GSHSCENE_OK &&
+      (gshscene_job_request(run->job)->flags & GSHSCENE_RENDER_STRICT)) {
+    memcpy(run->stop, chain, count * sizeof *chain);
+    run->stop_count = count;
+    result = GSHSCENE_ERR_REFUSED;
+  }
+  return result;
+}
+
 static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count) {
   /* A picture ends where the walk comes back out of it. */
@@ -2182,11 +2211,14 @@ static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   }
   switch (item->kind) {
   case GSHSCENE_ITEM_FILL:
-    return fill_unit(run, item, chain, count);
+    result = fill_unit(run, item, chain, count);
+    return report_lost(run, result, chain, count);
   case GSHSCENE_ITEM_STROKE:
-    return stroke_unit(run, item, chain, count);
+    result = stroke_unit(run, item, chain, count);
+    return report_lost(run, result, chain, count);
   case GSHSCENE_ITEM_CLIP_PUSH:
-    return clip_unit(run, item, chain, count);
+    result = clip_unit(run, item, chain, count);
+    return report_lost(run, result, chain, count);
   case GSHSCENE_ITEM_CLIP_POP:
     gpdfw_text(content(run), "Q\n");
     return GSHSCENE_OK;
