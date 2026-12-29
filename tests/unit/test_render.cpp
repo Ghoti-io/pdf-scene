@@ -2810,3 +2810,112 @@ TEST(Shading, WhatIsNotDrawnIsReported) {
     EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_COLOR), 1u) << shading;
   }
 }
+
+namespace {
+
+/* A page whose pattern /P tiles `content`, a cell of 5 by 5. */
+string tiled_page(const string & draw, const string & content,
+    const string & entries = "/PaintType 1 /XStep 10 /YStep 10",
+    const string & resources = "") {
+  return file_with(draw,
+      "/Pattern <</P 5 0 R>> /ColorSpace <</U [/Pattern /DeviceRGB]>>",
+      {"<</PatternType 1 /TilingType 1 /BBox [0 0 5 5] " + entries +
+          " /Resources <<" + resources + ">> /Length " +
+          std::to_string(content.size()) + ">>\nstream\n" + content +
+          "\nendstream"});
+}
+
+const char * const FILL_PAGE = "/Pattern cs /P scn 0 0 20 10 re f";
+
+} // namespace
+
+TEST(Tiling, ItsCellRepeatsAtItsSteps) {
+  Loaded l(tiled_page(FILL_PAGE, "1 0 0 rg 0 0 5 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+  EXPECT_EQ(l.at(12, 7), RED);
+  EXPECT_EQ(l.at(7, 7), NONE);
+  EXPECT_EQ(l.at(2, 2), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Tiling, ItLiesWhereItsMatrixPutsItWhateverIsInForce) {
+  Loaded l(tiled_page(
+      "/Pattern cs /P scn 1 0 0 1 3 0 cm -3 0 20 10 re f",
+      "1 0 0 rg 0 0 5 5 re f",
+      "/PaintType 1 /XStep 10 /YStep 10 /Matrix [1 0 0 1 5 0]"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), NONE);
+  EXPECT_EQ(l.at(7, 7), RED);
+  EXPECT_EQ(l.at(17, 7), RED);
+}
+
+TEST(Tiling, ItsContentStartsFromTheInitialState) {
+  /* Not the green that is being filled with when the pattern is named. */
+  Loaded l(tiled_page(
+      "0 1 0 rg /Pattern cs /P scn 0 0 20 10 re f", "0 0 5 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK);
+}
+
+TEST(Tiling, AnUncoloredOneTakesTheColorItIsNamedWith) {
+  Loaded l(tiled_page(
+      "/U cs 0 0 1 /P scn 0 0 10 10 re f 1 0 0 /P scn 10 0 10 10 re f",
+      "0 1 0 rg 0 0 5 5 re f", "/PaintType 2 /XStep 10 /YStep 10"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLUE);
+  EXPECT_EQ(l.at(12, 7), RED);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Tiling, NegativeStepsRepeatAsPositiveOnes) {
+  Loaded l(tiled_page(
+      FILL_PAGE, "1 0 0 rg 0 0 5 5 re f", "/PaintType 1 /XStep -10 /YStep -10"));
+  l.draw();
+  EXPECT_EQ(l.at(12, 7), RED);
+  EXPECT_EQ(l.at(7, 7), NONE);
+}
+
+TEST(Tiling, WhatALeftOutOfTheCellIsReported) {
+  Loaded l(tiled_page(FILL_PAGE, "BT (a) Tj ET"));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+}
+
+TEST(Tiling, WhatIsNotDrawnIsReported) {
+  for (const char * entries :
+      {"/PaintType 1 /XStep 0 /YStep 10", "/PaintType 3 /XStep 1 /YStep 1",
+          "/PaintType 2 /XStep 10 /YStep 10", "/PaintType 1 /YStep 10"}) {
+    Loaded l(tiled_page(FILL_PAGE, "0 0 5 5 re f", entries));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK) << entries;
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_COLOR), 1u) << entries;
+  }
+}
+
+TEST(Tiling, ACellThatPaintsWithItselfEnds) {
+  Loaded l(tiled_page(FILL_PAGE, "/Pattern cs /P scn 0 0 5 5 re f",
+      "/PaintType 1 /XStep 10 /YStep 10", "/Pattern <</P 5 0 R>>"));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_COLOR), 1u);
+}
+
+TEST(Tiling, APathBuiltBeforeThePatternIsNamedIsKept) {
+  /* Against the grammar, which PDFium and MuPDF allow. */
+  Loaded l(tiled_page(
+      "0 0 20 10 re /Pattern cs /P scn f", "1 0 0 rg 0 0 5 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+  EXPECT_EQ(l.at(7, 7), NONE);
+}
+
+TEST(Tiling, CellsThatMeetLeaveNoSeam) {
+  /* The cells end inside pixels. */
+  Loaded l(file_with(FILL_PAGE, "/Pattern <</P 5 0 R>>",
+      {"<</PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 2.5 2.5]"
+       " /XStep 2.5 /YStep 2.5 /Resources <<>> /Length 23>>\nstream\n"
+       "1 0 0 rg -1 -1 9 9 re f\nendstream"}));
+  l.draw();
+  for (int x = 0; x < 20; x++) {
+    EXPECT_EQ(l.at(x, 7), RED) << x;
+  }
+}

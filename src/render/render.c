@@ -42,6 +42,7 @@
 #include <ghoti.io/shape-scene/clip_union.h>
 #include <ghoti.io/shape-scene/list.h>
 #include <ghoti.io/shape-scene/mask.h>
+#include <ghoti.io/shape-scene/pattern.h>
 #include <ghoti.io/pdf-scene/function.h>
 #include <ghoti.io/shape-scene/report.h>
 #include <ghoti.io/shape-scene/resource.h>
@@ -107,10 +108,15 @@ typedef struct Shaded {
 typedef struct Color {
   const gpdfscene_Space * space; /* NULL for one that is not drawn. */
   double c[GPDFSCENE_MOST_COMPONENTS];
-  /* In a pattern space: the shading to paint with, NULL for a pattern that is
-   * not drawn, and its space to the space the list is recorded from. */
+  /* In a pattern space: the shading to paint with, or the tile, with its
+   * cell and steps; both NULL for a pattern that is not drawn.  `base` takes
+   * the pattern's space to the space the list is recorded from. */
   bool patterned;
   const gpdfscene_Shading * shading;
+  const GSHSCENE_Resource * tile;
+  double cell[4];
+  double step[2];
+  bool tinted; /* Uncolored: the tile is painted in `space` and `c`. */
   Matrix base;
 } Color;
 
@@ -181,6 +187,7 @@ typedef struct State {
 typedef struct Drawing {
   struct Drawing * next;
   State inherited; /* Its matrix and clips are not part of it. */
+  bool uncolored;  /* An uncolored tile's. */
   const GSHSCENE_Resource * picture;
   uint32_t count[GPDFSCENE_FEATURE_COUNT]; /* Left out, each time it is. */
 } Drawing;
@@ -194,6 +201,7 @@ typedef struct Form {
   double box[4];
   Matrix matrix;
   bool glyph; /* A Type 3 font's: it has no box to clip to. */
+  bool tile;  /* A pattern's cell, which the paint clips to. */
   bool group; /* A transparency group, */
   bool isolated;
   bool knockout;
@@ -609,6 +617,57 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
   return GPDFSCENE_OK;
 }
 
+static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
+    const Matrix * local, GSHSCENE_Paint * paint, bool * paints);
+
+/* The tiling pattern of `color`, whose space `map` takes into the item's. */
+static GPDFSCENE_Result tiling_of(Interpreter * in, const Color * color,
+    Matrix map, GSHSCENE_Paint * paint, bool * paints) {
+  const double linear[4] = {map.a, map.c, map.b, map.d};
+  const double move[2] = {map.e, map.f};
+  GSHSCENE_Pattern pattern;
+  GSHSCENE_Result made;
+
+  memset(paint, 0, sizeof *paint);
+  *paints = false;
+  gshscene_pattern_init(&pattern);
+  pattern.tile = color->tile;
+  pattern.x = color->cell[0];
+  pattern.y = color->cell[1];
+  pattern.w = color->cell[2];
+  pattern.h = color->cell[3];
+  pattern.x_step = color->step[0];
+  pattern.y_step = color->step[1];
+  if (gshgeom_map_from_matrix(2, linear, move, &pattern.map) != GSHGEOM_OK) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  if (color->tinted) {
+    Color under = *color;
+    bool tints = false;
+    GPDFSCENE_Result result;
+    under.patterned = false;
+    result = paint_of(in, &under, NULL, &pattern.tint, &tints);
+    if (result != GPDFSCENE_OK || !tints) {
+      return result;
+    }
+    pattern.has_tint = 1;
+  }
+  made =
+      gshscene_store_intern_pattern(in->store, &pattern, &paint->resource);
+  if (made == GSHSCENE_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (made != GSHSCENE_OK) {
+    note(in, GPDFSCENE_SKIPPED_COLOR);
+    return GPDFSCENE_OK;
+  }
+  paint->kind = GSHSCENE_PAINT_PATTERN;
+  paint->rgba[3] = 1;
+  *paints = true;
+  return GPDFSCENE_OK;
+}
+
 /* `local` takes the space of the item painted into the list's; NULL where
  * only a solid color will do.  The caller releases `paint->resource`. */
 static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
@@ -622,15 +681,17 @@ static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
   paint->kind = GSHSCENE_PAINT_SOLID;
   *paints = false;
   if (color->patterned) {
-    if (!color->shading || !local) {
+    Matrix map;
+    if ((!color->shading && !color->tile) || !local) {
       note(in, GPDFSCENE_SKIPPED_COLOR);
       return GPDFSCENE_OK;
     }
     /* A pattern lies where the content stream that named it began, whatever
      * the matrix is now (8.7.3.1). */
-    return gradient_of(in, color->shading,
-        multiply(multiply(color->base, in->page), inverse(*local)), paint,
-        paints);
+    map = multiply(multiply(color->base, in->page), inverse(*local));
+    return color->shading
+        ? gradient_of(in, color->shading, map, paint, paints)
+        : tiling_of(in, color, map, paint, paints);
   }
   if (color->space) {
     result = gpdfscene_colors_convert(in->colors, color->space, in->resources,
@@ -1507,8 +1568,11 @@ static void destroy_shaded(Interpreter * in) {
   }
 }
 
-/* `scn` in a pattern space: the pattern named by the last operand.  A shading
- * pattern is painted; a tiling one is left, and reported where it paints. */
+static GPDFSCENE_Result set_tile(Interpreter * in, Color * color,
+    const GPDF_Operation * op, const GPDF_Object * pattern);
+
+/* `scn` in a pattern space: the pattern named by the last operand.  One that
+ * is not drawn is reported where it paints. */
 static GPDFSCENE_Result set_pattern(
     Interpreter * in, Color * color, const GPDF_Operation * op) {
   const GPDF_Object * pattern = NULL;
@@ -1521,6 +1585,8 @@ static GPDFSCENE_Result set_pattern(
   GPDFSCENE_Result result;
 
   color->shading = NULL;
+  color->tile = NULL;
+  color->tinted = false;
   color->base = (Matrix){1, 0, 0, 1, 0, 0};
   if (!op->count) {
     note(in, GPDFSCENE_SKIPPED_DAMAGE);
@@ -1533,10 +1599,11 @@ static GPDFSCENE_Result set_pattern(
   if (read == GPDF_OK) {
     (void)gpdf_object_number(value, &type);
   }
-  if (type == 2) {
+  if (type == 1 || type == 2) {
     read = gpdf_doc_dictionary_get(in->doc, pattern, "Matrix", &value);
   }
-  if (type == 2 && read == GPDF_OK && gpdf_array_count(value) == 6) {
+  if ((type == 1 || type == 2) && read == GPDF_OK &&
+      gpdf_array_count(value) == 6) {
     for (i = 0; i < 6 && read == GPDF_OK; i++) {
       const GPDF_Object * number = NULL;
       read = gpdf_doc_get(in->doc, gpdf_array_get(value, i), &number);
@@ -1549,10 +1616,13 @@ static GPDFSCENE_Result set_pattern(
   if (read == GPDF_ERR_OOM) {
     return GPDFSCENE_ERR_OOM;
   }
-  if (type != 2 || read != GPDF_OK) {
+  if ((type != 1 && type != 2) || read != GPDF_OK) {
     return GPDFSCENE_OK;
   }
   color->base = (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]};
+  if (type == 1) {
+    return set_tile(in, color, op, pattern);
+  }
   result = shaded(in, shading, &color->shading);
   if (color->shading && color->shading->has_box) {
     note(in, GPDFSCENE_SKIPPED_SHADING);
@@ -1604,6 +1674,17 @@ static GPDFSCENE_Result set_named_space(
   }
   result = gpdfscene_colors_space(
       in->colors, name, in->resources, &color->space);
+  if (result == GPDFSCENE_OK && color->patterned) {
+    /* `[/Pattern base]`: the space an uncolored pattern is painted in. */
+    const GPDF_Object * space = NULL;
+    color->space = NULL;
+    if (resource_of(in, "ColorSpace", name, &space) == GPDF_OK &&
+        gpdf_object_type(space) == GPDF_OBJECT_ARRAY &&
+        gpdf_array_count(space) == 2) {
+      result = gpdfscene_colors_space(in->colors, gpdf_array_get(space, 1),
+          in->resources, &color->space);
+    }
+  }
   if (result == GPDFSCENE_OK && color->space) {
     gpdfscene_space_initial(color->space, color->c);
   }
@@ -2043,11 +2124,8 @@ static const struct {
     {{"RG", "nnn", "Applied."}, OP_RGB_STROKE},
     {{"k", "nnnn", "Applied; converted by a profile or the simple formula."}, OP_CMYK_FILL},
     {{"K", "nnnn", "Applied; converted by a profile or the simple formula."}, OP_CMYK_STROKE},
-    {{"cs", "N",
-         "Applied; painting with a tiling pattern is reported."},
-        OP_SPACE_FILL},
-    {{"CS", "N", "Applied; painting with a tiling pattern is reported."},
-        OP_SPACE_STROKE},
+    {{"cs", "N", "Applied."}, OP_SPACE_FILL},
+    {{"CS", "N", "Applied."}, OP_SPACE_STROKE},
     {{"sc", "*", "Applied in the space in force."}, OP_COLOR_FILL},
     {{"SC", "*", "Applied in the space in force."}, OP_COLOR_STROKE},
     {{"scn", "*", "Applied in the space in force."}, OP_COLOR_FILL},
@@ -2701,7 +2779,10 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
 static bool same_color(const Color * a, const Color * b) {
   if (a->patterned || b->patterned) {
     return a->patterned == b->patterned && a->shading == b->shading &&
-        memcmp(&a->base, &b->base, sizeof a->base) == 0;
+        a->tile == b->tile && a->tinted == b->tinted &&
+        memcmp(&a->base, &b->base, sizeof a->base) == 0 &&
+        (!a->tinted ||
+            (a->space == b->space && memcmp(a->c, b->c, sizeof a->c) == 0));
   }
   return a->space == b->space &&
       (!a->space ||
@@ -2741,7 +2822,8 @@ static GPDFSCENE_Result run_form(Interpreter * in, const Form * form) {
     return from_pdf(read);
   }
   result = GPDFSCENE_OK;
-  if (!form->glyph) {
+  /* A second clip of a tile to its cell would leave seams between copies. */
+  if (!form->glyph && !form->tile) {
     result = move_to(in, x, y);
     if (result == GPDFSCENE_OK && in->has_current) {
       result = line_to(in, x + w, y);
@@ -2789,6 +2871,16 @@ static GPDFSCENE_Result record_form(
   const size_t member_room = in->member_room;
   const bool in_glyph = in->in_glyph;
   const bool uncolored = in->uncolored;
+  /* A path being built where the form is met: `scn` and `gs` can follow
+   * construction in a file that breaks the rule, and readers keep it. */
+  GSHGEOM_Path * const path = in->path;
+  GSHGEOM_Path * const thin = in->thin;
+  const Flat shape = in->shape;
+  const double start[2] = {in->start[0], in->start[1]};
+  const double current[2] = {in->current[0], in->current[1]};
+  const bool has_current = in->has_current;
+  const bool closed = in->closed;
+  const int clip_rule = in->clip_rule;
   const Matrix text = in->text;
   const Matrix line = in->line;
   uint32_t before[GPDFSCENE_FEATURE_COUNT];
@@ -2811,7 +2903,10 @@ static GPDFSCENE_Result record_form(
   result = from_scene(
       in, gshscene_list_create(NULL, NULL, in->store, &own));
   if (result == GPDFSCENE_OK && own) {
+    in->path = NULL;
+    in->thin = NULL;
     drop_path(in);
+    in->clip_rule = -1;
     in->list = own;
     in->resources = form->resources;
     in->page = (Matrix){1, 0, 0, 1, 0, 0};
@@ -2872,6 +2967,15 @@ static GPDFSCENE_Result record_form(
     in->clip_lost = clip_lost;
     in->in_glyph = in_glyph;
     in->uncolored = uncolored;
+    drop_path(in);
+    in->path = path;
+    in->thin = thin;
+    in->shape = shape;
+    memcpy(in->start, start, sizeof in->start);
+    memcpy(in->current, current, sizeof in->current);
+    in->has_current = has_current;
+    in->closed = closed;
+    in->clip_rule = clip_rule;
     in->text = text;
     in->line = line;
     if (result == GPDFSCENE_OK) {
@@ -2898,6 +3002,116 @@ static GPDFSCENE_Result record_form(
 }
 
 /* The inverse of a matrix, or the identity where it has none. */
+static void initial_state(State * state);
+
+/* A tiling pattern: its cell is recorded once, from the state a content
+ * stream starts with (8.7.3.1), and repeated by the paint. */
+static GPDFSCENE_Result set_tile(Interpreter * in, Color * color,
+    const GPDF_Operation * op, const GPDF_Object * pattern) {
+  State * state = &in->states[in->depth];
+  State outer;
+  int zoom;
+  const bool uncolored = in->uncolored;
+  const size_t hidden = in->hidden;
+  const GPDF_Object * patterns = NULL;
+  const GPDF_Object * written = NULL;
+  const GPDF_Object * value = NULL;
+  const char * key;
+  size_t length = 0;
+  size_t i;
+  double paint_type = 0;
+  double step[2] = {0, 0};
+  GPDF_Ref ref;
+  Form * form = NULL;
+  Drawing * drawing;
+  GPDF_Result read;
+  GPDFSCENE_Result result;
+
+  key = name_of(op->operands[op->count - 1], &length);
+  read =
+      gpdf_doc_dictionary_get(in->doc, in->resources, "Pattern", &patterns);
+  if (read == GPDF_OK && key) {
+    written = gpdf_dictionary_find_bytes(patterns, key, length);
+    read = gpdf_doc_dictionary_get(in->doc, pattern, "PaintType", &value);
+  }
+  if (read == GPDF_OK) {
+    (void)gpdf_object_number(value, &paint_type);
+    read = gpdf_doc_dictionary_get(in->doc, pattern, "XStep", &value);
+  }
+  if (read == GPDF_OK) {
+    (void)gpdf_object_number(value, &step[0]);
+    read = gpdf_doc_dictionary_get(in->doc, pattern, "YStep", &value);
+  }
+  if (read == GPDF_OK) {
+    (void)gpdf_object_number(value, &step[1]);
+  }
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read != GPDF_OK || gpdf_object_reference(written, &ref) != GPDF_OK ||
+      (paint_type != 1 && paint_type != 2) || !(step[0] > -1e15) ||
+      !(step[0] < 1e15) || !(step[1] > -1e15) || !(step[1] < 1e15) ||
+      step[0] == 0 || step[1] == 0) {
+    return GPDFSCENE_OK;
+  }
+  if (paint_type == 2) {
+    /* The operands before the name are the color. */
+    if (!color->space ||
+        op->count - 1 != gpdfscene_space_components(color->space)) {
+      note(in, GPDFSCENE_SKIPPED_DAMAGE);
+      return GPDFSCENE_OK;
+    }
+    for (i = 0; i + 1 < op->count; i++) {
+      color->c[i] = number(op, i);
+    }
+    gpdfscene_space_clamp(color->space, color->c);
+  }
+  result = find_form(in, ref, pattern, NULL, &form);
+  /* A tile that paints with itself has no end. */
+  if (result != GPDFSCENE_OK || !form || form->open) {
+    return result;
+  }
+  form->tile = true;
+  /* `color` is of the state, which is put by while the cell is recorded. */
+  zoom = state->zoom + power_of(multiply(color->base, in->page));
+  outer = *state;
+  initial_state(state);
+  state->zoom = zoom;
+  for (drawing = form->drawings; drawing; drawing = drawing->next) {
+    if (drawing->uncolored == (paint_type == 2) &&
+        same_inherited(&drawing->inherited, state)) {
+      break;
+    }
+  }
+  if (!drawing && in->form_depth < MOST_FORMS) {
+    in->uncolored = paint_type == 2;
+    /* The tile is recorded whole, wherever it is named. */
+    in->hidden = 0;
+    result = record_form(in, form, &drawing);
+    in->hidden = hidden;
+    in->uncolored = uncolored;
+    if (drawing) {
+      drawing->uncolored = paint_type == 2;
+    }
+  }
+  *state = outer;
+  if (result == GPDFSCENE_OK && drawing) {
+    const double * box = form->box;
+    color->tile = drawing->picture;
+    color->cell[0] = box[0] < box[2] ? box[0] : box[2];
+    color->cell[1] = box[1] < box[3] ? box[1] : box[3];
+    color->cell[2] = (box[0] < box[2] ? box[2] : box[0]) - color->cell[0];
+    color->cell[3] = (box[1] < box[3] ? box[3] : box[1]) - color->cell[1];
+    color->step[0] = step[0] < 0 ? -step[0] : step[0];
+    color->step[1] = step[1] < 0 ? -step[1] : step[1];
+    color->tinted = paint_type == 2;
+  }
+  else if (result == GPDFSCENE_OK) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+  }
+  return result;
+}
+
 static Matrix inverse(Matrix m) {
   const double d = m.a * m.d - m.b * m.c;
   Matrix out = {1, 0, 0, 1, 0, 0};
@@ -3096,9 +3310,11 @@ static GPDFSCENE_Result load_mask(
       }
     }
     if (space) {
-      Color color = {space, {0}, false, NULL, {1, 0, 0, 1, 0, 0}};
+      Color color;
       GSHSCENE_Paint paint;
       bool paints = false;
+      memset(&color, 0, sizeof color);
+      color.space = space;
       gpdfscene_space_initial(space, color.c);
       for (i = 0; i < gpdfscene_space_components(space) &&
            i < gpdf_array_count(backdrop);
@@ -3522,8 +3738,7 @@ GPDFSCENE_Result gpdfscene_page_size(
 
 /* Clip to the page, carry its content out, and pop whatever it left open. */
 /* The graphics state a page, and each annotation, starts with. */
-static void initial_state(Interpreter * in) {
-  State * state = &in->states[0];
+static void initial_state(State * state) {
   memset(state, 0, sizeof *state);
   state->ctm = (Matrix){1, 0, 0, 1, 0, 0};
   state->fill.space = gpdfscene_device_space(1);
@@ -3704,7 +3919,7 @@ static GPDFSCENE_Result draw_annotations(Interpreter * in, size_t page,
   if (!count) {
     return result;
   }
-  initial_state(in);
+  initial_state(&in->states[0]);
   in->hidden = 0;
   result = clip_page(in, width, height);
   for (i = 0; i < count && result == GPDFSCENE_OK; i++) {
@@ -3781,7 +3996,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     in->list = list;
     in->page = page_matrix(&found, &width, &height);
     in->clip_rule = -1;
-    initial_state(in);
+    initial_state(&in->states[0]);
     result = gpdfscene_colors_create(doc, allocator,
         options ? options->cmyk_profile : NULL,
         options ? options->cmyk_profile_size : 0, &in->colors);

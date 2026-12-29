@@ -42,8 +42,8 @@ the source.
 | `RG` | Applied. |
 | `k` | Applied; converted by a profile or the simple formula. |
 | `K` | Applied; converted by a profile or the simple formula. |
-| `cs` | Applied; painting with a tiling pattern is reported. |
-| `CS` | Applied; painting with a tiling pattern is reported. |
+| `cs` | Applied. |
+| `CS` | Applied. |
 | `sc` | Applied in the space in force. |
 | `SC` | Applied in the space in force. |
 | `scn` | Applied in the space in force. |

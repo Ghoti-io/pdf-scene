@@ -14,6 +14,7 @@ draws as we do is the same: they smooth the edges of small text differently
 from each other.  Every page that neither does must be listed, with the
 reason, in the file given.
 """
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -24,6 +25,10 @@ import pypdfium2
 CLOSE = 64          # Of 255, in any one channel.
 SWATCH = 6          # The same, on the pages that compare color spaces.
 SHARE = 0.002       # Of a page's pixels.
+# Tiles a fraction of a point apart, which PDFium and MuPDF paint one by one
+# for minutes.
+TOO_SLOW = ("tiling-pattern-tiny-steps.pdf",
+            "tiling-pattern-tiny-steps-large.pdf")
 
 
 def read_ppm(path):
@@ -112,6 +117,37 @@ def mupdf(path, index, scratch):
             os.remove(out)
 
 
+def judge(job):
+    """What one drawn page comes to: its key, its file, whether PDFium draws
+    it, and the share of its pixels that neither reference draws as we do."""
+    directory, number, page, path = job
+    key = (os.path.basename(path), page)
+    width, height, ours = read_ppm(os.path.join(directory, number + ".ppm"))
+    if key[0] in TOO_SLOW:
+        return key, path, None
+    try:
+        w, h, other = theirs(path, page)
+        # PDFium does not apply a page's /UserUnit: draw it that much larger.
+        unit = width / w
+        if (abs(width - w) > 2 and unit > 1
+                and abs(unit - height / h) < 0.02 * unit):
+            w, h, other = theirs(path, page, 2.0 * unit)
+    except pypdfium2.PdfiumError:
+        return key, path, None
+    if os.environ.get("PIXELS_DEBUG") and (w, h) != (width, height):
+        print("SIZE", key[0], (width, height), (w, h))
+    # The swatch pages are flat squares, where a color differs or does not.
+    close = SWATCH if key[0].startswith("color-") else CLOSE
+    share = share_of(ours, width, height, other, w, h, close)
+    if share > SHARE:
+        with tempfile.TemporaryDirectory() as scratch:
+            second = mupdf(path, page, scratch)
+        if second:
+            share = min(share, share_of(ours, width, height, second[2],
+                                        second[0], second[1], close))
+    return key, path, share
+
+
 def main():
     directory, expected_path = sys.argv[1], sys.argv[2]
     expected = {}
@@ -120,37 +156,18 @@ def main():
             if line.strip() and not line.startswith("#"):
                 name, page = line.rstrip("\n").split("\t")[:2]
                 expected[(name, int(page))] = False
-    same = differ = unexpected = refused = 0
-    scratch = tempfile.mkdtemp()
+    jobs = []
     with open(os.path.join(directory, "pages"), encoding="utf-8") as f:
         for line in f:
             number, page, path = line.rstrip("\n").split("\t", 2)
-            key = (os.path.basename(path), int(page))
-            width, height, ours = read_ppm(
-                os.path.join(directory, number + ".ppm"))
-            try:
-                w, h, other = theirs(path, int(page))
-                # PDFium does not apply a page's /UserUnit: draw it that much
-                # larger.
-                unit = width / w
-                if (abs(width - w) > 2 and unit > 1
-                        and abs(unit - height / h) < 0.02 * unit):
-                    w, h, other = theirs(path, int(page), 2.0 * unit)
-            except pypdfium2.PdfiumError:
+            jobs.append((directory, number, int(page), path))
+    same = differ = unexpected = refused = 0
+    # A page's two drawings and their copies are some tens of megabytes.
+    with multiprocessing.Pool(min(8, os.cpu_count() or 1)) as pool:
+        for key, path, share in pool.imap(judge, jobs):
+            if share is None:
                 refused += 1
                 continue
-            if os.environ.get("PIXELS_DEBUG") and (w, h) != (width, height):
-                print("SIZE", key[0], (width, height), (w, h))
-            # The swatch pages are flat squares, where a color differs or
-            # does not.
-            close = SWATCH if key[0].startswith("color-") else CLOSE
-            share = share_of(ours, width, height, other, w, h, close)
-            if share > SHARE:
-                second = mupdf(path, int(page), scratch)
-                if second:
-                    share = min(share, share_of(ours, width, height,
-                                                second[2], second[0],
-                                                second[1], close))
             if share <= SHARE:
                 same += 1
                 continue
@@ -159,8 +176,8 @@ def main():
                 expected[key] = True
             else:
                 unexpected += 1
-                print("NEW\t%s\t%d\t%.4f\t%s" % (key + (share, path)))
-    os.rmdir(scratch)
+                print("NEW\t%s\t%d\t%.4f\t%s" % (key + (share, path)),
+                      flush=True)
     stale = [k for k, seen in expected.items() if not seen]
     for name, page in stale:
         print("GONE\t%s\t%d" % (name, page))
