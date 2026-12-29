@@ -34,7 +34,8 @@
  * within the tolerance.
  *
  * Linear and radial gradients are written as shadings where their ends are
- * padded or left unpainted and their stops opaque, image paints as images where
+ * padded or left unpainted and their stops opaque, meshes of opaque colors as
+ * shadings, image paints as images where
  * the outline stays on the image, patterns that repeat both ways as tiling
  * patterns, and soft masks in the graphics state.  Other gradients, image
  * paints, patterns and masks, hatches and filters are refused, and the render's

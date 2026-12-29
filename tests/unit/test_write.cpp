@@ -27,6 +27,7 @@
  * to compare with other renderers.
  */
 
+#include <ghoti.io/shape-scene/mesh.h>
 #include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/pattern.h>
 #include <ghoti.io/shape-scene/image_paint.h>
@@ -1174,6 +1175,92 @@ TEST(Write, AMaskPdfDoesNotSayTakesItsGroupWithIt) {
   EXPECT_EQ(refused, 1u);
   EXPECT_FALSE(has(pdf, "1 0 0 rg"));
   EXPECT_TRUE(has(pdf, "0 1 0 rg"));
+}
+
+/* A mesh paint of `points`, with a color for each corner, or a parameter for
+ * each and `stops` for a color line. */
+GSHSCENE_Paint meshed(Scene & s, uint32_t kind, const std::vector<double> & at,
+    const std::vector<GSHSCENE_Paint> & colors,
+    const std::vector<double> & params = {},
+    const std::vector<GSHSCENE_Gradient_Stop> & stops = {}) {
+  GSHSCENE_Mesh mesh = {};
+  mesh.kind = kind;
+  mesh.element_count = at.size() / 2 / gshscene_mesh_points(kind);
+  mesh.points = at.data();
+  mesh.colors = colors.empty() ? nullptr : colors.data();
+  mesh.params = params.empty() ? nullptr : params.data();
+  mesh.stops = stops.empty() ? nullptr : stops.data();
+  mesh.stop_count = stops.size();
+  mesh.map = identity();
+  const GSHSCENE_Resource * r = nullptr;
+  EXPECT_EQ(gshscene_store_intern_mesh(s.store, &mesh, &r), GSHSCENE_OK);
+  s.held.push_back(r);
+  GSHSCENE_Paint paint = {};
+  paint.kind = GSHSCENE_PAINT_MESH;
+  paint.resource = r;
+  paint.rgba[3] = 1;
+  return paint;
+}
+
+/* A patch over the square of side `side` at `(x, y)`, its sides straight, in
+ * a PDF data stream's order, the tensor's four inner points after. */
+std::vector<double> square_patch(double x, double y, double side, bool tensor) {
+  static const int order[16][2] = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 3},
+      {2, 3}, {3, 3}, {3, 2}, {3, 1}, {3, 0}, {2, 0}, {1, 0}, {1, 1}, {1, 2},
+      {2, 2}, {2, 1}};
+  std::vector<double> at;
+  for (int i = 0; i < (tensor ? 16 : 12); i++) {
+    at.push_back(x + side * order[i][0] / 3.0);
+    at.push_back(y + side * order[i][1] / 3.0);
+  }
+  return at;
+}
+
+TEST(Write, MeshesAreShadings) {
+  Scene s;
+  const std::vector<GSHSCENE_Paint> four = {
+      rgba(1, 0, 0), rgba(0, 1, 0), rgba(0, 0, 1), rgba(1, 1, 0)};
+  s.fill(s.box(2, 2, 20, 20),
+      meshed(s, GSHSCENE_MESH_TRIANGLES,
+          {2, 2, 22, 2, 2, 22, 22, 2, 22, 22, 2, 22},
+          {rgba(1, 0, 0), rgba(0, 1, 0), rgba(0, 0, 1), rgba(0, 1, 0),
+              rgba(1, 1, 0), rgba(0, 0, 1)}));
+  s.fill(s.box(24, 2, 20, 20),
+      meshed(s, GSHSCENE_MESH_COONS, square_patch(24, 2, 20, false), four));
+  s.fill(s.box(2, 26, 20, 20),
+      meshed(s, GSHSCENE_MESH_TENSOR, square_patch(2, 26, 20, true), four));
+  /* A color line that begins and ends inside the parameters' range. */
+  GSHSCENE_Gradient_Stop one = {};
+  one.offset = 0.25;
+  one.color = rgba(0, 0, 0);
+  GSHSCENE_Gradient_Stop two = {};
+  two.offset = 0.75;
+  two.color = rgba(1, 0.5, 0);
+  s.fill(s.box(24, 26, 20, 20),
+      meshed(s, GSHSCENE_MESH_COONS, square_patch(24, 26, 20, false), {},
+          {0, 0, 1, 1}, {one, two}));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_TRUE(has(pdf, "/ShadingType 4"));
+  EXPECT_TRUE(has(pdf, "/ShadingType 6"));
+  EXPECT_TRUE(has(pdf, "/ShadingType 7"));
+  /* The color line runs flat from 0 to its first stop, a quarter along. */
+  EXPECT_TRUE(has(pdf, "/Bounds [0.25 0.75]"));
+  dump("meshes", pdf, draw(s.list));
+}
+
+TEST(Write, AMeshWithAColorThatShowsUnderItIsNotWritten) {
+  Scene s;
+  s.fill(s.box(0, 0, 8, 8),
+      meshed(s, GSHSCENE_MESH_TRIANGLES, {0, 0, 8, 0, 0, 8},
+          {rgba(1, 0, 0), rgba(0, 1, 0, 0.5), rgba(0, 0, 1)}));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 0;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 1u);
+  EXPECT_FALSE(has(pdf, "/ShadingType"));
 }
 
 TEST(Write, WhatIsNotWrittenIsReported) {

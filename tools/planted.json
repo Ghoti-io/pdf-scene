@@ -2158,5 +2158,23 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "write-mesh-translucent-kept",
+    "file": "write/sink.c",
+    "find": "if (result == GSHSCENE_OK && rgba[3] < 1.0) {\n          result = GSHSCENE_ERR_REFUSED;",
+    "replace": "if (result == GSHSCENE_OK && rgba[3] < 0.0) {\n          result = GSHSCENE_ERR_REFUSED;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mesh-line-offsets-lost",
+    "file": "write/sink.c",
+    "find": ": i == count - 1         ? 1\n                                   : mesh.stops[stop].offset;",
+    "replace": ": i == count - 1         ? 1\n                                   : (double)i / (double)(count - 1);",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]
