@@ -37,6 +37,8 @@
 #include <string.h>
 #include <ghoti.io/pdf-scene/text.h>
 
+#include "../cmaps/load.h"
+
 #define MOST_PAGES 3
 
 static GPDF_Result read_at(void * context, uint64_t offset, void * buffer,
@@ -54,6 +56,7 @@ static int page_to(GPDF_Doc * doc, size_t page, const char * name) {
   GPDFSCENE_Layout * layout = NULL;
   int made = 0;
   GPDFSCENE_Render_Options options = {0};
+  load_cmaps(&options);
   options.annotations = true;
   if (gpdfscene_extract_text(doc, page, &options, &text) == GPDFSCENE_OK &&
       gpdfscene_text_layout(text, NULL, &layout) == GPDFSCENE_OK) {

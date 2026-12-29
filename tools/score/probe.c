@@ -35,6 +35,8 @@
 #include <ghoti.io/shape-scene/resource.h>
 #include <stdio.h>
 
+#include "../cmaps/load.h"
+
 static GPDF_Result read_at(void * context, uint64_t offset, void * buffer,
     size_t size, size_t * got) {
   FILE * file = context;
@@ -46,7 +48,7 @@ static GPDF_Result read_at(void * context, uint64_t offset, void * buffer,
 }
 
 /* A page as a reader shows it. */
-static const GPDFSCENE_Render_Options SHOWN = {.annotations = true};
+static GPDFSCENE_Render_Options SHOWN = {.annotations = true};
 
 /* A page is rendered when nothing on it was left out; anything else is a
  * refusal. */
@@ -74,6 +76,7 @@ static int count(GPDF_Doc * doc, GSHSCENE_Store * store) {
 }
 
 int main(int argc, char * argv[]) {
+  load_cmaps(&SHOWN);
   if (argc != 2) {
     fprintf(stderr, "usage: probe FILE\n");
     return 2;

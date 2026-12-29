@@ -41,6 +41,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../cmaps/load.h"
+
 /* Pixels to a point, the pages taken of one file, and the largest side. */
 #define SCALE 2.0
 #define MOST_PAGES 4
@@ -108,7 +110,7 @@ static int write_ppm(const char * name, const GIMG_Raster * raster, int w,
 
 /* Draw one page to a file; 0 when it was left out or could not be. */
 /* A page as a reader shows it. */
-static const GPDFSCENE_Render_Options SHOWN = {.annotations = true};
+static GPDFSCENE_Render_Options SHOWN = {.annotations = true};
 
 static int page_to(GPDF_Doc * doc, size_t index, const char * name) {
   GSHSCENE_Store * store = NULL;
@@ -165,6 +167,7 @@ static int page_to(GPDF_Doc * doc, size_t index, const char * name) {
 }
 
 int main(int argc, char * argv[]) {
+  load_cmaps(&SHOWN);
   char line[4096];
   char name[4096];
   size_t drawn = 0;
