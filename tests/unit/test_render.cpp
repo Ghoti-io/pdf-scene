@@ -3502,6 +3502,70 @@ TEST(Find, ADividedWordIsFoundWholeAndAsWritten) {
   EXPECT_EQ(page.find("ld   hello"), "ld hello|");
 }
 
+namespace {
+
+/* A page of 200 by 100 whose structure tree lists `kids`, read in the order it
+ * gives or, `by_geometry`, by where things are. */
+string tagged_as(const string & content, const string & kids,
+    bool by_geometry = false, std::vector<uint32_t> * streams = nullptr) {
+  const string form = "BT /F 10 Tf 10 30 Td /P <</MCID 0>> BDC (f) Tj EMC ET";
+  Extracted e(file_with(content,
+      "/Font <</F 5 0 R>> /XObject <</X 6 0 R>>",
+      {"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+       " /Encoding /WinAnsiEncoding>>",
+          "<</Type /XObject /Subtype /Form /BBox [0 0 200 100] /Resources"
+          " <</Font <</F 5 0 R>>>> /Length " + std::to_string(form.size()) +
+              ">>\nstream\n" + form + "\nendstream",
+          "<</Type /StructTreeRoot /K 8 0 R>>",
+          "<</S /Document /Pg 3 0 R /K [" + kids + "]>>"},
+      "", "/StructTreeRoot 7 0 R"));
+  if (streams) {
+    for (size_t i = 0; i < e.count; i++) {
+      streams->push_back(e.glyphs[i].mcid_stream);
+    }
+  }
+  GPDFSCENE_Layout_Options options = {};
+  options.by_geometry = by_geometry;
+  GPDFSCENE_Layout * layout = nullptr;
+  EXPECT_EQ(gpdfscene_text_layout(e.text, &options, &layout), GPDFSCENE_OK);
+  string out = layout ? gpdfscene_layout_utf8(layout, nullptr) : "";
+  gpdfscene_layout_free(layout);
+  return out;
+}
+
+/* `text` at a height, marked with `mcid`; -1 leaves it unmarked. */
+string marked(const string & text, int y, int mcid) {
+  const string shown =
+      "BT /F 10 Tf 10 " + std::to_string(y) + " Td (" + text + ") Tj ET ";
+  return mcid < 0 ? shown
+                  : "/P <</MCID " + std::to_string(mcid) + ">> BDC " + shown +
+          "EMC ";
+}
+
+} // namespace
+
+TEST(Layout, ATaggedPageIsReadInItsStatedOrder) {
+  const string content =
+      marked("a", 90, 0) + marked("b", 70, 1) + marked("c", 50, 2);
+  EXPECT_EQ(tagged_as(content, "2 0 1"), "c\n\na\n\nb\n");
+  EXPECT_EQ(tagged_as(content, "2 0 1", true), "a\n\nb\n\nc\n");
+  /* A line the tree does not list stays after the one it followed: here the
+   * one above everything stays first, and the one below follows `c`, which is
+   * before it on the page. */
+  EXPECT_EQ(tagged_as(marked("h", 120, -1) + content + marked("u", 30, -1),
+                "2 0 1"),
+      "h\n\nc\n\nu\n\na\n\nb\n");
+}
+
+TEST(Layout, AFormsMarkedContentIsNotThePages) {
+  std::vector<uint32_t> streams;
+  /* The page's MCID 0 and the form's are different content. */
+  EXPECT_EQ(tagged_as(marked("a", 90, 0) + marked("b", 70, 1) + "/X Do",
+                "1 <</Type /MCR /Stm 6 0 R /MCID 0>> 0", false, &streams),
+      "b\n\nf\n\na\n");
+  EXPECT_EQ(streams, (std::vector<uint32_t>{0, 0, 6}));
+}
+
 TEST(Find, ALigatureMatchesItsLetters) {
   /* 0xDF is sharp s, which folds to two letters. */
   Laid page("BT /F 1 Tf 1 6 Td (Stra\\337e) Tj ET");

@@ -18,10 +18,12 @@
  * A page's text, collected from the interpreter that draws it.
  */
 
+#include <ghoti.io/pdf/structure.h>
 #include "extract.h"
 
 #include <ghoti.io/shape-scene/resource.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 /* `items` with room for `more` past `count` items of `size` bytes; NULL, and
@@ -78,6 +80,57 @@ GPDFSCENE_Result gpdfscene_text_add(GPDFSCENE_Text * text,
   return GPDFSCENE_OK;
 }
 
+/* Marked content and its place in the structure tree's order. */
+typedef struct {
+  uint32_t stream;
+  int32_t mcid;
+  int32_t order;
+} Ranked;
+
+static int by_content(const void * a, const void * b) {
+  const Ranked * x = a;
+  const Ranked * y = b;
+  if (x->stream != y->stream) {
+    return x->stream < y->stream ? -1 : 1;
+  }
+  return x->mcid < y->mcid ? -1 : x->mcid > y->mcid;
+}
+
+/* Give each glyph its place in the page's structure order.  A tree that
+ * cannot be read orders nothing: the text is still the page's. */
+static GPDFSCENE_Result rank(
+    GPDF_Doc * doc, size_t page, GPDFSCENE_Text * text) {
+  const GPDF_Allocator * allocator = text->allocator;
+  const GPDF_MarkedContent * items = NULL;
+  size_t count = 0;
+  const GPDF_Result read =
+      gpdf_doc_page_structure(doc, page, &items, &count);
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read != GPDF_OK || !count || count > INT32_MAX) {
+    return GPDFSCENE_OK;
+  }
+  Ranked * ranked = allocator->malloc_fn(allocator->ctx, count * sizeof *ranked);
+  if (!ranked) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  for (size_t i = 0; i < count; i++) {
+    ranked[i] = (Ranked){items[i].stream.number, items[i].mcid, (int32_t)i};
+  }
+  qsort(ranked, count, sizeof *ranked, by_content);
+  for (size_t i = 0; i < text->glyph_count; i++) {
+    GPDFSCENE_Text_Glyph * glyph = &text->glyphs[i];
+    const Ranked key = {glyph->mcid_stream, glyph->mcid, 0};
+    const Ranked * found = glyph->mcid < 0
+        ? NULL
+        : bsearch(&key, ranked, count, sizeof *ranked, by_content);
+    glyph->order = found ? found->order : -1;
+  }
+  allocator->free_fn(allocator->ctx, ranked);
+  return GPDFSCENE_OK;
+}
+
 GPDFSCENE_Result gpdfscene_extract_text(GPDF_Doc * doc, size_t page,
     const GPDFSCENE_Render_Options * options, GPDFSCENE_Text ** out) {
   const GPDF_Allocator * allocator = options ? options->allocator : NULL;
@@ -108,6 +161,9 @@ GPDFSCENE_Result gpdfscene_extract_text(GPDF_Doc * doc, size_t page,
   }
   gshscene_list_destroy(list);
   gshscene_store_destroy(store);
+  if (result == GPDFSCENE_OK) {
+    result = rank(doc, page, text);
+  }
   if (result != GPDFSCENE_OK) {
     gpdfscene_text_free(text);
     return result;

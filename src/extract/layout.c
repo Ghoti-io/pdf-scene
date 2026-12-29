@@ -466,9 +466,72 @@ static void bound(const GPDFSCENE_Text * text,
   }
 }
 
+/* A line's place in the structure's order, and where geometry had it. */
+typedef struct {
+  int32_t order;
+  size_t line;
+} Turn;
+
+static int by_order(const void * a, const void * b) {
+  const Turn * x = a;
+  const Turn * y = b;
+  if (x->order != y->order) {
+    return x->order < y->order ? -1 : 1;
+  }
+  return x->line < y->line ? -1 : x->line > y->line;
+}
+
+/* Put the lines in the structure tree's order.  A line goes by the earliest
+ * place of its glyphs; one with none stays behind the line before it.  Blocks
+ * are numbered anew, one ending where a geometric block did or where lines
+ * that were apart now meet.  False for no memory. */
+static bool follow_structure(const GPDFSCENE_Text * text,
+    const Placed * placed, Segment * segments, size_t * blocks,
+    size_t count) {
+  const GPDF_Allocator * allocator = text->allocator;
+  Turn * turns = allocator->malloc_fn(allocator->ctx, count * sizeof *turns);
+  Segment * was = allocator->malloc_fn(allocator->ctx, count * sizeof *was);
+  size_t * block = allocator->malloc_fn(allocator->ctx, count * sizeof *block);
+  const bool made = turns && was && block;
+  if (made) {
+    int32_t before = -1;
+    for (size_t i = 0; i < count; i++) {
+      int32_t least = INT32_MAX;
+      for (size_t k = 0; k < segments[i].count; k++) {
+        const int32_t order =
+            text->glyphs[placed[segments[i].first + k].glyph].order;
+        if (order >= 0 && order < least) {
+          least = order;
+        }
+      }
+      before = least < INT32_MAX ? least : before;
+      turns[i] = (Turn){before, i};
+    }
+    qsort(turns, count, sizeof *turns, by_order);
+    memcpy(was, segments, count * sizeof *was);
+    memcpy(block, blocks, count * sizeof *block);
+    size_t number = 0;
+    for (size_t i = 0; i < count; i++) {
+      segments[i] = was[turns[i].line];
+      number += i && block[turns[i].line] != block[turns[i - 1].line];
+      blocks[i] = number;
+    }
+  }
+  if (turns) {
+    allocator->free_fn(allocator->ctx, turns);
+  }
+  if (was) {
+    allocator->free_fn(allocator->ctx, was);
+  }
+  if (block) {
+    allocator->free_fn(allocator->ctx, block);
+  }
+  return made;
+}
+
 GPDFSCENE_Result gpdfscene_text_layout(const GPDFSCENE_Text * text,
     const GPDFSCENE_Layout_Options * options, GPDFSCENE_Layout ** out) {
-  GPDFSCENE_Layout_Options o = {0.2, 1.5, 0.8};
+  GPDFSCENE_Layout_Options o = {0.2, 1.5, 0.8, false};
   const GPDF_Allocator * allocator;
   GPDFSCENE_Layout * layout;
   Placed * placed = NULL;
@@ -489,6 +552,7 @@ GPDFSCENE_Result gpdfscene_text_layout(const GPDFSCENE_Text * text,
     o.column_gap =
         options->column_gap > 0 ? options->column_gap : o.column_gap;
     o.block_gap = options->block_gap > 0 ? options->block_gap : o.block_gap;
+    o.by_geometry = options->by_geometry;
   }
   allocator = text->allocator;
   layout = allocator->calloc_fn(allocator->ctx, 1, sizeof *layout);
@@ -503,7 +567,8 @@ GPDFSCENE_Result gpdfscene_text_layout(const GPDFSCENE_Text * text,
   blocks = allocator->calloc_fn(allocator->ctx, n, sizeof *blocks);
   layout->lines = allocator->calloc_fn(allocator->ctx, n, sizeof *layout->lines);
   layout->items = allocator->calloc_fn(allocator->ctx, n, sizeof *layout->items);
-  if (placed && segments && blocks && layout->lines && layout->items) {
+  bool ready = placed && segments && blocks && layout->lines && layout->items;
+  if (ready) {
     for (i = 0; i < text->glyph_count; i++) {
       count += place(text, i, &placed[count]);
     }
@@ -519,6 +584,12 @@ GPDFSCENE_Result gpdfscene_text_layout(const GPDFSCENE_Text * text,
       }
       cut(segments + first, blocks + first, i - first, &o, 0, &block);
     }
+    if (!o.by_geometry && segment_count) {
+      ready = follow_structure(
+          text, placed, segments, blocks, segment_count);
+    }
+  }
+  if (ready) {
     for (i = 0; i < segment_count; i++) {
       GPDFSCENE_Layout_Line * line = &layout->lines[i];
       line->first = layout->item_count;

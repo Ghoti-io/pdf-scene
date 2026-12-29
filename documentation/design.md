@@ -348,8 +348,15 @@ a word.  The pieces are ordered by cutting the page at its widest gaps, so
 columns are read one after the other, and each region that cannot be cut is a
 block.  A line whose letters are mostly right-to-left is read from the right,
 left-to-right runs in it from their own left.  Hidden optional content and a
-glyph drawn twice in one place are left out; invisible text is kept.  A tagged
-document's structure tree is not consulted.
+glyph drawn twice in one place are left out; invisible text is kept.
+
+Each glyph of a tagged page also says where the structure tree puts its marked
+content (`order`, from `gpdf_doc_page_structure()`; content stated in a form is
+matched with that form, not with the page's).  Unless `by_geometry` is set, the
+lines are sorted by the earliest such place among their glyphs, a line with
+none staying behind the one it followed, so running heads and the like keep
+their places.  Lines are still made by geometry.  A tree that cannot be read
+orders nothing.
 
 Search (`gpdfscene_layout_find()`) runs over the laid-out UTF-8, comparing
 compatibility decompositions, case-folded unless asked otherwise, with a

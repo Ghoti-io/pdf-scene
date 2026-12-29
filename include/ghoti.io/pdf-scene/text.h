@@ -56,7 +56,13 @@ typedef struct GPDFSCENE_Text_Glyph {
   double quad[8];
   double size;    ///< The font size in force, before any matrix.
   uint32_t code;  ///< As the string has it.
-  int32_t mcid;   ///< Of the marked content it is in, or -1.
+  int32_t mcid;   ///< Of the marked content it is in, or -1,
+  /** and the form XObject whose content states that: its object number, or 0
+   * for the page's own content. */
+  uint32_t mcid_stream;
+  /** The place of that marked content in the order the document's structure
+   * tree gives the page, from 0; -1 for what the tree does not list. */
+  int32_t order;
   size_t first;   ///< Its characters begin here in the page's,
   size_t count;   ///< and are this many: 0 where another glyph holds them.
   GPDFSCENE_Text_Source source;
@@ -103,6 +109,8 @@ typedef struct GPDFSCENE_Layout_Options {
   double word_gap;   ///< The least space between two words: 0.2.
   double column_gap; ///< The least space that splits a line in two: 1.5.
   double block_gap;  ///< The least space between two blocks: 0.8.
+  /** Order by geometry only, whatever the structure tree says. */
+  bool by_geometry;
 } GPDFSCENE_Layout_Options;
 
 /** A page's text in reading order. */
@@ -130,8 +138,12 @@ typedef struct GPDFSCENE_Layout_Line {
  * Put a page's glyphs into reading order by where they are: into lines of one
  * direction and baseline, the lines into blocks, and the blocks in order by
  * cutting the page at its widest gaps (columns are read one after the other).
- * These are heuristics; a document that states its structure may mean another
- * order.
+ * These are heuristics.
+ *
+ * Where the page is tagged, its lines are then put in the structure tree's
+ * order: a line goes by the earliest place any of its glyphs has in it, and a
+ * line the tree does not list stays after the one it followed.  Lines are not
+ * remade, so the order within one is still by position.
  *
  * Glyphs of optional content that is off are left out, as is a second drawing
  * of a glyph on the first (an imitation of bold).  Invisible text is kept: it

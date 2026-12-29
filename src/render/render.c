@@ -304,6 +304,8 @@ struct gpdfscene_Interpreter {
   GPDFSCENE_Text * collect;
   Matrix outer;
   int32_t mcids[MOST_MARKS];
+  uint32_t streams[MOST_MARKS]; /* The `stream` each id was stated in. */
+  uint32_t stream; /* The form being run: its object number, or 0. */
   /* A sequence's replacement text, decoded when it opens: a property list
    * written in the content is gone by the next operator.  NULL for none. */
   uint32_t * actual[MOST_MARKS];
@@ -1884,6 +1886,7 @@ static GPDFSCENE_Result read_properties(
   if (read == GPDF_OK && gpdf_object_number(id, &number) == GPDF_OK &&
       number >= 0 && number <= 2147483647.0) {
     in->mcids[open - 1] = (int32_t)number;
+    in->streams[open - 1] = in->stream;
   }
   if (read != GPDF_ERR_OOM) {
     read = gpdf_doc_dictionary_get(in->doc, value, "ActualText", &text);
@@ -2587,8 +2590,10 @@ static GPDFSCENE_Result collect_glyph(Interpreter * in,
   glyph.mode = (unsigned)state->text_mode;
   glyph.hidden = in->hidden != 0;
   glyph.mcid = -1;
+  glyph.order = -1;
   for (i = in->mark_count; i > 0 && glyph.mcid < 0; i--) {
     glyph.mcid = in->mcids[i - 1];
+    glyph.mcid_stream = glyph.mcid < 0 ? 0 : in->streams[i - 1];
   }
   /* The outermost replacement stands for everything inside it. */
   for (i = 0; i < in->mark_count && !in->actual[i]; i++) {
@@ -3736,9 +3741,12 @@ static GPDFSCENE_Result record_form(
       in->uncolored = false;
       state->text_mode = 0;
     }
+    const uint32_t stream = in->stream;
+    in->stream = form->ref.number;
     form->open = true;
     result = run_form(in, form);
     form->open = false;
+    in->stream = stream;
     in->form_depth--;
     /* Whatever the content left open. */
     for (;;) {

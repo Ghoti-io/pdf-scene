@@ -2230,5 +2230,41 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "structure-order-ignored",
+    "file": "extract/layout.c",
+    "find": "      before = least < INT32_MAX ? least : before;\n",
+    "replace": "      before = -1;\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "structure-unlisted-line-first",
+    "file": "extract/layout.c",
+    "find": "      before = least < INT32_MAX ? least : before;\n",
+    "replace": "      before = least < INT32_MAX ? least : -1;\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "structure-by-geometry-unheeded",
+    "file": "extract/layout.c",
+    "find": "    o.by_geometry = options->by_geometry;\n",
+    "replace": "    o.by_geometry = false;\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "structure-form-as-page",
+    "file": "render/render.c",
+    "find": "    in->stream = form->ref.number;\n",
+    "replace": "    in->stream = 0;\n",
+    "tests": [
+      "testRender"
+    ]
   }
 ]
