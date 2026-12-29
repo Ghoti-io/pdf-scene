@@ -35,3 +35,5 @@ issue7229.pdf	1	A scanned or resampled image, sampled a fraction of a pixel apar
 perf_images_inline_raw.pdf	0	A scanned or resampled image, sampled a fraction of a pixel apart.
 perf_images_jpeg_thumbnails.pdf	0	Image edges anti-aliased where theirs are snapped to whole pixels.
 perf_images_repeated.pdf	0	Image edges anti-aliased where theirs are snapped to whole pixels.
+issue10572.pdf	0	Band edges of its shading fall apart by under a pixel; Poppler and Ghostscript agree with this library.
+issue20513.pdf	0	The file's output intent, which this library applies to DeviceCMYK and they do not, makes black gray.

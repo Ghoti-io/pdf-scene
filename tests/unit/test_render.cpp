@@ -2655,3 +2655,155 @@ TEST(Appearances, ACompositeFontAndAPushButtonAreLeft) {
   Loaded push(field_file(CHECK + string("/Ff 65536")));
   EXPECT_EQ(make(push).skipped, 1u);
 }
+
+namespace {
+
+/* Red to blue along x, from 5 to 15. */
+string axial(const string & more = "",
+    const string & color = "/ColorSpace /DeviceRGB") {
+  return "<</ShadingType 2 /Coords [5 0 15 0] " + color +
+      " /Function <</FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] "
+      "/N 1>> " +
+      more + ">>";
+}
+
+string shaded_page(const string & content, const string & shading,
+    const string & pattern = "") {
+  return file_with(content,
+      "/Shading <</S 5 0 R>> /Pattern <</P <</PatternType 2 /Shading 5 0 R " +
+          pattern + ">>>>",
+      {shading});
+}
+
+/* One channel of a pixel. */
+int channel(const Loaded & l, int x, int y, int which) {
+  return std::stoi(l.at(x, y).substr(2 * which, 2), nullptr, 16);
+}
+
+} // namespace
+
+TEST(Shading, AnAxialShadingRunsFromOneColorToTheOther) {
+  Loaded l(shaded_page("/S sh", axial("/Extend [true true]")));
+  l.draw();
+  EXPECT_EQ(l.at(1, 5), RED);
+  EXPECT_EQ(l.at(18, 5), BLUE);
+  EXPECT_GT(channel(l, 6, 5, 0), channel(l, 12, 5, 0));
+  EXPECT_LT(channel(l, 6, 5, 2), channel(l, 12, 5, 2));
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Shading, AnEndThatDoesNotExtendIsNotPainted) {
+  Loaded l(shaded_page("/S sh", axial()));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), NONE);
+  EXPECT_EQ(l.at(17, 5), NONE);
+  EXPECT_NE(l.at(10, 5), NONE);
+  Loaded one(shaded_page("/S sh", axial("/Extend [false true]")));
+  one.draw();
+  EXPECT_EQ(one.at(2, 5), NONE);
+  EXPECT_EQ(one.at(17, 5), BLUE);
+}
+
+TEST(Shading, ARadialShadingRunsFromTheFirstCircleToTheSecond) {
+  Loaded l(shaded_page("/S sh",
+      "<</ShadingType 3 /Coords [10 5 0 10 5 5] /ColorSpace /DeviceGray "
+      "/Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>"));
+  l.draw();
+  EXPECT_LT(channel(l, 10, 5, 0), channel(l, 13, 5, 0));
+  EXPECT_EQ(l.at(1, 5), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Shading, CrossingCirclesThatDoNotExtendAreReported) {
+  Loaded l(shaded_page("/S sh",
+      "<</ShadingType 3 /Coords [5 5 3 15 5 3] /ColorSpace /DeviceGray "
+      "/Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>>>"));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_SHADING), 1u);
+}
+
+TEST(Shading, ACurveIsFollowedClosely) {
+  Loaded l(shaded_page("/S sh",
+      "<</ShadingType 2 /Coords [0 0 20 0] /ColorSpace /DeviceGray "
+      "/Function <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2>>>>"));
+  l.draw();
+  /* The middle of pixel 10 is at 0.525, whose square is 0.2756. */
+  EXPECT_NEAR(channel(l, 10, 5, 0), 70, 2);
+}
+
+TEST(Shading, AStitchedFunctionsStepStaysSharp) {
+  Loaded l(shaded_page("/S sh",
+      "<</ShadingType 2 /Coords [0 0 20 0] /ColorSpace /DeviceGray "
+      "/Function <</FunctionType 3 /Domain [0 1] /Bounds [0.3] /Encode "
+      "[0 1 0 1] /Functions ["
+      "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0] /N 1>> "
+      "<</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1>>]>>>>"));
+  l.draw("", 8);
+  EXPECT_EQ(l.at(46, 40), BLACK);
+  EXPECT_EQ(l.at(49, 40), "ffffffff");
+}
+
+TEST(Shading, ItsBoxAndTheClipBoundIt) {
+  Loaded l(shaded_page("0 0 20 5 re W n /S sh",
+      axial("/Extend [true true] /BBox [0 0 10 10]")));
+  l.draw();
+  EXPECT_EQ(l.at(1, 7), RED);
+  EXPECT_EQ(l.at(1, 2), NONE);
+  EXPECT_EQ(l.at(15, 7), NONE);
+}
+
+TEST(Shading, AShadingPatternPaintsWhatIsFilledWhereThePatternLies) {
+  /* The matrix in force when the path is filled does not move the pattern. */
+  Loaded l(shaded_page("/Pattern cs /P scn 2 0 0 1 0 0 cm 0 0 10 10 re f",
+      axial("/Extend [true true]")));
+  l.draw();
+  EXPECT_EQ(l.at(1, 5), RED);
+  EXPECT_EQ(l.at(18, 5), BLUE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+  Loaded moved(shaded_page("/Pattern cs /P scn 0 0 20 10 re f",
+      axial("/Extend [true true]"), "/Matrix [1 0 0 1 4 0]"));
+  moved.draw();
+  EXPECT_EQ(moved.at(8, 5), RED);
+  EXPECT_NE(moved.at(8, 5), l.at(8, 5));
+}
+
+TEST(Shading, AShadingPatternStrokesAndHasItsBackground) {
+  Loaded l(shaded_page("/Pattern CS /P SCN 4 w 0 5 m 20 5 l S",
+      axial("/Extend [true true]")));
+  l.draw();
+  EXPECT_EQ(l.at(1, 5), RED);
+  EXPECT_EQ(l.at(18, 5), BLUE);
+  Loaded under(shaded_page("/Pattern cs /P scn 0 0 20 10 re f",
+      axial("/Background [0 1 0]")));
+  under.draw();
+  EXPECT_EQ(under.at(1, 5), "00ff00ff");
+}
+
+TEST(Shading, APatternTakenIntoAFormStaysWhereItWas) {
+  Loaded l(file_with(
+      "/Pattern cs /P scn 1 0 0 1 4 0 cm /F Do",
+      "/XObject <</F 6 0 R>> /Pattern <</P <</PatternType 2 /Shading 5 0 "
+      "R>>>>",
+      {axial("/Extend [true true]"),
+          "<</Type /XObject /Subtype /Form /BBox [0 0 16 10] /Length 16>>\n"
+          "stream\n0 0 16 10 re f\n\nendstream"}));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), RED);
+  EXPECT_EQ(l.at(18, 5), BLUE);
+}
+
+TEST(Shading, WhatIsNotDrawnIsReported) {
+  for (const char * shading :
+      {"<</ShadingType 1>>", "<</ShadingType 4>>",
+          "<</ShadingType 2 /Coords [0 0 1]>>",
+          "<</ShadingType 2 /Coords [0 0 1 0] /ColorSpace /DeviceGray>>",
+          "<</ShadingType 2 /Coords [0 0 1 0] /ColorSpace /DeviceRGB "
+          "/Function <</FunctionType 2 /Domain [0 1] /N 1>>>>",
+          "<</ShadingType 3 /Coords [0 0 -1 0 0 1] /ColorSpace /DeviceGray>>",
+          "7"}) {
+    Loaded l(shaded_page("/S sh /Pattern cs /P scn 0 0 5 5 re f", shading));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK) << shading;
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_SHADING), 1u) << shading;
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_COLOR), 1u) << shading;
+  }
+}

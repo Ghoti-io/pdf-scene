@@ -174,6 +174,10 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_page_size(
  *
  * Every clip and group pushed is popped. The list is not closed.
  *
+ * A page is composited on its own (ISO 32000-1 11.4.7): its blend modes must
+ * not see what a caller draws under it.  One that lays the page over paper in
+ * the same list puts the page in an isolated group.
+ *
  * @param doc The document. Reading the page may read more of its file.
  * @param page The page, counted from 0.
  * @param store The store `list` was created with.

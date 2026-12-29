@@ -80,6 +80,15 @@ static int paper(GSHSCENE_Store * store, GSHSCENE_List * list, double w,
   return ok;
 }
 
+/* The page's own group, so that nothing in it blends with the paper. */
+static int push_page(GSHSCENE_List * list) {
+  GSHSCENE_Group group;
+  memset(&group, 0, sizeof group);
+  group.opacity = 1;
+  group.isolation = GSHSCENE_ISOLATION_ISOLATED;
+  return gshscene_list_group_push(list, &group, 0, 0.0) == GSHSCENE_OK;
+}
+
 static int write_ppm(const char * name, const GIMG_Raster * raster, int w,
     int h) {
   FILE * out = fopen(name, "wb");
@@ -116,8 +125,10 @@ static int page_to(GPDF_Doc * doc, size_t index, const char * name) {
       gshscene_store_create(NULL, NULL, &store) == GSHSCENE_OK &&
       gshscene_list_create(NULL, NULL, store, &list) == GSHSCENE_OK &&
       paper(store, list, w + 1 / SCALE, h + 1 / SCALE) &&
+      push_page(list) &&
       gpdfscene_render_page(doc, index, store, list, &SHOWN, &report) ==
           GPDFSCENE_OK &&
+      gshscene_list_group_pop(list) == GSHSCENE_OK &&
       gpdfscene_report_complete(&report) &&
       !report.count[GPDFSCENE_APPROXIMATED_CMYK] &&
       gshscene_list_close(list) == GSHSCENE_OK) {

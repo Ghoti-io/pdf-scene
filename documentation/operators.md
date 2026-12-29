@@ -42,8 +42,8 @@ the source.
 | `RG` | Applied. |
 | `k` | Applied; converted by a profile or the simple formula. |
 | `K` | Applied; converted by a profile or the simple formula. |
-| `cs` | Applied; painting in a pattern space is reported. |
-| `CS` | Applied; painting in a pattern space is reported. |
+| `cs` | Applied; painting with a tiling pattern is reported. |
+| `CS` | Applied; painting with a tiling pattern is reported. |
 | `sc` | Applied in the space in force. |
 | `SC` | Applied in the space in force. |
 | `scn` | Applied in the space in force. |
@@ -67,9 +67,9 @@ the source.
 | `TJ` | Drawn. |
 | `d0` | A colored Type 3 glyph; ignored elsewhere. |
 | `d1` | A Type 3 glyph in the color it is shown in; ignored elsewhere. |
-| `Do` | Forms drawn; images reported. |
-| `BI` | Not drawn: reported. |
-| `sh` | Not drawn: reported. |
+| `Do` | Forms and images drawn. |
+| `BI` | Drawn. |
+| `sh` | Axial and radial applied; others reported. |
 | `MP` | Ignored: marks a point. |
 | `DP` | Ignored: marks a point. |
 | `BMC` | Marks a sequence: nothing is drawn differently. |

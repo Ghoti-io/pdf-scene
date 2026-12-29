@@ -55,6 +55,7 @@
 
 #include "../color/color.h"
 #include "../image/image.h"
+#include "../shading/shading.h"
 #include "../text/font.h"
 #include "operators.h"
 
@@ -89,15 +90,29 @@ SAME_CODE(ERR_INTERNAL);
 #define MOST_MARKS 256
 /* The forms of a page are found by their object numbers. */
 #define FORM_BUCKETS 256
-typedef struct Color {
-  const gpdfscene_Space * space; /* NULL for one that is not drawn. */
-  double c[GPDFSCENE_MOST_COMPONENTS];
-} Color;
-
 /* A matrix as the format writes it: x' = a x + c y + e, y' = b x + d y + f. */
 typedef struct Matrix {
   double a, b, c, d, e, f;
 } Matrix;
+
+/* A shading read for one intent and set of resources. */
+typedef struct Shaded {
+  struct Shaded * next;
+  const GPDF_Object * object;
+  const GPDF_Object * resources;
+  int intent;
+  gpdfscene_Shading * shading; /* NULL for one that is not drawn. */
+} Shaded;
+
+typedef struct Color {
+  const gpdfscene_Space * space; /* NULL for one that is not drawn. */
+  double c[GPDFSCENE_MOST_COMPONENTS];
+  /* In a pattern space: the shading to paint with, NULL for a pattern that is
+   * not drawn, and its space to the space the list is recorded from. */
+  bool patterned;
+  const gpdfscene_Shading * shading;
+  Matrix base;
+} Color;
 
 /* What the current subpath has enclosed: nothing, while every point of it
  * lies on one line. */
@@ -204,6 +219,10 @@ struct gpdfscene_Interpreter {
   gpdfscene_Colors * colors;
   Loaded * fonts;
   Masked * masks;
+  Shaded * shaded;
+  /* All that can be seen of the list being recorded, in its space: the page,
+   * or the box of a form. */
+  double extent[4];
   Loaded_Image * images;
   const GSHSCENE_Resource * square; /* The unit square an image fills. */
   bool foreign; /* The group in hand states a space not blended in. */
@@ -522,6 +541,7 @@ static GPDFSCENE_Result close_subpath(Interpreter * in) {
 
 /* The paint of a color.  `*paints` is false where there is nothing to paint
  * with: a space not drawn, which is counted, or one that marks nothing. */
+static Matrix inverse(Matrix m);
 static GPDFSCENE_Result open_object(
     Interpreter * in, double alpha, bool * opened);
 static GPDFSCENE_Result open_both(
@@ -529,8 +549,70 @@ static GPDFSCENE_Result open_both(
 static GPDFSCENE_Result pop_group(
     Interpreter * in, bool opened, GPDFSCENE_Result result);
 
+/* The gradient of `shading`, whose space `map` takes into the item's. */
+static GPDFSCENE_Result gradient_of(Interpreter * in,
+    const gpdfscene_Shading * shading, Matrix map, GSHSCENE_Paint * paint,
+    bool * paints) {
+  const double linear[4] = {map.a, map.c, map.b, map.d};
+  const double move[2] = {map.e, map.f};
+  const double * c = shading->coords;
+  GSHSCENE_Gradient gradient;
+  GSHSCENE_Result made;
+
+  memset(paint, 0, sizeof *paint);
+  *paints = false;
+  memset(&gradient, 0, sizeof gradient);
+  if (shading->radial) {
+    gradient.kind = GSHSCENE_GRADIENT_RADIAL;
+    gradient.c0[0] = c[0];
+    gradient.c0[1] = c[1];
+    gradient.r0 = c[2];
+    gradient.c1[0] = c[3];
+    gradient.c1[1] = c[4];
+    gradient.r1 = c[5];
+  }
+  else {
+    gradient.kind = GSHSCENE_GRADIENT_LINEAR;
+    memcpy(gradient.p0, c, sizeof gradient.p0);
+    memcpy(gradient.p1, c + 2, sizeof gradient.p1);
+  }
+  gradient.extend = GSHSCENE_EXTEND_PAD;
+  gradient.stop_count = shading->stop_count;
+  gradient.stops = shading->stops;
+  if (gshgeom_map_from_matrix(2, linear, move, &gradient.map) != GSHGEOM_OK) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  made =
+      gshscene_store_intern_gradient(in->store, &gradient, &paint->resource);
+  if (made == GSHSCENE_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (made != GSHSCENE_OK) {
+    /* A geometry past what a gradient holds. */
+    note(in, GPDFSCENE_SKIPPED_SHADING);
+    return GPDFSCENE_OK;
+  }
+  in->report.cmyk |= shading->use.cmyk;
+  if (shading->use.cmyk & GPDFSCENE_CMYK_FORMULA) {
+    note(in, GPDFSCENE_APPROXIMATED_CMYK);
+  }
+  if (shading->use.profile_bad) {
+    note(in, GPDFSCENE_APPROXIMATED_PROFILE);
+  }
+  if (shading->inexact) {
+    note(in, GPDFSCENE_SKIPPED_SHADING);
+  }
+  paint->kind = GSHSCENE_PAINT_GRADIENT;
+  paint->rgba[3] = 1;
+  *paints = true;
+  return GPDFSCENE_OK;
+}
+
+/* `local` takes the space of the item painted into the list's; NULL where
+ * only a solid color will do.  The caller releases `paint->resource`. */
 static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
-    GSHSCENE_Paint * paint, bool * paints) {
+    const Matrix * local, GSHSCENE_Paint * paint, bool * paints) {
   gpdfscene_Paint_Kind kind = GPDFSCENE_PAINT_UNKNOWN;
   gpdfscene_Color_Use use = {0, false};
   double rgb[3] = {0, 0, 0};
@@ -539,6 +621,17 @@ static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
   memset(paint, 0, sizeof *paint);
   paint->kind = GSHSCENE_PAINT_SOLID;
   *paints = false;
+  if (color->patterned) {
+    if (!color->shading || !local) {
+      note(in, GPDFSCENE_SKIPPED_COLOR);
+      return GPDFSCENE_OK;
+    }
+    /* A pattern lies where the content stream that named it began, whatever
+     * the matrix is now (8.7.3.1). */
+    return gradient_of(in, color->shading,
+        multiply(multiply(color->base, in->page), inverse(*local)), paint,
+        paints);
+  }
   if (color->space) {
     result = gpdfscene_colors_convert(in->colors, color->space, in->resources,
         color->c, in->states[in->depth].intent, rgb, &kind, &use);
@@ -565,28 +658,48 @@ static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
   return GPDFSCENE_OK;
 }
 
+/* The map of what is painted under the matrix now. */
+static Matrix placed_of(const Interpreter * in) {
+  return multiply(in->states[in->depth].ctm, in->page);
+}
+
+/* `local` is the matrix `map` was made from. */
 static GPDFSCENE_Result fill_path(Interpreter * in,
-    const GSHSCENE_Resource * path, const GSHGEOM_Map * map,
+    const GSHSCENE_Resource * path, const GSHGEOM_Map * map, Matrix local,
     GSHGEOM_Fill_Rule rule) {
+  const State * state = &in->states[in->depth];
+  const Color * color = &state->fill;
+  const double alpha = state->fill_alpha;
   GSHSCENE_Paint paint;
   bool paints = false;
-  GPDFSCENE_Result result =
-      paint_of(in, &in->states[in->depth].fill, &paint, &paints);
+  GPDFSCENE_Result result = paint_of(in, color, &local, &paint, &paints);
   bool opened = false;
   if (result != GPDFSCENE_OK || !paints) {
     return result;
   }
-  paint.rgba[3] = in->states[in->depth].fill_alpha;
-  result = open_object(in, paint.rgba[3], &opened);
+  paint.rgba[3] = alpha;
+  result = open_object(in, alpha, &opened);
+  if (result == GPDFSCENE_OK && color->patterned && color->shading &&
+      color->shading->has_background) {
+    GSHSCENE_Paint under;
+    memset(&under, 0, sizeof under);
+    under.kind = GSHSCENE_PAINT_SOLID;
+    memcpy(under.rgba, color->shading->background,
+        sizeof color->shading->background);
+    under.rgba[3] = alpha;
+    result = from_scene(
+        in, gshscene_list_fill(in->list, path, map, rule, &under, 0, 0.0));
+  }
   if (result == GPDFSCENE_OK) {
     result = from_scene(
         in, gshscene_list_fill(in->list, path, map, rule, &paint, 0, 0.0));
   }
+  gshscene_resource_release(paint.resource);
   return pop_group(in, opened, result);
 }
 
 static GPDFSCENE_Result stroke_path(Interpreter * in,
-    const GSHSCENE_Resource * path, const GSHGEOM_Map * map) {
+    const GSHSCENE_Resource * path, const GSHGEOM_Map * map, Matrix local) {
   const State * state = &in->states[in->depth];
   const GSHSCENE_Resource * resource = NULL;
   GSHSCENE_Stroke_Style style;
@@ -595,7 +708,7 @@ static GPDFSCENE_Result stroke_path(Interpreter * in,
   GPDFSCENE_Result result;
   bool paints = false;
 
-  result = paint_of(in, &state->stroke, &paint, &paints);
+  result = paint_of(in, &state->stroke, &local, &paint, &paints);
   if (result != GPDFSCENE_OK || !paints) {
     return result;
   }
@@ -631,6 +744,7 @@ static GPDFSCENE_Result stroke_path(Interpreter * in,
     }
     result = pop_group(in, opened, result);
   }
+  gshscene_resource_release(paint.resource);
   gshscene_resource_release(resource);
   return result;
 }
@@ -644,7 +758,8 @@ static GPDFSCENE_Result fill_thin(Interpreter * in, const GSHGEOM_Map * map) {
   GSHSCENE_Paint paint;
   GPDFSCENE_Result result;
   bool paints = false;
-  result = paint_of(in, &in->states[in->depth].fill, &paint, &paints);
+  const Matrix local = placed_of(in);
+  result = paint_of(in, &in->states[in->depth].fill, &local, &paint, &paints);
   if (result != GPDFSCENE_OK || !paints) {
     return result;
   }
@@ -671,6 +786,7 @@ static GPDFSCENE_Result fill_thin(Interpreter * in, const GSHGEOM_Map * map) {
     }
     result = pop_group(in, opened, result);
   }
+  gshscene_resource_release(paint.resource);
   gshscene_resource_release(resource);
   gshscene_resource_release(path);
   return result;
@@ -749,13 +865,14 @@ static GPDFSCENE_Result end_path(Interpreter * in, int rule, bool stroke) {
       result = open_both(in, &opened, &held);
     }
     if (result == GPDFSCENE_OK && rule >= 0) {
-      result = fill_path(in, resource, &map, (GSHGEOM_Fill_Rule)rule);
+      result = fill_path(
+          in, resource, &map, placed_of(in), (GSHGEOM_Fill_Rule)rule);
     }
     if (result == GPDFSCENE_OK && rule >= 0 && in->thin) {
       result = fill_thin(in, &map);
     }
     if (result == GPDFSCENE_OK && stroke) {
-      result = stroke_path(in, resource, &map);
+      result = stroke_path(in, resource, &map, placed_of(in));
     }
     in->states[in->depth].mask = held;
     result = pop_group(in, opened, result);
@@ -1312,6 +1429,7 @@ static GPDFSCENE_Result left_unplaced(Interpreter * in) {
 static void set_color(
     Color * color, size_t components, const GPDF_Operation * op) {
   size_t i;
+  memset(color, 0, sizeof *color);
   color->space = gpdfscene_device_space(components);
   for (i = 0; i < components; i++) {
     color->c[i] = number(op, i);
@@ -1321,7 +1439,7 @@ static void set_color(
 
 /* `sc` and `scn`: components of the space in force.  A space that is not
  * drawn keeps none. */
-static void set_components(
+static void set_numbers(
     Interpreter * in, Color * color, const GPDF_Operation * op) {
   size_t need;
   size_t i;
@@ -1346,11 +1464,144 @@ static void set_components(
   gpdfscene_space_clamp(color->space, color->c);
 }
 
+/* The shading of `object`, read once for an intent and set of resources. */
+static GPDFSCENE_Result shaded(Interpreter * in, const GPDF_Object * object,
+    const gpdfscene_Shading ** out) {
+  const int intent = in->states[in->depth].intent;
+  Shaded * one;
+  GPDFSCENE_Result result;
+
+  *out = NULL;
+  for (one = in->shaded; one; one = one->next) {
+    if (one->object == object && one->resources == in->resources &&
+        one->intent == intent) {
+      *out = one->shading;
+      return GPDFSCENE_OK;
+    }
+  }
+  one = in->allocator->calloc_fn(in->allocator->ctx, 1, sizeof *one);
+  if (!one) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  result = gpdfscene_shading_load(in->doc, in->allocator, object, in->colors,
+      in->resources, intent, &one->shading);
+  if (result != GPDFSCENE_OK) {
+    in->allocator->free_fn(in->allocator->ctx, one);
+    return result;
+  }
+  one->object = object;
+  one->resources = in->resources;
+  one->intent = intent;
+  one->next = in->shaded;
+  in->shaded = one;
+  *out = one->shading;
+  return GPDFSCENE_OK;
+}
+
+static void destroy_shaded(Interpreter * in) {
+  while (in->shaded) {
+    Shaded * one = in->shaded;
+    in->shaded = one->next;
+    gpdfscene_shading_free(in->allocator, one->shading);
+    in->allocator->free_fn(in->allocator->ctx, one);
+  }
+}
+
+/* `scn` in a pattern space: the pattern named by the last operand.  A shading
+ * pattern is painted; a tiling one is left, and reported where it paints. */
+static GPDFSCENE_Result set_pattern(
+    Interpreter * in, Color * color, const GPDF_Operation * op) {
+  const GPDF_Object * pattern = NULL;
+  const GPDF_Object * value = NULL;
+  const GPDF_Object * shading = NULL;
+  double type = 0;
+  double m[6] = {1, 0, 0, 1, 0, 0};
+  size_t i;
+  GPDF_Result read;
+  GPDFSCENE_Result result;
+
+  color->shading = NULL;
+  color->base = (Matrix){1, 0, 0, 1, 0, 0};
+  if (!op->count) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  read = resource_of(in, "Pattern", op->operands[op->count - 1], &pattern);
+  if (read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(in->doc, pattern, "PatternType", &value);
+  }
+  if (read == GPDF_OK) {
+    (void)gpdf_object_number(value, &type);
+  }
+  if (type == 2) {
+    read = gpdf_doc_dictionary_get(in->doc, pattern, "Matrix", &value);
+  }
+  if (type == 2 && read == GPDF_OK && gpdf_array_count(value) == 6) {
+    for (i = 0; i < 6 && read == GPDF_OK; i++) {
+      const GPDF_Object * number = NULL;
+      read = gpdf_doc_get(in->doc, gpdf_array_get(value, i), &number);
+      (void)gpdf_object_number(number, &m[i]);
+    }
+  }
+  if (type == 2 && read == GPDF_OK) {
+    read = gpdf_doc_dictionary_get(in->doc, pattern, "Shading", &shading);
+  }
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (type != 2 || read != GPDF_OK) {
+    return GPDFSCENE_OK;
+  }
+  color->base = (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]};
+  result = shaded(in, shading, &color->shading);
+  if (color->shading && color->shading->has_box) {
+    note(in, GPDFSCENE_SKIPPED_SHADING);
+  }
+  return result;
+}
+
+/* `sc`, `SC`, `scn` and `SCN`. */
+static GPDFSCENE_Result set_components(
+    Interpreter * in, Color * color, const GPDF_Operation * op) {
+  if (color->patterned) {
+    return set_pattern(in, color, op);
+  }
+  set_numbers(in, color, op);
+  return GPDFSCENE_OK;
+}
+
+/* Whether a `cs` operand names a pattern space, with or without a base. */
+static GPDF_Result pattern_space(
+    Interpreter * in, const GPDF_Object * name, bool * out) {
+  const GPDF_Object * space = NULL;
+  const GPDF_Object * family = NULL;
+  GPDF_Result read;
+
+  *out = is_name(name, "Pattern");
+  if (*out) {
+    return GPDF_OK;
+  }
+  read = resource_of(in, "ColorSpace", name, &space);
+  if (read == GPDF_OK && is_name(space, "Pattern")) {
+    *out = true;
+  }
+  else if (read == GPDF_OK &&
+      gpdf_object_type(space) == GPDF_OBJECT_ARRAY) {
+    read = gpdf_doc_get(in->doc, gpdf_array_get(space, 0), &family);
+    *out = read == GPDF_OK && is_name(family, "Pattern");
+  }
+  return read;
+}
+
 /* `cs` and `CS`: a space starts at its initial color (8.6.8). */
 static GPDFSCENE_Result set_named_space(
     Interpreter * in, Color * color, const GPDF_Object * name) {
   GPDFSCENE_Result result;
   memset(color, 0, sizeof *color);
+  color->base = (Matrix){1, 0, 0, 1, 0, 0};
+  if (pattern_space(in, name, &color->patterned) == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
   result = gpdfscene_colors_space(
       in->colors, name, in->resources, &color->space);
   if (result == GPDFSCENE_OK && color->space) {
@@ -1601,7 +1852,7 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
     result = open_both(in, &opened, &held);
   }
   if (result == GPDFSCENE_OK && run && fills) {
-    result = fill_path(in, run, &map, GSHGEOM_FILL_NONZERO);
+    result = fill_path(in, run, &map, m, GSHGEOM_FILL_NONZERO);
   }
   if (result == GPDFSCENE_OK && run && strokes) {
     /* A line's width is of user space, which the text matrix is not. */
@@ -1611,7 +1862,7 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
       result = from_scene(
           in, gshscene_store_intern_path(in->store, path, &outline));
       if (result == GPDFSCENE_OK && outline) {
-        result = stroke_path(in, outline, &map);
+        result = stroke_path(in, outline, &map, placed_of(in));
       }
     }
   }
@@ -1792,9 +2043,10 @@ static const struct {
     {{"RG", "nnn", "Applied."}, OP_RGB_STROKE},
     {{"k", "nnnn", "Applied; converted by a profile or the simple formula."}, OP_CMYK_FILL},
     {{"K", "nnnn", "Applied; converted by a profile or the simple formula."}, OP_CMYK_STROKE},
-    {{"cs", "N", "Applied; painting in a pattern space is reported."},
+    {{"cs", "N",
+         "Applied; painting with a tiling pattern is reported."},
         OP_SPACE_FILL},
-    {{"CS", "N", "Applied; painting in a pattern space is reported."},
+    {{"CS", "N", "Applied; painting with a tiling pattern is reported."},
         OP_SPACE_STROKE},
     {{"sc", "*", "Applied in the space in force."}, OP_COLOR_FILL},
     {{"SC", "*", "Applied in the space in force."}, OP_COLOR_STROKE},
@@ -1823,9 +2075,9 @@ static const struct {
     {{"d1", "nnnnnn",
          "A Type 3 glyph in the color it is shown in; ignored elsewhere."},
         OP_UNCOLORED},
-    {{"Do", "N", "Forms drawn; images reported."}, OP_XOBJECT},
-    {{"BI", "?", "Not drawn: reported."}, OP_IMAGE},
-    {{"sh", "N", "Not drawn: reported."}, OP_SHADING},
+    {{"Do", "N", "Forms and images drawn."}, OP_XOBJECT},
+    {{"BI", "?", "Drawn."}, OP_IMAGE},
+    {{"sh", "N", "Axial and radial applied; others reported."}, OP_SHADING},
     {{"MP", "N", "Ignored: marks a point."}, OP_IGNORED},
     {{"DP", "N?", "Ignored: marks a point."}, OP_IGNORED},
     {{"BMC", "N", "Marks a sequence: nothing is drawn differently."},
@@ -1874,6 +2126,92 @@ static bool fits(const char * spec, GPDF_Operation * op) {
 static GPDFSCENE_Result image_at(Interpreter * in, GPDF_Ref ref,
     const GPDF_Object * object, const GPDF_Object * dictionary,
     const uint8_t * bytes, size_t length, bool * drawn);
+/* `sh`: the shading over everything the clip lets through. */
+static GPDFSCENE_Result paint_shading(
+    Interpreter * in, const GPDF_Object * name) {
+  const State * state = &in->states[in->depth];
+  const GPDF_Object * object = NULL;
+  const gpdfscene_Shading * shading = NULL;
+  const GSHSCENE_Resource * resource = NULL;
+  GSHGEOM_Path * path = NULL;
+  GSHSCENE_Paint paint;
+  GSHGEOM_Map map;
+  Matrix local = {1, 0, 0, 1, 0, 0};
+  Matrix space = placed_of(in);
+  double box[4];
+  bool paints = false;
+  bool opened = false;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  GPDF_Result read = resource_of(in, "Shading", name, &object);
+  int i;
+
+  if (read == GPDF_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (read == GPDF_OK) {
+    result = shaded(in, object, &shading);
+  }
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (!shading) {
+    note(in, GPDFSCENE_SKIPPED_SHADING);
+    return GPDFSCENE_OK;
+  }
+  if (space.a * space.d - space.b * space.c == 0) {
+    return GPDFSCENE_OK;
+  }
+  memcpy(box, in->extent, sizeof box);
+  if (shading->has_box) {
+    memcpy(box, shading->box, sizeof box);
+    local = space;
+    space = (Matrix){1, 0, 0, 1, 0, 0};
+  }
+  {
+    const double linear[4] = {local.a, local.c, local.b, local.d};
+    const double move[2] = {local.e, local.f};
+    if (gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
+      note(in, GPDFSCENE_SKIPPED_DAMAGE);
+      return GPDFSCENE_OK;
+    }
+  }
+  result = from_geometry(in, gshgeom_path_create(NULL, NULL, 2, &path));
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(in,
+        gshgeom_path_move_to(path, (GSHGEOM_Point){box[0], box[1], 0}));
+  }
+  for (i = 0; i < 3 && result == GPDFSCENE_OK; i++) {
+    result = from_geometry(in,
+        gshgeom_path_line_to(path,
+            (GSHGEOM_Point){box[i < 2 ? 2 : 0], box[i > 0 ? 3 : 1], 0}));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(in, gshgeom_path_close(path));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_scene(
+        in, gshscene_store_intern_path(in->store, path, &resource));
+  }
+  gshgeom_path_destroy(path);
+  memset(&paint, 0, sizeof paint);
+  if (result == GPDFSCENE_OK) {
+    result = gradient_of(in, shading, space, &paint, &paints);
+  }
+  if (result == GPDFSCENE_OK && resource && paints) {
+    paint.rgba[3] = state->fill_alpha;
+    result = open_object(in, state->fill_alpha, &opened);
+    if (result == GPDFSCENE_OK) {
+      result = from_scene(in,
+          gshscene_list_fill(in->list, resource, &map, GSHGEOM_FILL_NONZERO,
+              &paint, 0, 0.0));
+    }
+    result = pop_group(in, opened, result);
+  }
+  gshscene_resource_release(paint.resource);
+  gshscene_resource_release(resource);
+  return result;
+}
+
 static GPDFSCENE_Result do_xobject(
     Interpreter * in, const GPDF_Object * name);
 
@@ -2050,10 +2388,10 @@ static GPDFSCENE_Result perform(
     result = set_named_space(in, &state->stroke, op->operands[0]);
     break;
   case OP_COLOR_FILL:
-    set_components(in, &state->fill, op);
+    result = set_components(in, &state->fill, op);
     break;
   case OP_COLOR_STROKE:
-    set_components(in, &state->stroke, op);
+    result = set_components(in, &state->stroke, op);
     break;
   case OP_TEXT:
     result = show(in, op->operands[0], NULL);
@@ -2142,7 +2480,7 @@ static GPDFSCENE_Result perform(
     break;
   case OP_SHADING:
     if (!in->hidden) {
-      note(in, GPDFSCENE_SKIPPED_SHADING);
+      result = paint_shading(in, op->operands[0]);
     }
     break;
   case OP_BEGIN_MARK:
@@ -2361,6 +2699,10 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
 }
 
 static bool same_color(const Color * a, const Color * b) {
+  if (a->patterned || b->patterned) {
+    return a->patterned == b->patterned && a->shading == b->shading &&
+        memcmp(&a->base, &b->base, sizeof a->base) == 0;
+  }
   return a->space == b->space &&
       (!a->space ||
           memcmp(a->c, b->c,
@@ -2450,6 +2792,7 @@ static GPDFSCENE_Result record_form(
   const Matrix text = in->text;
   const Matrix line = in->line;
   uint32_t before[GPDFSCENE_FEATURE_COUNT];
+  double extent[4];
   GSHSCENE_List * own = NULL;
   Drawing * drawing;
   State * state;
@@ -2462,6 +2805,7 @@ static GPDFSCENE_Result record_form(
     return GPDFSCENE_ERR_OOM;
   }
   drawing->inherited = in->states[depth];
+  memcpy(extent, in->extent, sizeof extent);
   memcpy(before, in->report.count, sizeof before);
   /* The list's own allocator and limits are not to be had: the defaults. */
   result = from_scene(
@@ -2471,6 +2815,10 @@ static GPDFSCENE_Result record_form(
     in->list = own;
     in->resources = form->resources;
     in->page = (Matrix){1, 0, 0, 1, 0, 0};
+    for (i = 0; i < 4; i++) {
+      /* A glyph states no box: ten thousand of its units hold any. */
+      in->extent[i] = form->glyph ? (i < 2 ? -1e4 : 1e4) : form->box[i];
+    }
     in->states[depth + 1] = in->states[depth];
     state = &in->states[++in->depth];
     state->clips = 0;
@@ -2511,6 +2859,7 @@ static GPDFSCENE_Result record_form(
     in->list = list;
     in->resources = resources;
     in->page = page;
+    memcpy(in->extent, extent, sizeof in->extent);
     in->floor = floor;
     in->too_deep = too_deep;
     in->marks_too_deep = marks_too_deep;
@@ -2587,6 +2936,15 @@ static GPDFSCENE_Result draw_form(
   }
   else if (state->mask) {
     state->mask_map = multiply(state->mask_map, inverse(m));
+  }
+  /* A pattern taken into the form stays where it was. */
+  if (state->fill.patterned) {
+    state->fill.base =
+        multiply(multiply(state->fill.base, in->page), inverse(m));
+  }
+  if (state->stroke.patterned) {
+    state->stroke.base =
+        multiply(multiply(state->stroke.base, in->page), inverse(m));
   }
   state->zoom += power_of(m);
   for (drawing = form->drawings; drawing; drawing = drawing->next) {
@@ -2738,7 +3096,7 @@ static GPDFSCENE_Result load_mask(
       }
     }
     if (space) {
-      Color color = {space, {0}};
+      Color color = {space, {0}, false, NULL, {1, 0, 0, 1, 0, 0}};
       GSHSCENE_Paint paint;
       bool paints = false;
       gpdfscene_space_initial(space, color.c);
@@ -2748,7 +3106,7 @@ static GPDFSCENE_Result load_mask(
         (void)gpdf_object_number(gpdf_array_get(backdrop, i), &color.c[i]);
       }
       gpdfscene_space_clamp(space, color.c);
-      result = paint_of(in, &color, &paint, &paints);
+      result = paint_of(in, &color, NULL, &paint, &paints);
       if (result != GPDFSCENE_OK) {
         return result;
       }
@@ -2901,7 +3259,7 @@ static GPDFSCENE_Result draw_image(
   placed.minify = GSHSCENE_IMAGE_FILTER_AREA;
   result = unit_square(in);
   if (result == GPDFSCENE_OK && image->stencil) {
-    result = paint_of(in, &state->fill, &tint, &paints);
+    result = paint_of(in, &state->fill, NULL, &tint, &paints);
     tint.rgba[3] = state->fill_alpha;
     placed.tint = &tint;
   }
@@ -3184,6 +3542,9 @@ static GPDFSCENE_Result clip_page(
   GPDFSCENE_Result result;
 
   in->page = (Matrix){1, 0, 0, 1, 0, 0};
+  in->extent[0] = in->extent[1] = 0;
+  in->extent[2] = width;
+  in->extent[3] = height;
   result = move_to(in, 0, 0);
   if (result == GPDFSCENE_OK && in->has_current) {
     result = line_to(in, width, 0);
@@ -3449,6 +3810,7 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     destroy_members(in);
     destroy_images(in);
     destroy_masks(in);
+    destroy_shaded(in);
     destroy_forms(in);
     gpdfscene_colors_destroy(in->colors);
     destroy_fonts(in);

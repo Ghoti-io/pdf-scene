@@ -983,8 +983,8 @@
   {
     "id": "alpha-fill-ignored",
     "file": "render/render.c",
-    "find": "paint.rgba[3] = in->states[in->depth].fill_alpha;\n  result = open_object",
-    "replace": "result = open_object",
+    "find": "paint.rgba[3] = alpha;\n  result = open_object(in, alpha, &opened);",
+    "replace": "result = open_object(in, alpha, &opened);",
     "tests": [
       "testRender"
     ]
@@ -1417,6 +1417,78 @@
     "file": "appearance/appearance.c",
     "find": "look->letter ? look->letter : radio ? 'l' : '4'",
     "replace": "radio ? 'l' : '4'",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "shading-end-extends",
+    "file": "shading/shading.c",
+    "find": "add_stop(sampler, 0, at, 0);",
+    "replace": "add_stop(sampler, 0, at, 1);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "shading-far-end-extends",
+    "file": "shading/shading.c",
+    "find": "add_stop(sampler, 1, at, 0);",
+    "replace": "add_stop(sampler, 1, at, 1);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "shading-not-refined",
+    "file": "shading/shading.c",
+    "find": "if (depth < DEPTH && !straight &&",
+    "replace": "if (depth < 0 && !straight &&",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "shading-crossing-unreported",
+    "file": "shading/shading.c",
+    "find": "out->inexact =\n        out->radial && !(extend[0] && extend[1]) && !nested(out->coords);",
+    "replace": "out->inexact = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "pattern-moves-with-matrix",
+    "file": "render/render.c",
+    "find": "multiply(multiply(color->base, in->page), inverse(*local)), paint,",
+    "replace": "color->base, paint,",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "pattern-background-lost",
+    "file": "render/render.c",
+    "find": "color->shading->has_background) {",
+    "replace": "color->shading->has_background && false) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "pattern-moves-into-form",
+    "file": "render/render.c",
+    "find": "state->fill.base =\n        multiply(multiply(state->fill.base, in->page), inverse(m));",
+    "replace": "(void)0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "shading-box-ignored",
+    "file": "render/render.c",
+    "find": "if (shading->has_box) {\n    memcpy(box",
+    "replace": "if (shading->has_box && false) {\n    memcpy(box",
     "tests": [
       "testRender"
     ]
