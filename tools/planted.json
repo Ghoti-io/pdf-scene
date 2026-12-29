@@ -1915,5 +1915,23 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "run-text-not-attached",
+    "file": "render/render.c",
+    "find": "made = gshscene_list_set_text(in->list, i, kept);",
+    "replace": "(void)kept;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "run-text-replacement-repeated",
+    "file": "render/render.c",
+    "find": "in->spoken[i] = true;",
+    "replace": "in->spoken[i] = false;",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

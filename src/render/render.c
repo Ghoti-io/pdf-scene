@@ -309,6 +309,7 @@ struct gpdfscene_Interpreter {
   uint32_t * actual[MOST_MARKS];
   size_t actual_count[MOST_MARKS];
   bool replaced[MOST_MARKS]; /* Its text has been given out. */
+  bool spoken[MOST_MARKS];   /* And given to a run that is painted. */
 
   size_t boxed;          /* Placeholders with a box so far. */
   bool loose_xobject;    /* A form, or an image, without one. */
@@ -1756,6 +1757,7 @@ static void open_mark(Interpreter * in, bool hides) {
   in->mcids[in->mark_count] = -1;
   in->actual[in->mark_count] = NULL;
   in->replaced[in->mark_count] = false;
+  in->spoken[in->mark_count] = false;
   in->marks[in->mark_count++] = hides;
   in->hidden += hides;
 }
@@ -1837,7 +1839,7 @@ static GPDFSCENE_Result marked(Interpreter * in, const GPDF_Operation * op) {
   GPDFSCENE_Result result = GPDFSCENE_OK;
   if (!is_name(op->operands[0], "OC")) {
     open_mark(in, false);
-    return in->collect ? read_properties(in, value) : GPDFSCENE_OK;
+    return read_properties(in, value);
   }
   if (gpdf_object_type(value) == GPDF_OBJECT_NAME) {
     const GPDF_Object * properties = NULL;
@@ -2331,10 +2333,50 @@ static GPDFSCENE_Result clip_to_text(Interpreter * in) {
   return GPDFSCENE_OK;
 }
 
+/* What the glyphs of a run stand for (GSHSCENE_Run_Text): the text, and for
+ * each glyph where its part of it starts. */
+typedef struct {
+  char * text;
+  size_t length;
+  size_t room;
+  uint32_t * clusters; /* As long as the glyphs' room. */
+  bool known;          /* Something says what a glyph of the run is. */
+} Said;
+
+/* Give the fill of `run`, recorded since the list held `from` items, what it
+ * says.  A text the store will not hold is left out. */
+static GPDFSCENE_Result attach_text(Interpreter * in,
+    const GSHSCENE_Resource * run, size_t from, size_t glyphs,
+    const Said * said) {
+  const GSHSCENE_Run_Text text = {
+      said->length ? said->text : "", said->length, said->clusters, glyphs};
+  const GSHSCENE_Resource * kept = NULL;
+  GSHSCENE_Result made;
+  size_t i;
+
+  if (!said->known) {
+    return GPDFSCENE_OK;
+  }
+  made = gshscene_store_intern_run_text(in->store, &text, &kept);
+  if (made == GSHSCENE_ERR_LIMIT) {
+    return GPDFSCENE_OK;
+  }
+  for (i = from; made == GSHSCENE_OK && i < gshscene_list_count(in->list);
+       i++) {
+    const GSHSCENE_Item * item = NULL;
+    made = gshscene_list_item(in->list, i, &item);
+    if (made == GSHSCENE_OK && item->resource == run) {
+      made = gshscene_list_set_text(in->list, i, kept);
+    }
+  }
+  gshscene_resource_release(kept);
+  return from_scene(in, made);
+}
+
 /* Paint a run of glyphs, whose space `to_text` carries into text space, as
  * the rendering mode says (9.3.6). */
 static GPDFSCENE_Result paint_run(Interpreter * in,
-    const GSHSCENE_Glyph * glyphs, size_t count, Matrix to_text) {
+    const GSHSCENE_Glyph * glyphs, size_t count, Matrix to_text, const Said * said) {
   const State * state = &in->states[in->depth];
   const uint32_t mode = state->text_mode;
   const bool fills = !in->hidden && (mode % 4 == 0 || mode % 4 == 2);
@@ -2375,7 +2417,11 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
     result = open_both(in, &opened, &held);
   }
   if (result == GPDFSCENE_OK && run && fills) {
+    const size_t before = gshscene_list_count(in->list);
     result = fill_path(in, run, &map, m, GSHGEOM_FILL_NONZERO);
+    if (result == GPDFSCENE_OK) {
+      result = attach_text(in, run, before, count, said);
+    }
   }
   if (result == GPDFSCENE_OK && run && strokes) {
     /* A line's width is of user space, which the text matrix is not. */
@@ -2488,6 +2534,80 @@ static GPDFSCENE_Result collect_glyph(Interpreter * in,
   return result;
 }
 
+/* Add the characters to what is said; false for no memory. */
+static bool say(Interpreter * in, Said * said, const uint32_t * characters,
+    size_t count) {
+  size_t i;
+  for (i = 0; i < count; i++) {
+    uint32_t c = characters[i];
+    char * to;
+    if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+      c = 0xFFFD;
+    }
+    if (said->length + 4 > said->room) {
+      const size_t wanted = 2 * said->room + 64;
+      char * grown = in->allocator->realloc_fn(
+          in->allocator->ctx, said->text, wanted);
+      if (!grown) {
+        return false;
+      }
+      said->text = grown;
+      said->room = wanted;
+    }
+    to = said->text + said->length;
+    if (c < 0x80) {
+      *to++ = (char)c;
+    }
+    else if (c < 0x800) {
+      *to++ = (char)(0xC0 | (c >> 6));
+      *to++ = (char)(0x80 | (c & 0x3F));
+    }
+    else if (c < 0x10000) {
+      *to++ = (char)(0xE0 | (c >> 12));
+      *to++ = (char)(0x80 | ((c >> 6) & 0x3F));
+      *to++ = (char)(0x80 | (c & 0x3F));
+    }
+    else {
+      *to++ = (char)(0xF0 | (c >> 18));
+      *to++ = (char)(0x80 | ((c >> 12) & 0x3F));
+      *to++ = (char)(0x80 | ((c >> 6) & 0x3F));
+      *to++ = (char)(0x80 | (c & 0x3F));
+    }
+    said->length = (size_t)(to - said->text);
+  }
+  return true;
+}
+
+/* What the glyph at `index` of the run says: the replacement of a sequence it
+ * is in, all of it to the first run painted there, or its own characters. */
+static bool say_glyph(Interpreter * in, const gpdfscene_Font * font,
+    const gpdfscene_Code * code, size_t index, Said * said) {
+  uint32_t characters[GPDFSCENE_MOST_CHARACTERS];
+  GPDFSCENE_Text_Source source;
+  size_t count;
+  size_t i;
+
+  for (i = 0; i < in->mark_count && !in->actual[i]; i++) {
+  }
+  if (i < in->mark_count) {
+    said->known = true;
+    said->clusters[index] = 0;
+    if (!in->spoken[i]) {
+      in->spoken[i] = true;
+      return say(in, said, in->actual[i], in->actual_count[i]);
+    }
+    return true;
+  }
+  count = gpdfscene_font_characters(font, code, characters, &source);
+  said->known |= count != 0;
+  if (!count) {
+    characters[0] = 0xFFFD;
+    count = 1;
+  }
+  said->clusters[index] = (uint32_t)said->length;
+  return say(in, said, characters, count);
+}
+
 static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
     const GPDF_Object * array) {
   const State * state = &in->states[in->depth];
@@ -2502,7 +2622,10 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   const bool drawable = font && gpdfscene_font_face(font) && size != 0 &&
       state->scale != 0;
   const bool outlined = drawable && (visible || clips);
+  const bool fills = !in->hidden &&
+      (state->text_mode % 4 == 0 || state->text_mode % 4 == 2);
   GSHSCENE_Glyph * glyphs = NULL;
+  Said said = {0};
   size_t count = 0;
   size_t room = 0;
   double at = 0;
@@ -2552,6 +2675,15 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
         break;
       }
       glyphs = grown;
+      {
+        uint32_t * clusters = in->allocator->realloc_fn(
+            in->allocator->ctx, said.clusters, wanted * sizeof *clusters);
+        if (!clusters) {
+          result = GPDFSCENE_ERR_OOM;
+          break;
+        }
+        said.clusters = clusters;
+      }
       room = wanted;
     }
     for (j = 0; j < length && font;) {
@@ -2589,8 +2721,11 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
             result = paint_run(in, glyphs, count,
                 (Matrix){
                     sign * state->scale * run_fit, 0, 0, -sign, 0,
-                    state->rise});
+                    state->rise},
+                &said);
             count = 0;
+            said.length = 0;
+            said.known = false;
             if (result != GPDFSCENE_OK) {
               break;
             }
@@ -2602,6 +2737,11 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
         glyphs[count].x = sign * (along + code.x / 1000 * size * state->scale) /
             (state->scale * run_fit);
         glyphs[count].y = -sign * (down + code.y / 1000 * size);
+        /* Only a fill carries the run's text. */
+        if (fills && !say_glyph(in, font, &code, count, &said)) {
+          result = GPDFSCENE_ERR_OOM;
+          break;
+        }
         count++;
       }
       step = code.advance / 1000 * size + state->char_space +
@@ -2613,7 +2753,14 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
     /* The run's y is down and its size positive. */
     result = paint_run(in, glyphs, count,
         (Matrix){
-            sign * state->scale * run_fit, 0, 0, -sign, 0, state->rise});
+            sign * state->scale * run_fit, 0, 0, -sign, 0, state->rise},
+        &said);
+  }
+  if (said.text) {
+    in->allocator->free_fn(in->allocator->ctx, said.text);
+  }
+  if (said.clusters) {
+    in->allocator->free_fn(in->allocator->ctx, said.clusters);
   }
   if (glyphs) {
     in->allocator->free_fn(in->allocator->ctx, glyphs);

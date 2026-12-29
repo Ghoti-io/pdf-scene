@@ -3030,6 +3030,61 @@ const char * const PLAIN =
 
 } // namespace
 
+/* A page drawn into a list, written, and read for its text. */
+string rewritten(const string & file) {
+  Loaded page(file);
+  page.draw();
+  double w = 0, h = 0;
+  EXPECT_EQ(gpdfscene_page_size(page.doc, 0, &w, &h), GPDFSCENE_OK);
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(writer, page.list, w, h, 0, nullptr),
+      GPDFSCENE_OK);
+  string saved;
+  const GPDF_Write keep = [](void * to, const void * bytes, size_t size) {
+    static_cast<string *>(to)->append(static_cast<const char *>(bytes), size);
+    return GPDF_OK;
+  };
+  EXPECT_EQ(
+      gpdfscene_writer_save(writer, nullptr, keep, &saved), GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+  return saved;
+}
+
+/* A TrueType whose `cmap` says A and B, with what the file says of codes 65
+ * and 66 in `encoding`. */
+string boxes(const string & content, const string & encoding) {
+  return text_file(content, "/Subtype /TrueType /BaseFont /T " + encoding,
+      fonts::truetype({{3, 1, {{'A', 1}, {'B', 2}}}}), "FontFile2");
+}
+
+TEST(Text, APageWrittenBackSaysWhatItSaid) {
+  const string file = boxes("BT /F 10 Tf (AB) Tj ET "
+                            "/Span <</ActualText (hello)>> BDC "
+                            "BT /F 10 Tf (B) Tj 5 Ts (A) Tj ET EMC",
+      "/Encoding /WinAnsiEncoding");
+  EXPECT_EQ(Extracted(file).said(), "ABhello");
+  EXPECT_EQ(Extracted(rewritten(file)).said(), "ABhello");
+}
+
+TEST(Text, AReplacementIsKeptForTheFirstRunThatIsFilled) {
+  const string file = boxes("/Span <</ActualText (hi)>> BDC "
+                            "BT /F 10 Tf 1 Tr (A) Tj 0 Tr (B) Tj ET EMC",
+      "/Encoding /WinAnsiEncoding");
+  EXPECT_EQ(Extracted(rewritten(file)).said(), "hi");
+}
+
+TEST(Text, ACharacterTheCmapDoesNotSayIsStillWrittenBack) {
+  /* Code 65 is alpha to the file, and glyph 1 is A to the program. */
+  const string file = text_file("BT /F 10 Tf (AB) Tj ET",
+      "/Subtype /TrueType /BaseFont /T "
+      "/Encoding <</Differences [65 /alpha /beta]>>",
+      fonts::truetype({{3, 1, {{0x03B1, 1}, {0x03B2, 2}, {'A', 1}}}}),
+      "FontFile2");
+  EXPECT_EQ(Extracted(file).said(), "<945><946>");
+  EXPECT_EQ(Extracted(rewritten(file)).said(), "<945><946>");
+}
+
 TEST(Text, AGlyphHasItsCharacterAndItsBox) {
   Extracted e(text_page("BT /F 10 Tf 2 3 Td (AB) Tj ET", PLAIN));
   ASSERT_EQ(e.count, 2u);
