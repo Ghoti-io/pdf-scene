@@ -922,10 +922,10 @@ coverage: ## Build instrumented, run the tests, and report line coverage
 # Fuzzing
 ####################################################################
 
-# One target, fuzz_core: the entry points that exist read no input yet, so it
-# drives them with bytes (tests/fuzz/fuzz_core.c). Its committed corpus is
-# replayed by `make test` with no clang; `make fuzz` runs libFuzzer over it and
-# needs clang. The first function that reads a file brings its own harness.
+# Two targets: fuzz_core reads the bytes as a PDF, a page's content and a
+# function; fuzz_write builds a display list from them and writes it
+# (tests/fuzz). Their committed corpora are replayed by `make test` with no
+# clang; `make fuzz` runs libFuzzer over each and needs clang.
 FUZZ_INPUTS = $(shell find tests/fuzz/corpus/core -type f 2>/dev/null | sort)
 REPLAY := $(APP_DIR)/fuzz/replay_core$(EXE_EXTENSION)
 
@@ -934,9 +934,19 @@ $(REPLAY): tests/fuzz/fuzz_core.c tests/fuzz/replay_main.c $(APP_DIR)/$(STATIC_T
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ tests/fuzz/fuzz_core.c tests/fuzz/replay_main.c $(LDFLAGS) $(SELF_LIBRARY) $(DEP_LIBS)
 
-fuzz-replay: $(REPLAY) ## Feed every corpus file once through the fuzz entry point
+WRITE_INPUTS = $(shell find tests/fuzz/corpus/write -type f 2>/dev/null | sort)
+WRITE_REPLAY := $(APP_DIR)/fuzz/replay_write$(EXE_EXTENSION)
+
+$(WRITE_REPLAY): tests/fuzz/fuzz_write.c tests/fuzz/replay_main.c $(APP_DIR)/$(STATIC_TARGET) \
+		$(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INCLUDE) -o $@ tests/fuzz/fuzz_write.c tests/fuzz/replay_main.c $(LDFLAGS) $(SELF_LIBRARY) $(DEP_LIBS)
+
+fuzz-replay: $(REPLAY) $(WRITE_REPLAY) ## Feed every corpus file once through the fuzz entry points
 	@if [ -z "$(strip $(FUZZ_INPUTS))" ]; then printf 'fuzz-replay: the corpus is empty; this measures nothing\n' >&2; exit 1; fi
 	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(REPLAY) $(FUZZ_INPUTS)
+	@if [ -z "$(strip $(WRITE_INPUTS))" ]; then printf 'fuzz-replay: the writer corpus is empty; this measures nothing\n' >&2; exit 1; fi
+	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(WRITE_REPLAY) $(WRITE_INPUTS)
 
 # libFuzzer needs clang.  The sets below name -ffp-contract=off, which check-fp-contract reads.  The whole library is
 # compiled into the fuzzer, instrumented.
@@ -945,13 +955,16 @@ FUZZ_TIME ?= 60
 FUZZ_CFLAGS := -std=c17 -O1 -g -ffp-contract=off $(ARCH_FP_FLAGS) -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -DGPDFSCENE_BUILD
 FUZZ_CXXFLAGS := -std=c++20 -O1 -g -ffp-contract=off $(ARCH_FP_FLAGS)
 
-fuzz: | $(LIBVER_GEN) ## Build the libFuzzer target and run it for FUZZ_TIME seconds from its committed corpus
+fuzz: | $(LIBVER_GEN) ## Build the libFuzzer targets and run each for FUZZ_TIME seconds from its committed corpus
 	@if ! command -v $(FUZZ_CC) >/dev/null 2>&1; then \
 		printf 'fuzz: needs %s (libFuzzer); `make fuzz-replay` runs the committed corpus without it\n' "$(FUZZ_CC)" >&2; exit 1; \
 	fi
 	@mkdir -p $(BUILD_DIR)/fuzz $(BUILD_DIR)/fuzz-corpus-core
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(INCLUDE) -o $(BUILD_DIR)/fuzz/fuzz_core tests/fuzz/fuzz_core.c $(SOURCES) $(LDFLAGS) $(DEP_LIBS)
 	LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(BUILD_DIR)/fuzz/fuzz_core -max_total_time=$(FUZZ_TIME) $(BUILD_DIR)/fuzz-corpus-core tests/fuzz/corpus/core
+	@mkdir -p $(BUILD_DIR)/fuzz-corpus-write
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(INCLUDE) -o $(BUILD_DIR)/fuzz/fuzz_write tests/fuzz/fuzz_write.c $(SOURCES) $(LDFLAGS) $(DEP_LIBS)
+	LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(BUILD_DIR)/fuzz/fuzz_write -max_total_time=$(FUZZ_TIME) -max_len=4096 $(BUILD_DIR)/fuzz-corpus-write tests/fuzz/corpus/write
 
 fuzz-clean: ## Remove the fuzz build
 	-@rm -rf $(BUILD_DIR)/fuzz
