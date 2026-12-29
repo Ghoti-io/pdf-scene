@@ -2919,3 +2919,57 @@ TEST(Tiling, CellsThatMeetLeaveNoSeam) {
     EXPECT_EQ(l.at(x, 7), RED) << x;
   }
 }
+
+namespace {
+
+/* A function-based shading over the unit square, blown up to 10 by 10: red
+ * along x, green along y. */
+string by_place(const string & more = "") {
+  return "<</ShadingType 1 /ColorSpace /DeviceRGB /Matrix [10 0 0 10 0 0]"
+         " /Function 6 0 R " +
+      more + ">>";
+}
+
+string area_page(const string & draw, const string & shading) {
+  const string code = "{ 0 }";
+  return file_with(draw,
+      "/Shading <</S 5 0 R>> /Pattern <</P <</PatternType 2 /Shading 5 0 R>>>>",
+      {shading,
+          "<</FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]"
+          " /Length 5>>\nstream\n" +
+              code + "\nendstream"});
+}
+
+unsigned channel(const string & pixel, int at) {
+  return (unsigned)std::stoul(pixel.substr(2 * at, 2), nullptr, 16);
+}
+
+} // namespace
+
+TEST(Shading, AFunctionOfPlaceIsDrawnFromSamples) {
+  Loaded l(area_page("/S sh", by_place()));
+  l.draw();
+  /* The pixel at x 2, row 7 has its middle at (2.5, 2.5) of the page. */
+  EXPECT_NEAR(channel(l.at(2, 7), 0), 64, 2);
+  EXPECT_NEAR(channel(l.at(2, 7), 1), 64, 2);
+  EXPECT_NEAR(channel(l.at(8, 7), 0), 217, 2);
+  EXPECT_NEAR(channel(l.at(8, 2), 1), 191, 2);
+  EXPECT_EQ(channel(l.at(8, 2), 2), 0u);
+  EXPECT_EQ(l.at(15, 5), NONE); /* Past the domain. */
+  EXPECT_EQ(l.count(GPDFSCENE_APPROXIMATED_SHADING), 1u);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Shading, AFunctionOfPlacePaintsAsAPattern) {
+  Loaded l(area_page("/Pattern cs /P scn 0 0 20 10 re f", by_place()));
+  l.draw();
+  EXPECT_NEAR(channel(l.at(8, 7), 0), 217, 2);
+  EXPECT_NEAR(channel(l.at(8, 7), 1), 64, 2);
+  EXPECT_EQ(l.at(15, 5), NONE);
+}
+
+TEST(Shading, ADomainThatRunsNowhereIsNotDrawn) {
+  Loaded l(area_page("/S sh", by_place("/Domain [0 0 0 1]")));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_SHADING), 1u);
+}

@@ -15,7 +15,9 @@
 
 #include "shading.h"
 
+#include <ghoti.io/image/image.h>
 #include <ghoti.io/pdf-scene/function.h>
+#include <ghoti.io/shape-scene/image.h>
 
 #include <string.h>
 
@@ -75,15 +77,14 @@ static bool numbers(GPDF_Doc * doc, const GPDF_Object * array, size_t count,
   return true;
 }
 
-/* The color at `t`, which runs from 0 to 1 along the axis. */
-static bool color_at(Sampler * sampler, double t, double * rgb) {
-  double in = sampler->low + t * (sampler->high - sampler->low);
+/* The color the function has at `in`. */
+static bool color_of(Sampler * sampler, const double * in, double * rgb) {
   double values[GPDFSCENE_MOST_COMPONENTS] = {0};
   gpdfscene_Paint_Kind kind = GPDFSCENE_PAINT_UNKNOWN;
   gpdfscene_Color_Use use = {0, false};
   size_t i;
   GPDFSCENE_Result result =
-      gpdfscene_function_evaluate(sampler->function, &in, values);
+      gpdfscene_function_evaluate(sampler->function, in, values);
   if (result == GPDFSCENE_OK) {
     gpdfscene_space_clamp(sampler->space, values);
     result = gpdfscene_colors_convert(sampler->colors, sampler->space,
@@ -102,6 +103,12 @@ static bool color_at(Sampler * sampler, double t, double * rgb) {
     rgb[i] = rgb[i] > 0 ? (rgb[i] < 1 ? rgb[i] : 1) : 0;
   }
   return true;
+}
+
+/* The color at `t`, which runs from 0 to 1 along the axis. */
+static bool color_at(Sampler * sampler, double t, double * rgb) {
+  const double in = sampler->low + t * (sampler->high - sampler->low);
+  return color_of(sampler, &in, rgb);
 }
 
 static void add_stop(Sampler * sampler, double offset, const double * rgb) {
@@ -170,30 +177,104 @@ static void sample(Sampler * sampler) {
   }
 }
 
+/* A function-based shading's colors, one sample to the middle of each cell of
+ * its domain, the first row at the domain's lowest y. */
+static void sample_area(Sampler * sampler, GSHSCENE_Store * store) {
+  const GIMG_Pixel_Format rgba = GIMG_PIXEL_RGBA8;
+  const double * domain = sampler->out->domain;
+  const uint32_t side = GPDFSCENE_SHADING_SAMPLES;
+  GSHSCENE_Image_Params params;
+  GIMG_Raster * raster = NULL;
+  GSHSCENE_Result made;
+  uint32_t x, y;
+
+  if (gimg_raster_create(side, side, &rgba, GIMG_RASTER_OWNED, NULL, 0,
+          &raster) != GIMG_OK) {
+    sampler->result = GPDFSCENE_ERR_OOM;
+    sampler->nothing = true;
+    return;
+  }
+  for (y = 0; y < side && !sampler->nothing; y++) {
+    uint8_t * row = (uint8_t *)gimg_raster_pixels(raster) +
+        gimg_raster_stride_bytes(raster) * y;
+    for (x = 0; x < side && !sampler->nothing; x++) {
+      const double in[2] = {
+          domain[0] + (x + 0.5) / side * (domain[1] - domain[0]),
+          domain[2] + (y + 0.5) / side * (domain[3] - domain[2])};
+      double rgb[3];
+      size_t i;
+      if (!color_of(sampler, in, rgb)) {
+        break;
+      }
+      for (i = 0; i < 3; i++) {
+        row[4 * x + i] = (uint8_t)(rgb[i] * 255 + 0.5);
+      }
+      row[4 * x + 3] = 255;
+    }
+  }
+  if (!sampler->nothing) {
+    memset(&params, 0, sizeof params);
+    made = gshscene_store_intern_image_take(
+        store, raster, &params, &sampler->out->image);
+    if (made == GSHSCENE_OK) {
+      return;
+    }
+    sampler->out->image = NULL;
+    sampler->result = made == GSHSCENE_ERR_OOM ? GPDFSCENE_ERR_OOM
+        : made == GSHSCENE_ERR_LIMIT ? GPDFSCENE_ERR_LIMIT
+                                     : GPDFSCENE_OK;
+    sampler->nothing = true;
+  }
+  gimg_raster_destroy(raster);
+}
+
 static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
     const GPDF_Object * object, gpdfscene_Colors * colors,
-    const GPDF_Object * resources, int intent, gpdfscene_Shading * out,
-    bool * drawn) {
+    const GPDF_Object * resources, int intent, GSHSCENE_Store * store,
+    gpdfscene_Shading * out, bool * drawn) {
   const GPDF_Object * value = NULL;
   GPDFSCENE_Function * function = NULL;
   Sampler sampler = {allocator, NULL, colors, NULL, resources, intent, 0, 1,
       out, 0, false, GPDFSCENE_OK};
   double domain[2] = {0, 1};
+  bool area;
   double type = 0;
   size_t i;
   GPDFSCENE_Result result = entry(doc, object, "ShadingType", &value);
 
   *drawn = false;
   (void)gpdf_object_number(value, &type);
-  if (result != GPDFSCENE_OK || (type != 2 && type != 3)) {
+  area = type == 1;
+  if (result != GPDFSCENE_OK || (type != 2 && type != 3 && !(area && store))) {
     return result;
   }
   out->radial = type == 3;
-  result = entry(doc, object, "Coords", &value);
-  if (result != GPDFSCENE_OK ||
-      !numbers(doc, value, out->radial ? 6 : 4, out->coords, &result) ||
-      (out->radial && (out->coords[2] < 0 || out->coords[5] < 0))) {
-    return result;
+  if (area) {
+    const double unit[4] = {0, 1, 0, 1};
+    const double identity[6] = {1, 0, 0, 1, 0, 0};
+    memcpy(out->domain, unit, sizeof unit);
+    memcpy(out->matrix, identity, sizeof identity);
+    result = entry(doc, object, "Domain", &value);
+    if (result == GPDFSCENE_OK) {
+      (void)numbers(doc, value, 4, out->domain, &result);
+      result = result == GPDFSCENE_OK ? entry(doc, object, "Matrix", &value)
+                                      : result;
+    }
+    if (result == GPDFSCENE_OK) {
+      (void)numbers(doc, value, 6, out->matrix, &result);
+    }
+    if (result != GPDFSCENE_OK || !(out->domain[0] < out->domain[1]) ||
+        !(out->domain[2] < out->domain[3])) {
+      return result;
+    }
+  }
+  else {
+    result = entry(doc, object, "Coords", &value);
+    if (result != GPDFSCENE_OK ||
+        !numbers(doc, value, out->radial ? 6 : 4, out->coords, &result) ||
+        (out->radial && (out->coords[2] < 0 || out->coords[5] < 0))) {
+      return result;
+    }
   }
   result = entry(doc, object, "ColorSpace", &value);
   if (result == GPDFSCENE_OK) {
@@ -203,11 +284,11 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
   if (result != GPDFSCENE_OK || !sampler.space) {
     return result;
   }
-  result = entry(doc, object, "Domain", &value);
+  result = area ? result : entry(doc, object, "Domain", &value);
   if (result != GPDFSCENE_OK) {
     return result;
   }
-  if (numbers(doc, value, 2, domain, &result)) {
+  if (!area && numbers(doc, value, 2, domain, &result)) {
     sampler.low = domain[0];
     sampler.high = domain[1];
   }
@@ -257,11 +338,16 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
   if (result != GPDFSCENE_OK) {
     return result;
   }
-  if (gpdfscene_function_inputs(function) == 1 &&
+  if (gpdfscene_function_inputs(function) == (area ? 2u : 1u) &&
       gpdfscene_function_outputs(function) ==
           gpdfscene_space_components(sampler.space)) {
     sampler.function = function;
-    sample(&sampler);
+    if (area) {
+      sample_area(&sampler, store);
+    }
+    else {
+      sample(&sampler);
+    }
     *drawn = !sampler.nothing;
   }
   gpdfscene_function_free(function);
@@ -271,7 +357,7 @@ static GPDFSCENE_Result read(GPDF_Doc * doc, const GPDF_Allocator * allocator,
 GPDFSCENE_Result gpdfscene_shading_load(GPDF_Doc * doc,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     gpdfscene_Colors * colors, const GPDF_Object * resources, int intent,
-    gpdfscene_Shading ** out) {
+    GSHSCENE_Store * store, gpdfscene_Shading ** out) {
   gpdfscene_Shading * shading =
       allocator->calloc_fn(allocator->ctx, 1, sizeof *shading);
   bool drawn = false;
@@ -281,8 +367,8 @@ GPDFSCENE_Result gpdfscene_shading_load(GPDF_Doc * doc,
   if (!shading) {
     return GPDFSCENE_ERR_OOM;
   }
-  result = read(
-      doc, allocator, object, colors, resources, intent, shading, &drawn);
+  result = read(doc, allocator, object, colors, resources, intent, store,
+      shading, &drawn);
   if (result == GPDFSCENE_OK && drawn) {
     *out = shading;
   }
@@ -295,6 +381,7 @@ GPDFSCENE_Result gpdfscene_shading_load(GPDF_Doc * doc,
 void gpdfscene_shading_free(
     const GPDF_Allocator * allocator, gpdfscene_Shading * shading) {
   if (shading) {
+    gshscene_resource_release(shading->image);
     if (shading->stops) {
       allocator->free_fn(allocator->ctx, shading->stops);
     }

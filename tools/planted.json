@@ -974,8 +974,8 @@
   {
     "id": "substitute-incomplete",
     "file": "render/render.c",
-    "find": "i != GPDFSCENE_SUBSTITUTED_FONT &&\n        i != GPDFSCENE_APPROXIMATED_BLEND_SPACE && report->count[i]) {",
-    "replace": "i != GPDFSCENE_APPROXIMATED_BLEND_SPACE && report->count[i]) {",
+    "find": "i != GPDFSCENE_SUBSTITUTED_FONT &&\n        i != GPDFSCENE_APPROXIMATED_BLEND_SPACE &&\n        i != GPDFSCENE_APPROXIMATED_SHADING && report->count[i]) {",
+    "replace": "i != GPDFSCENE_APPROXIMATED_BLEND_SPACE &&\n        i != GPDFSCENE_APPROXIMATED_SHADING && report->count[i]) {",
     "tests": [
       "testRender"
     ]
@@ -1525,6 +1525,33 @@
     "file": "render/render.c",
     "find": "form->tile = true;",
     "replace": "form->tile = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "area-shading-rows-flipped",
+    "file": "shading/shading.c",
+    "find": "domain[2] + (y + 0.5) / side * (domain[3] - domain[2])",
+    "replace": "domain[3] - (y + 0.5) / side * (domain[3] - domain[2])",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "area-shading-matrix-dropped",
+    "file": "render/render.c",
+    "find": "multiply(domain, (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]}), map);",
+    "replace": "domain, map);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "area-shading-past-domain",
+    "file": "render/render.c",
+    "find": "GSHSCENE_IMAGE_EXTEND_NONE, paint, paints);",
+    "replace": "GSHSCENE_IMAGE_EXTEND_PAD, paint, paints);",
     "tests": [
       "testRender"
     ]

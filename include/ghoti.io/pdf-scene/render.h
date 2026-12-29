@@ -70,6 +70,9 @@ typedef enum {
   /** An annotation to be shown that states no appearance, so nothing is drawn
    * for it. */
   GPDFSCENE_SKIPPED_ANNOTATION,
+  /** A function-based shading, drawn from samples of its function.  Leaves
+   * nothing out. */
+  GPDFSCENE_APPROXIMATED_SHADING,
   GPDFSCENE_FEATURE_COUNT ///< Number of entries; not itself one.
 } GPDFSCENE_Feature;
 

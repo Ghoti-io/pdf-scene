@@ -15,7 +15,8 @@
 
 /**
  * @file
- * Axial and radial shadings (ISO 32000-1 8.7.4) as gradients.
+ * Shadings (ISO 32000-1 8.7.4): axial and radial ones as gradients, a
+ * function-based one as an image of its function's values.
  */
 
 #ifndef GHOTI_IO_GPDFSCENE_SHADING_INTERNAL_H
@@ -31,6 +32,11 @@
 typedef struct gpdfscene_Shading {
   bool radial;
   double coords[6]; ///< `x0 y0 x1 y1`, or `x0 y0 r0 x1 y1 r1`.
+  /** A function-based shading's samples, NULL for the other kinds; then its
+   * `/Domain` and the `/Matrix` that takes that to the shading's space. */
+  const GSHSCENE_Resource * image;
+  double domain[4];
+  double matrix[6];
   bool extend[2];   ///< Whether each end's color continues.
   GSHSCENE_Gradient_Stop * stops; ///< None for one that marks nothing.
   size_t stop_count;
@@ -41,12 +47,16 @@ typedef struct gpdfscene_Shading {
   gpdfscene_Color_Use use;
 } gpdfscene_Shading;
 
+/** The samples of a function-based shading, along each side. */
+#define GPDFSCENE_SHADING_SAMPLES 256
+
 /** Read the shading `object`.  `*out` is NULL for one that is not drawn: a
- * type other than 2 and 3, or one that cannot be read. */
+ * type other than 1 to 3, or one that cannot be read.  A type 1 is sampled
+ * into `store`, and is not drawn where `store` is NULL. */
 GPDFSCENE_Result gpdfscene_shading_load(GPDF_Doc * doc,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     gpdfscene_Colors * colors, const GPDF_Object * resources, int intent,
-    gpdfscene_Shading ** out);
+    GSHSCENE_Store * store, gpdfscene_Shading ** out);
 
 void gpdfscene_shading_free(
     const GPDF_Allocator * allocator, gpdfscene_Shading * shading);

@@ -91,6 +91,8 @@ SAME_CODE(ERR_INTERNAL);
 #define MOST_MARKS 256
 /* The forms of a page are found by their object numbers. */
 #define FORM_BUCKETS 256
+/* Each function-based shading costs some tens of thousands of evaluations. */
+#define MOST_SAMPLED_SHADINGS 64
 /* A matrix as the format writes it: x' = a x + c y + e, y' = b x + d y + f. */
 typedef struct Matrix {
   double a, b, c, d, e, f;
@@ -275,6 +277,7 @@ struct gpdfscene_Interpreter {
   size_t mark_count;
   size_t marks_too_deep;
   size_t hidden; /* Open sequences that hide. */
+  size_t sampled; /* Function-based shadings read. */
 
   size_t boxed;          /* Placeholders with a box so far. */
   bool loose_xobject;    /* A form, or an image, without one. */
@@ -558,6 +561,67 @@ static GPDFSCENE_Result pop_group(
     Interpreter * in, bool opened, GPDFSCENE_Result result);
 
 /* The gradient of `shading`, whose space `map` takes into the item's. */
+/* What every paint of a shading has to report. */
+static void note_shading(
+    Interpreter * in, const gpdfscene_Shading * shading) {
+  in->report.cmyk |= shading->use.cmyk;
+  if (shading->use.cmyk & GPDFSCENE_CMYK_FORMULA) {
+    note(in, GPDFSCENE_APPROXIMATED_CMYK);
+  }
+  if (shading->use.profile_bad) {
+    note(in, GPDFSCENE_APPROXIMATED_PROFILE);
+  }
+}
+
+/* The matrix that takes a sampled shading's pixels to its space, then by
+ * `map`. */
+static Matrix pixels_of(const gpdfscene_Shading * shading, Matrix map) {
+  const double * d = shading->domain;
+  const double * m = shading->matrix;
+  const Matrix domain = {(d[1] - d[0]) / GPDFSCENE_SHADING_SAMPLES, 0, 0,
+      (d[3] - d[2]) / GPDFSCENE_SHADING_SAMPLES, d[0], d[2]};
+  return multiply(
+      multiply(domain, (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]}), map);
+}
+
+/* The sampled shading's image as a paint; `m` takes its pixels to the space of
+ * the item painted. */
+static GPDFSCENE_Result samples_of(Interpreter * in,
+    const gpdfscene_Shading * shading, Matrix m, uint32_t extend,
+    GSHSCENE_Paint * paint, bool * paints) {
+  const double linear[4] = {m.a, m.c, m.b, m.d};
+  const double move[2] = {m.e, m.f};
+  GSHSCENE_Image_Paint placed;
+  GSHSCENE_Result made;
+
+  memset(paint, 0, sizeof *paint);
+  *paints = false;
+  gshscene_image_paint_init(&placed);
+  placed.image = shading->image;
+  placed.extend_x = placed.extend_y = extend;
+  placed.magnify = GSHSCENE_IMAGE_FILTER_LINEAR;
+  placed.minify = GSHSCENE_IMAGE_FILTER_AREA;
+  if (gshgeom_map_from_matrix(2, linear, move, &placed.map) != GSHGEOM_OK) {
+    note(in, GPDFSCENE_SKIPPED_DAMAGE);
+    return GPDFSCENE_OK;
+  }
+  made = gshscene_store_intern_image_paint(
+      in->store, &placed, &paint->resource);
+  if (made == GSHSCENE_ERR_OOM) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (made != GSHSCENE_OK) {
+    note(in, GPDFSCENE_SKIPPED_SHADING);
+    return GPDFSCENE_OK;
+  }
+  note_shading(in, shading);
+  note(in, GPDFSCENE_APPROXIMATED_SHADING);
+  paint->kind = GSHSCENE_PAINT_IMAGE;
+  paint->rgba[3] = 1;
+  *paints = true;
+  return GPDFSCENE_OK;
+}
+
 static GPDFSCENE_Result gradient_of(Interpreter * in,
     const gpdfscene_Shading * shading, Matrix map, GSHSCENE_Paint * paint,
     bool * paints) {
@@ -569,6 +633,10 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
 
   memset(paint, 0, sizeof *paint);
   *paints = false;
+  if (shading->image) {
+    return samples_of(in, shading, pixels_of(shading, map),
+        GSHSCENE_IMAGE_EXTEND_NONE, paint, paints);
+  }
   memset(&gradient, 0, sizeof gradient);
   if (shading->radial) {
     gradient.kind = GSHSCENE_GRADIENT_RADIAL;
@@ -604,13 +672,7 @@ static GPDFSCENE_Result gradient_of(Interpreter * in,
     note(in, GPDFSCENE_SKIPPED_SHADING);
     return GPDFSCENE_OK;
   }
-  in->report.cmyk |= shading->use.cmyk;
-  if (shading->use.cmyk & GPDFSCENE_CMYK_FORMULA) {
-    note(in, GPDFSCENE_APPROXIMATED_CMYK);
-  }
-  if (shading->use.profile_bad) {
-    note(in, GPDFSCENE_APPROXIMATED_PROFILE);
-  }
+  note_shading(in, shading);
   paint->kind = GSHSCENE_PAINT_GRADIENT;
   paint->rgba[3] = 1;
   *paints = true;
@@ -1545,7 +1607,11 @@ static GPDFSCENE_Result shaded(Interpreter * in, const GPDF_Object * object,
     return GPDFSCENE_ERR_OOM;
   }
   result = gpdfscene_shading_load(in->doc, in->allocator, object, in->colors,
-      in->resources, intent, &one->shading);
+      in->resources, intent,
+      in->sampled < MOST_SAMPLED_SHADINGS ? in->store : NULL, &one->shading);
+  if (result == GPDFSCENE_OK && one->shading && one->shading->image) {
+    in->sampled++;
+  }
   if (result != GPDFSCENE_OK) {
     in->allocator->free_fn(in->allocator->ctx, one);
     return result;
@@ -2240,7 +2306,13 @@ static GPDFSCENE_Result paint_shading(
     return GPDFSCENE_OK;
   }
   memcpy(box, in->extent, sizeof box);
-  if (shading->has_box) {
+  if (shading->image && !shading->has_box) {
+    /* The domain's parallelogram, whose edge the path antialiases. */
+    local = pixels_of(shading, space);
+    box[0] = box[1] = 0;
+    box[2] = box[3] = GPDFSCENE_SHADING_SAMPLES;
+  }
+  else if (shading->has_box) {
     memcpy(box, shading->box, sizeof box);
     local = space;
     space = (Matrix){1, 0, 0, 1, 0, 0};
@@ -2272,7 +2344,12 @@ static GPDFSCENE_Result paint_shading(
   }
   gshgeom_path_destroy(path);
   memset(&paint, 0, sizeof paint);
-  if (result == GPDFSCENE_OK) {
+  if (result == GPDFSCENE_OK && shading->image && !shading->has_box) {
+    /* The path is in the samples' own pixels. */
+    result = samples_of(in, shading, (Matrix){1, 0, 0, 1, 0, 0},
+        GSHSCENE_IMAGE_EXTEND_PAD, &paint, &paints);
+  }
+  else if (result == GPDFSCENE_OK) {
     result = gradient_of(in, shading, space, &paint, &paints);
   }
   if (result == GPDFSCENE_OK && resource && paints) {
@@ -4058,7 +4135,8 @@ bool gpdfscene_report_complete(const GPDFSCENE_Page_Report * report) {
     if (i != GPDFSCENE_APPROXIMATED_CMYK &&
         i != GPDFSCENE_APPROXIMATED_PROFILE &&
         i != GPDFSCENE_SUBSTITUTED_FONT &&
-        i != GPDFSCENE_APPROXIMATED_BLEND_SPACE && report->count[i]) {
+        i != GPDFSCENE_APPROXIMATED_BLEND_SPACE &&
+        i != GPDFSCENE_APPROXIMATED_SHADING && report->count[i]) {
       return false;
     }
   }
