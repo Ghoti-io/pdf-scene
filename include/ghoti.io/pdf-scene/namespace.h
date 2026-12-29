@@ -37,9 +37,15 @@
 /// @cond HIDDEN_SYMBOLS
 
 /* Public types. */
+#define GPDFSCENE_Feature GHOTIIO_PDF_SCENE(GPDFSCENE_Feature)
+#define GPDFSCENE_Page_Report GHOTIIO_PDF_SCENE(GPDFSCENE_Page_Report)
 #define GPDFSCENE_Result GHOTIIO_PDF_SCENE(GPDFSCENE_Result)
 
 /* Public functions. */
+#define gpdfscene_feature_string GHOTIIO_PDF_SCENE(gpdfscene_feature_string)
+#define gpdfscene_report_complete GHOTIIO_PDF_SCENE(gpdfscene_report_complete)
+#define gpdfscene_page_size GHOTIIO_PDF_SCENE(gpdfscene_page_size)
+#define gpdfscene_operator_at GHOTIIO_PDF_SCENE(gpdfscene_operator_at)
 #define gpdfscene_render_page GHOTIIO_PDF_SCENE(gpdfscene_render_page)
 #define gpdfscene_result_string GHOTIIO_PDF_SCENE(gpdfscene_result_string)
 #define gpdfscene_version_number GHOTIIO_PDF_SCENE(gpdfscene_version_number)

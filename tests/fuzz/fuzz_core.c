@@ -25,6 +25,8 @@
  * rendered.
  */
 
+#include <string.h>
+#include <stdio.h>
 #include <ghoti.io/pdf-scene/pdf-scene.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-scene/list.h>
@@ -39,25 +41,29 @@ static int saw_page;
 int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 int gpdfscene_fuzz_unreached(void);
 
-int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
+/* Draw the first page of a document held in memory.  Whatever the outcome, the
+ * list must close, every clip having been popped. */
+static void drawn(const uint8_t * data, size_t size) {
   GPDF_Source * source = NULL;
   GPDF_Doc * doc = NULL;
   GSHSCENE_Store * store = NULL;
   GSHSCENE_List * list = NULL;
   if (gpdf_source_create_memory(NULL, data, size, &source) != GPDF_OK) {
-    return 0;
+    return;
   }
   if (gpdf_doc_load(NULL, source, NULL, &doc) != GPDF_OK) {
     saw_unopened = 1;
   }
   else if (gshscene_store_create(NULL, NULL, &store) == GSHSCENE_OK &&
       gshscene_list_create(NULL, NULL, store, &list) == GSHSCENE_OK) {
-    GPDFSCENE_Result result = gpdfscene_render_page(doc, 0, list);
-    if (result == GPDFSCENE_OK || gshscene_list_count(list) != 0) {
-      abort();
-    }
-    if (result == GPDFSCENE_ERR_UNSUPPORTED) {
+    GPDFSCENE_Page_Report report;
+    GPDFSCENE_Result result =
+        gpdfscene_render_page(doc, 0, store, list, NULL, &report);
+    if (result == GPDFSCENE_OK) {
       saw_page = 1;
+      if (gshscene_list_close(list) != GSHSCENE_OK) {
+        abort();
+      }
     }
     else {
       saw_no_page = 1;
@@ -67,6 +73,52 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   gshscene_store_destroy(store);
   gpdf_doc_free(doc);
   gpdf_source_destroy(source);
+}
+
+/* The same bytes as the content of a page, under the states the wrapper
+ * names. */
+static void content(const uint8_t * data, size_t size) {
+  static const char * const parts[] = {
+      "<</Type /Catalog /Pages 2 0 R>>",
+      "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+      "<</Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R "
+      "/Resources <</ExtGState <</A <</LW 3 /LC 1 /D [[2 1] 0] /ca 0.5>>>>>>>>"};
+  size_t capacity = size + 1024;
+  size_t offsets[4];
+  size_t length;
+  char * file = malloc(capacity);
+  if (!file) {
+    return;
+  }
+  length = (size_t)snprintf(file, capacity, "%%PDF-1.7\n");
+  for (int i = 0; i < 3; i++) {
+    offsets[i] = length;
+    length += (size_t)snprintf(file + length, capacity - length,
+        "%d 0 obj %s endobj\n", i + 1, parts[i]);
+  }
+  offsets[3] = length;
+  length += (size_t)snprintf(file + length, capacity - length,
+      "4 0 obj <</Length %zu>>\nstream\n", size);
+  memcpy(file + length, data, size);
+  length += size;
+  size_t at = length + (size_t)snprintf(file + length, capacity - length,
+      "\nendstream endobj\n");
+  length = at;
+  length += (size_t)snprintf(file + length, capacity - length,
+      "xref\n0 5\n0000000000 65535 f \n");
+  for (int i = 0; i < 4; i++) {
+    length += (size_t)snprintf(
+        file + length, capacity - length, "%010zu 00000 n \n", offsets[i]);
+  }
+  length += (size_t)snprintf(file + length, capacity - length,
+      "trailer <</Size 5 /Root 1 0 R>>\nstartxref\n%zu\n%%%%EOF\n", at);
+  drawn((const uint8_t *)file, length);
+  free(file);
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
+  drawn(data, size);
+  content(data, size);
   return 0;
 }
 

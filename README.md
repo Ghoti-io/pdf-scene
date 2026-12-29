@@ -1,7 +1,9 @@
 # Ghoti.io PDF Scene
 
-**This library cannot draw a page yet.** It builds and installs, and answers
-every page it is asked to draw with "unsupported".
+**This library draws only part of a page so far.** It draws paths: lines,
+curves, fills, strokes and clipping, in gray, RGB and CMYK. Text, images,
+forms, shadings and other color spaces are left out, and counted for the
+caller.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF
 pages. It is written in C17, works from C++, and is part of the
@@ -10,8 +12,7 @@ files is the job of [PDF](https://github.com/Ghoti-io/pdf).
 
 ## What's planned
 
-- Drawing a page into a [Shape Scene](https://github.com/Ghoti-io/shape-scene)
-  display list, and extracting its text.
+- The rest of what a page holds, and extracting its text.
 - Writing display lists into PDF files.
 - Making the appearance of annotations and form fields.
 
@@ -25,8 +26,13 @@ The library has not had its first release, so all of this can still change.
   [`core.h`](include/ghoti.io/pdf-scene/core.h).
 - Result codes and their text: `gpdfscene_result_string()` in
   [`core.h`](include/ghoti.io/pdf-scene/core.h).
-- The page entry point, `gpdfscene_render_page()` in
-  [`render.h`](include/ghoti.io/pdf-scene/render.h), which refuses every page.
+- Drawing a page, `gpdfscene_render_page()` in
+  [`render.h`](include/ghoti.io/pdf-scene/render.h). It appends to a
+  [Shape Scene](https://github.com/Ghoti-io/shape-scene) display list and
+  fills in a report of what it left out; `gpdfscene_report_complete()` says
+  whether that was nothing. `gpdfscene_page_size()` gives the page's size.
+- The [operator list](documentation/operators.md): what is done with each
+  content stream operator.
 
 This program prints the version:
 
@@ -64,8 +70,10 @@ sh libs/pdf-scene/tools/corpus/fetch.sh
 make -C libs/pdf-scene test PREFIX="$PWD/.local"
 ```
 
-`make score` prints how many of the files' pages the library draws. Today it is
-none. `make help` lists everything else.
+`make score` prints how many of the files' pages the library draws with
+nothing left out. `make pixels` draws those pages, and `make pixels-check`
+compares them with PDFium's drawing, in a container built from PDF's
+`tools/oracle/containers`. `make help` lists everything else.
 
 ## License
 

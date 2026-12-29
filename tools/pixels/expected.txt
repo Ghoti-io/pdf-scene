@@ -1,0 +1,6 @@
+# Pages that draw unlike PDFium: file name, page from 0, and why.
+no-area.pdf	0	A diagonal line of no area: whole pixels here, weighed ones there.
+issue4260_reduced.pdf	0	Lines of no area: PDFium weighs them where they fall between pixels.
+perf_paths_clips.pdf	0	Curved clip edges are anti-aliased differently.
+vertical.pdf	1	Hairlines at the page's edges are weighed differently.
+vertical.pdf	2	Hairlines at the page's edges are weighed differently.

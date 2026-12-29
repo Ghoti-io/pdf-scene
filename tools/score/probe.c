@@ -44,7 +44,8 @@ static GPDF_Result read_at(void * context, uint64_t offset, void * buffer,
   return ferror(file) ? GPDF_ERR_IO : GPDF_OK;
 }
 
-/* A page is rendered when the call succeeds; anything else is a refusal. */
+/* A page is rendered when nothing on it was left out; anything else is a
+ * refusal. */
 static int count(GPDF_Doc * doc, GSHSCENE_Store * store) {
   size_t pages = 0;
   size_t rendered = 0;
@@ -56,7 +57,10 @@ static int count(GPDF_Doc * doc, GSHSCENE_Store * store) {
     if (gshscene_list_create(NULL, NULL, store, &list) != GSHSCENE_OK) {
       return 2;
     }
-    if (gpdfscene_render_page(doc, i, list) == GPDFSCENE_OK) {
+    GPDFSCENE_Page_Report report;
+    if (gpdfscene_render_page(doc, i, store, list, NULL, &report) ==
+            GPDFSCENE_OK &&
+        gpdfscene_report_complete(&report)) {
       rendered++;
     }
     gshscene_list_destroy(list);

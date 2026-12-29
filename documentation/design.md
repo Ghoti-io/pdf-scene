@@ -35,7 +35,25 @@ The document itself (opening, saving, encrypting, signing) is PDF's job.
 | `math` | numbers that convert to the same bits on every host |
 | `cutil` | allocator and containers |
 
-Only `pdf` and `shape-scene` are used so far.
+`pdf`, `shape-scene`, `shape-geometry` and `cutil` are used so far. The tests
+also link `shape-cpu`, to look at the pixels of what was drawn.
+
+## Drawing a page
+
+A page is drawn into the caller's display list in the units of the page as it
+is shown: points times `/UserUnit`, after `/Rotate`, with the crop box's top
+left corner at the origin and y downward. The page is clipped to the crop box.
+The list is left open, so a caller may add to it.
+
+What cannot be drawn is counted by kind in the report and the drawing goes
+on: a page with text still has its lines and fills. A page is *drawn* for the
+score only when every count is zero. CMYK is converted by the arithmetic of
+ISO 32000-1 10.3.5, which is not how a calibrated reader shows it, and is
+counted as approximated.
+
+A filled subpath that encloses no area is drawn as a line one device pixel
+wide, not anti-aliased (8.5.3.3 and 10.6.4). Rules in tables are often drawn
+this way. A stroke of width 0 is one device pixel too.
 
 ## Testing
 
@@ -51,3 +69,12 @@ drawn. A refused page stays in the denominator. The files are fetched by
 
 Other PDF software is used as an oracle for its behavior only. No source of
 another implementation is read or ported.
+
+`make pixels-check` draws every page nothing is left out of, at two pixels to
+a point, and compares it with PDFium's drawing without annotations. A pixel
+differs when nothing within one pixel of it in the other drawing is within 64
+of 255 in each channel, and a page differs when more than 0.2% of its pixels
+do. The pages that differ are listed with reasons in
+`tools/pixels/expected.txt`. Where an operator is given more operands than
+it takes, the last ones are used, as the notation reads and Poppler does;
+PDFium and MuPDF take the first.

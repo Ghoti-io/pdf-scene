@@ -20,35 +20,134 @@
  {
   "id": "render-null-list",
   "file": "render/render.c",
-  "find": "!doc || !list",
-  "replace": "!doc",
+  "find": "!doc || !store || !list",
+  "replace": "!doc || !store",
   "tests": [
    "testRender"
   ]
  },
  {
-  "id": "render-past-the-last-page",
+  "id": "render-matrix-order",
   "file": "render/render.c",
-  "find": "  if (result != GPDF_OK) {",
-  "replace": "  if (result != GPDF_OK && result != GPDF_ERR_INVALID) {",
+  "find": "multiply((Matrix){p[0], p[1], p[2], p[3], p[4], p[5]}, state->ctm)",
+  "replace": "multiply(state->ctm, (Matrix){p[0], p[1], p[2], p[3], p[4], p[5]})",
   "tests": [
    "testRender"
   ]
  },
  {
-  "id": "render-reading-error-lost",
+  "id": "render-q-keeps-clips",
   "file": "render/render.c",
-  "find": "    return from_pdf(result);",
-  "replace": "    return GPDFSCENE_ERR_INVALID;",
+  "find": "      result = pop_clips(in);\n      in->depth--;",
+  "replace": "      in->depth--;",
   "tests": [
    "testRender"
   ]
  },
  {
-  "id": "render-claims-success",
+  "id": "render-clip-before-fill",
   "file": "render/render.c",
-  "find": "  return GPDFSCENE_ERR_UNSUPPORTED;\n}",
-  "replace": "  return GPDFSCENE_OK;\n}",
+  "find": "  if (result == GPDFSCENE_OK && resource && rule >= 0) {",
+  "replace": "  if (result == GPDFSCENE_OK && resource && rule >= 0 && clip < 0) {",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-empty-clip-ignored",
+  "file": "render/render.c",
+  "find": "      result = clip_everything(in);\n",
+  "replace": "      result = GPDFSCENE_OK;\n",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-hairline-nothing",
+  "file": "render/render.c",
+  "find": "  if (state->width == 0) {",
+  "replace": "  if (state->width < 0) {",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-rotation-90",
+  "file": "render/render.c",
+  "find": "m = (Matrix){0, u, u, 0, -box->bottom * u, -box->left * u};",
+  "replace": "m = (Matrix){0, u, u, 0, 0, 0};\n    m.a = 1;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-compatibility",
+  "file": "render/render.c",
+  "find": "      if (!in->compatibility) {",
+  "replace": "      if (in->compatibility >= 0) {",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-transparency-silent",
+  "file": "render/render.c",
+  "find": "  if (transparent) {",
+  "replace": "  if (!transparent) {",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-even-odd",
+  "file": "render/render.c",
+  "find": "result = end_path(in, GSHGEOM_FILL_EVEN_ODD, false);",
+  "replace": "result = end_path(in, GSHGEOM_FILL_NONZERO, false);",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-deep-q",
+  "file": "render/render.c",
+  "find": "    if (in->too_deep) {\n      in->too_deep--;\n    }\n    else if",
+  "replace": "    if",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-extra-operands",
+  "file": "render/render.c",
+  "find": "  op->operands += op->count - need;\n",
+  "replace": "\n",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-thin-fill-lost",
+  "file": "render/render.c",
+  "find": "result = fill_thin(in, &map);",
+  "replace": "result = GPDFSCENE_OK;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-moved-point-painted",
+  "file": "render/render.c",
+  "find": "(s->points > 1 || (s->points == 1 && s->closed))",
+  "replace": "(s->points >= 1)",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "render-every-shape-thin",
+  "file": "render/render.c",
+  "find": "    s->flat = false;\n    return;",
+  "replace": "    return;",
   "tests": [
    "testRender"
   ]

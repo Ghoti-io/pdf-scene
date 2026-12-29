@@ -228,6 +228,13 @@ DEP_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cfl
 DEP_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(DEP_PCS) 2>/dev/null)
 INCLUDE += $(DEP_CFLAGS)
 
+# What the tests alone link, to draw what the library lists: a sink is no edge
+# of the library (check-edges), so these go to no compile or link of it.
+TEST_ONLY_DEPS := shape-cpu
+TEST_ONLY_PCS := $(foreach d,$(TEST_ONLY_DEPS),ghoti.io-$(d)$(BRANCH))
+TEST_DEP_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags $(TEST_ONLY_PCS) 2>/dev/null)
+TEST_DEP_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(TEST_ONLY_PCS) 2>/dev/null)
+
 SOURCES := $(shell find src -type f -name '*.c')
 LIBOBJECTS := $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(SOURCES))
 
@@ -329,11 +336,11 @@ endif
 
 $(OBJ_DIR)/tests/%.o: tests/%.cpp $(FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(INCLUDE) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDE) $(TEST_DEP_CFLAGS) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
 
 $(OBJ_DIR)/tests/%.o: tests/unit/%.cpp $(FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(INCLUDE) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDE) $(TEST_DEP_CFLAGS) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
 
 define test-executable-rule
 TEST_OBJ_$1 := $(OBJ_DIR)/tests/$(basename $(notdir $1)).o
@@ -341,7 +348,7 @@ TEST_OBJ_$1 := $(OBJ_DIR)/tests/$(basename $(notdir $1)).o
 $(APP_DIR)/$2$(EXE_EXTENSION): $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) \
 		$(APP_DIR)/$(STATIC_TARGET) | $(APP_DIR)/$(TARGET)
 	@mkdir -p $$(@D)
-	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $(SELF_LIBRARY) $(DEP_LIBS) $(TESTFLAGS)
+	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $(SELF_LIBRARY) $(TEST_DEP_LIBS) $(DEP_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -357,7 +364,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: check-no-io score check-score
 .PHONY: run-examples
 .PHONY: check-fp-contract check-edges check-libm check-no-x87 check-gates libver-gen
-.PHONY: check-planted test-tsan
+.PHONY: check-planted test-tsan pixels pixels-check
 .PHONY: check-sanitizer-build
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
@@ -452,8 +459,8 @@ check-no-x87: $(APP_DIR)/$(STATIC_TARGET) ## Fail if an x86 object holds an x87 
 check-planted: $(LIBOBJECTS) $(TEST_EXECUTABLES) ## Fail unless each planted defect fails a test and the control passes
 	@PLANT_CC='$(CC)' PLANT_CFLAGS='$(LIB_CFLAGS) $(INCLUDE)' \
 	 PLANT_PROBE_CFLAGS='$(CFLAGS) $(INCLUDE)' PLANT_PROBE_LIBS='$(LDFLAGS) $(DEP_LIBS)' \
-	 PLANT_CXX='$(CXX) $(CXXFLAGS)' PLANT_CXX_INCLUDE='$(INCLUDE) -Itests' \
-	 PLANT_LDFLAGS='$(LDFLAGS) $(DEP_LIBS) $(TESTFLAGS)' \
+	 PLANT_CXX='$(CXX) $(CXXFLAGS)' PLANT_CXX_INCLUDE='$(INCLUDE) $(TEST_DEP_CFLAGS) -Itests' \
+	 PLANT_LDFLAGS='$(LDFLAGS) $(TEST_DEP_LIBS) $(DEP_LIBS) $(TESTFLAGS)' \
 	 PLANT_TESTS='$(TEST_NAMES)' PLANT_APP_DIR='$(APP_DIR)' PLANT_OBJ_DIR='$(OBJ_DIR)' \
 	 PLANT_LD_PATH='$(TEST_LD_PATH)' PLANT_WORK='$(BUILD_DIR)/planted' PLANT_JOBS='$(PLANT_JOBS)' \
 	 python3 tools/check-planted.py
@@ -484,6 +491,29 @@ score: $(SCORE_PROBE) ## Score the pinned corpora and print the table
 
 check-score: $(SCORE_PROBE) ## Fail unless the corpus score is complete and as committed (and the scorer is seen to fail)
 	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(PYTHON) tools/score/check-score.py --probe $(SCORE_PROBE) --manifests tools/corpus --corpus $(CORPUS_DIR) --expected tools/score/expected.txt
+
+PIXELS_DIR := build/pixels
+PIXELS_DRAW := $(APP_DIR)/pixels/draw$(EXE_EXTENSION)
+# The engine that runs the pinned PDFium, and what else it is run with.
+ORACLE_ENGINE ?= podman
+ORACLE_RUN_FLAGS ?=
+PIXELS_IMAGE ?= localhost/ghoti-pdf-oracle-peers:p0
+
+$(PIXELS_DRAW): tools/pixels/draw.c $(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INCLUDE) $(TEST_DEP_CFLAGS) -o $@ $< $(LDFLAGS) $(SELF_LIBRARY) $(TEST_DEP_LIBS) $(DEP_LIBS)
+
+pixels: $(PIXELS_DRAW) ## Draw the corpus pages nothing is left out of, for pixels-check
+	@rm -rf $(PIXELS_DIR) && mkdir -p $(PIXELS_DIR)
+	@$(PYTHON) tools/pixels/pages.py $(PIXELS_DIR)/made
+	@{ find $(CURDIR)/$(PIXELS_DIR)/made -type f -name '*.pdf'; \
+	   find $(abspath $(CORPUS_DIR)) -type f -name '*.pdf'; } | LC_ALL=C sort > $(PIXELS_DIR)/list
+	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(PIXELS_DRAW) $(PIXELS_DIR) $(PIXELS_DIR)/list
+
+pixels-check: ## Compare what `make pixels` drew with PDFium
+	$(ORACLE_ENGINE) run --rm --init --network=none $(ORACLE_RUN_FLAGS) -v "$(CURDIR):$(CURDIR):z" \
+		-v "$(abspath $(CORPUS_DIR)):$(abspath $(CORPUS_DIR)):z" -w "$(CURDIR)" $(PIXELS_IMAGE) \
+		python3 -I tools/pixels/compare.py $(PIXELS_DIR) tools/pixels/expected.txt
 
 PYTHON ?= python3
 
@@ -667,18 +697,18 @@ $(ASAN_OBJ_DIR)/tests/support/%.o: tests/support/%.c $(ASAN_FLAGS_STAMP) | $(LIB
 
 $(ASAN_OBJ_DIR)/tests/%.o: tests/%.cpp $(ASAN_FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
-	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) $(TEST_DEP_CFLAGS) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
 
 $(ASAN_OBJ_DIR)/tests/%.o: tests/unit/%.cpp $(ASAN_FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
-	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) $(TEST_DEP_CFLAGS) -Itests -c $< -MMD -MP -MF $(@:.o=.d) -o $@
 
 define asan-test-executable-rule
 ASAN_TEST_OBJ_$1 := $(ASAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
 
 $(ASAN_APP_DIR)/$2$(EXE_EXTENSION): $$(ASAN_TEST_OBJ_$1) $(ASAN_TEST_SUPPORT_OBJ) $(ASAN_ARCHIVE)
 	@mkdir -p $$(@D)
-	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_TEST_SUPPORT_OBJ) $(ASAN_LDFLAGS) $(ASAN_SELF_LIBRARY) $(DEP_LIBS) $(TESTFLAGS)
+	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_TEST_SUPPORT_OBJ) $(ASAN_LDFLAGS) $(ASAN_SELF_LIBRARY) $(TEST_DEP_LIBS) $(DEP_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -881,10 +911,10 @@ help: ## Display this help
 
 $(FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(CC) $(CXX) $(LIB_CFLAGS) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) $(INCLUDE) $(SELF_LIBRARY) $(DEP_LIBS) $(AS_NEEDED) $(TESTFLAGS) $(TEST_LDFLAGS) $(OS_SPECIFIC_LIBRARY_NAME_FLAG)' > $@.new
+	@printf '%s\n' '$(CC) $(CXX) $(LIB_CFLAGS) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) $(INCLUDE) $(SELF_LIBRARY) $(DEP_LIBS) $(TEST_DEP_CFLAGS) $(TEST_DEP_LIBS) $(AS_NEEDED) $(TESTFLAGS) $(TEST_LDFLAGS) $(OS_SPECIFIC_LIBRARY_NAME_FLAG)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 $(ASAN_FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(ASAN_SELF_LIBRARY) $(DEP_LIBS) $(TESTFLAGS)' > $@.new
+	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(ASAN_SELF_LIBRARY) $(DEP_LIBS) $(TEST_DEP_CFLAGS) $(TEST_DEP_LIBS) $(TESTFLAGS)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@

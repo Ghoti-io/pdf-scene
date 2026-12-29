@@ -1,0 +1,79 @@
+# Content operators
+
+Every operator of a content stream (ISO 32000-1 Annex A), and what
+`gpdfscene_render_page()` does with it. A test holds this table to the one in
+the source.
+
+| Operator | What is done |
+| --- | --- |
+| `q` | Saved. |
+| `Q` | Restored, with the clips made since. |
+| `cm` | Applied. |
+| `w` | Applied; 0 is a hairline. |
+| `J` | Applied. |
+| `j` | Applied. |
+| `M` | Applied. |
+| `d` | Applied. |
+| `ri` | Ignored: it chooses how a color is converted. |
+| `i` | Ignored: a tolerance for flattening. |
+| `gs` | Line width, cap, join, miter limit and dashes applied; transparency reported. |
+| `m` | Drawn. |
+| `l` | Drawn. |
+| `c` | Drawn. |
+| `v` | Drawn. |
+| `y` | Drawn. |
+| `h` | Drawn. |
+| `re` | Drawn. |
+| `S` | Drawn. |
+| `s` | Drawn. |
+| `f` | Drawn. |
+| `F` | Drawn, as `f`. |
+| `f*` | Drawn. |
+| `B` | Drawn. |
+| `B*` | Drawn. |
+| `b` | Drawn. |
+| `b*` | Drawn. |
+| `n` | The path ended without painting. |
+| `W` | Clipped. |
+| `W*` | Clipped. |
+| `g` | Applied. |
+| `G` | Applied. |
+| `rg` | Applied. |
+| `RG` | Applied. |
+| `k` | Applied, by the simple formula. |
+| `K` | Applied, by the simple formula. |
+| `cs` | The device spaces; painting in any other is reported. |
+| `CS` | The device spaces; painting in any other is reported. |
+| `sc` | Applied in a device space. |
+| `SC` | Applied in a device space. |
+| `scn` | Applied in a device space. |
+| `SCN` | Applied in a device space. |
+| `BT` | Ignored: text is not drawn. |
+| `ET` | Ignored: text is not drawn. |
+| `Tc` | Text state, which only text uses: ignored. |
+| `Tw` | Text state, which only text uses: ignored. |
+| `Tz` | Text state, which only text uses: ignored. |
+| `TL` | Text state, which only text uses: ignored. |
+| `Tf` | Text state, which only text uses: ignored. |
+| `Tr` | Text state, which only text uses: ignored. |
+| `Ts` | Text state, which only text uses: ignored. |
+| `Td` | Text state, which only text uses: ignored. |
+| `TD` | Text state, which only text uses: ignored. |
+| `Tm` | Text state, which only text uses: ignored. |
+| `T*` | Text state, which only text uses: ignored. |
+| `Tj` | Not drawn: reported. |
+| `'` | Not drawn: reported. |
+| `"` | Not drawn: reported. |
+| `TJ` | Not drawn: reported. |
+| `d0` | A glyph's metrics, outside a page's content: ignored. |
+| `d1` | A glyph's metrics, outside a page's content: ignored. |
+| `Do` | Not drawn: reported. |
+| `BI` | Not drawn: reported. |
+| `sh` | Not drawn: reported. |
+| `MP` | Ignored: marks a point. |
+| `DP` | Ignored: marks a point. |
+| `BMC` | Ignored: marks a sequence. |
+| `BDC` | Ignored; optional content is drawn and reported. |
+| `EMC` | Ignored. |
+| `BX` | Operators not in this table are passed over in silence. |
+| `EX` | Ends `BX`. |

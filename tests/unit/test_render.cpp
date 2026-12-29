@@ -21,85 +21,551 @@
 /**
  * @file
  *
- * The page entry point: what it refuses, and that a refused page draws nothing.
+ * The page entry point, judged by the pixels the list draws.
  */
 
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf/page.h>
+#include <ghoti.io/shape-cpu/shape-cpu.h>
 #include <ghoti.io/shape-scene/list.h>
+#include <ghoti.io/shape-scene/report.h>
 #include <ghoti.io/shape-scene/resource.h>
+#include <ghoti.io/shape-scene/sink.h>
 
 #include <gtest/gtest.h>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <vector>
+
+#include "../../src/render/operators.h"
 
 namespace {
 
+using std::string;
+
+/** A one-page file.  `page` adds entries to the page's dictionary. */
+string file(const string & content, const string & page = "",
+    const string & box = "[0 0 20 10]") {
+  const std::vector<string> objects = {"<</Type /Catalog /Pages 2 0 R>>",
+      "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+      "<</Type /Page /Parent 2 0 R /MediaBox " + box +
+          " /Contents 4 0 R " + page + ">>",
+      "<</Length " + std::to_string(content.size()) + ">>\nstream\n" +
+          content + "\nendstream"};
+  string out = "%PDF-1.7\n";
+  std::vector<size_t> offsets;
+  for (size_t i = 0; i < objects.size(); i++) {
+    offsets.push_back(out.size());
+    out += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const size_t at = out.size();
+  out += "xref\n0 5\n0000000000 65535 f \n";
+  for (size_t offset : offsets) {
+    char line[32];
+    snprintf(line, sizeof line, "%010zu 00000 n \n", offset);
+    out += line;
+  }
+  return out + "trailer\n<</Size 5 /Root 1 0 R>>\nstartxref\n" +
+      std::to_string(at) + "\n%%EOF\n";
+}
+
 struct Loaded {
-  std::string bytes;
+  string bytes;
   GPDF_Source * source = nullptr;
   GPDF_Doc * doc = nullptr;
   GSHSCENE_Store * store = nullptr;
   GSHSCENE_List * list = nullptr;
+  GPDFSCENE_Page_Report report = {};
+  GIMG_Raster * raster = nullptr;
+  int width = 0;
 
-  explicit Loaded(
-      const std::string & file, const GPDF_Limits * limits = nullptr)
-      : bytes(file) {
+  explicit Loaded(const string & text, const GPDF_Limits * limits = nullptr,
+      const GSHSCENE_Limits * scene = nullptr)
+      : bytes(text) {
     GPDF_LoadOptions options = {};
     options.limits = limits;
     EXPECT_EQ(gpdf_source_create_memory(
                   nullptr, bytes.data(), bytes.size(), &source),
         GPDF_OK);
     EXPECT_EQ(gpdf_doc_load(nullptr, source, &options, &doc), GPDF_OK);
-    EXPECT_EQ(gshscene_store_create(nullptr, nullptr, &store), GSHSCENE_OK);
-    EXPECT_EQ(
-        gshscene_list_create(nullptr, nullptr, store, &list), GSHSCENE_OK);
+    EXPECT_EQ(gshscene_store_create(nullptr, scene, &store), GSHSCENE_OK);
+    EXPECT_EQ(gshscene_list_create(nullptr, scene, store, &list), GSHSCENE_OK);
   }
   ~Loaded() {
+    gimg_raster_destroy(raster);
     gshscene_list_destroy(list);
     gshscene_store_destroy(store);
     gpdf_doc_free(doc);
     gpdf_source_destroy(source);
   }
+
+  GPDFSCENE_Result render(const GPDF_Allocator * allocator = nullptr) {
+    return gpdfscene_render_page(doc, 0, store, list, allocator, &report);
+  }
+
+  /** Render, close the list and draw it, one pixel to a point. */
+  void draw() {
+    double w = 0, h = 0;
+    ASSERT_EQ(render(), GPDFSCENE_OK);
+    ASSERT_EQ(gshscene_list_close(list), GSHSCENE_OK);
+    ASSERT_EQ(gpdfscene_page_size(doc, 0, &w, &h), GPDFSCENE_OK);
+    width = static_cast<int>(w);
+    GIMG_Pixel_Format format = GIMG_PIXEL_RGBA8;
+    ASSERT_EQ(gimg_raster_create(width, static_cast<int>(h), &format,
+                  GIMG_RASTER_OWNED, nullptr, 0, &raster),
+        GIMG_OK);
+    GSHSCENE_Sink * sink = nullptr;
+    GSHSCENE_Report * drawn = nullptr;
+    ASSERT_EQ(gshcpu_sink_create(nullptr, nullptr, nullptr, &sink), GSHCPU_OK);
+    ASSERT_EQ(gshscene_report_create(nullptr, nullptr, &drawn), GSHSCENE_OK);
+    GSHSCENE_Target target = {};
+    target.kind = GSHSCENE_TARGET_RASTER;
+    target.surface = raster;
+    GSHSCENE_Render_Request request = {};
+    request.list = list;
+    request.target = &target;
+    request.report = drawn;
+    EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_OK);
+    gshscene_report_destroy(drawn);
+    gshscene_sink_destroy(sink);
+  }
+
+  /** The pixel at (x, y) as `rrggbbaa`. */
+  string at(int x, int y) const {
+    const uint8_t * p =
+        static_cast<const uint8_t *>(gimg_raster_pixels_const(raster)) +
+        gimg_raster_stride_bytes(raster) * y + 4 * x;
+    char out[9];
+    snprintf(out, sizeof out, "%02x%02x%02x%02x", p[0], p[1], p[2], p[3]);
+    return out;
+  }
+
+  uint32_t count(GPDFSCENE_Feature feature) const {
+    return report.count[feature];
+  }
 };
 
-const char * ONE_PAGE = "%PDF-1.7\n"
-    "1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj\n"
-    "2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj\n"
-    "3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]>> endobj\n"
-    "trailer <</Root 1 0 R>>\n%%EOF\n";
+const char * const BLACK = "000000ff";
+const char * const RED = "ff0000ff";
+const char * const BLUE = "0000ffff";
+const char * const NONE = "00000000";
 
 } // namespace
 
-TEST(Render, APageThatExistsIsNotDrawnYet) {
-  Loaded l(ONE_PAGE);
-  EXPECT_EQ(gpdfscene_render_page(l.doc, 0, l.list), GPDFSCENE_ERR_UNSUPPORTED);
-  EXPECT_EQ(gshscene_list_count(l.list), 0u);
+TEST(Render, APathIsFilledWithItsColorAndYPointsUp) {
+  Loaded l(file("1 0 0 rg 0 0 10 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+  EXPECT_EQ(l.at(2, 2), NONE);
+  EXPECT_EQ(l.at(15, 7), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Render, APageStartsBlack) {
+  Loaded l(file("0 0 20 10 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(10, 5), BLACK);
+}
+
+TEST(Render, TheMatrixAppliesAndQRestoresIt) {
+  Loaded l(file("q 1 0 0 1 10 0 cm 0 0 5 10 re f Q 0 0 5 10 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(12, 5), BLACK);
+  EXPECT_EQ(l.at(2, 5), BLACK);
+  EXPECT_EQ(l.at(7, 5), NONE);
+}
+
+TEST(Render, MatricesComposeInTheFormatsOrder) {
+  /* Scale first as written, then move in the scaled space: the move is
+   * doubled. */
+  Loaded l(file("2 0 0 2 0 0 cm 1 0 0 1 5 0 cm 0 0 2 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(11, 5), BLACK);
+  EXPECT_EQ(l.at(6, 5), NONE);
+}
+
+TEST(Render, AStrokeHasItsWidthColorAndMatrix) {
+  Loaded l(file("0 0 1 RG 2 w 0 5 m 20 5 l S"));
+  l.draw();
+  EXPECT_EQ(l.at(10, 4), BLUE);
+  EXPECT_EQ(l.at(10, 5), BLUE);
+  EXPECT_EQ(l.at(10, 2), NONE);
+  EXPECT_EQ(l.at(10, 7), NONE);
+
+  /* The pen is scaled with the user space. */
+  Loaded scaled(file("1 0 0 3 0 0 cm 2 w 0 2 m 20 2 l S"));
+  scaled.draw();
+  EXPECT_EQ(scaled.at(10, 1), BLACK);
+  EXPECT_EQ(scaled.at(10, 6), BLACK);
+}
+
+TEST(Render, AZeroWidthIsAHairline) {
+  Loaded l(file("0 w 0 4.5 m 20 4.5 l S"));
+  l.draw();
+  EXPECT_EQ(l.at(10, 5), BLACK);
+  EXPECT_EQ(l.at(10, 3), NONE);
+}
+
+TEST(Render, DashesAreOnAndOff) {
+  Loaded l(file("4 w [5] 0 d 0 5 m 20 5 l S"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), BLACK);
+  EXPECT_EQ(l.at(7, 5), NONE);
+  EXPECT_EQ(l.at(12, 5), BLACK);
+}
+
+TEST(Render, AnExternalStateSetsTheStroke) {
+  Loaded l(file("/A gs 0 5 m 20 5 l S",
+      "/Resources <</ExtGState <</A <</LW 4 /D [[5 5] 0]>>>>>>"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 4), BLACK);
+  EXPECT_EQ(l.at(7, 4), NONE);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Render, TransparencyIsReported) {
+  for (const char * entry :
+      {"/ca 0.5", "/CA 0", "/BM /Multiply", "/SMask <</S /Alpha>>"}) {
+    Loaded l(file("/A gs",
+        "/Resources <</ExtGState <</A <<" + string(entry) + ">>>>>>"));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK);
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_GRAPHICS_STATE), 1u) << entry;
+  }
+  Loaded opaque(file("/A gs",
+      "/Resources <</ExtGState <</A <</ca 1 /BM /Normal /SMask /None>>>>>>"));
+  ASSERT_EQ(opaque.render(), GPDFSCENE_OK);
+  EXPECT_TRUE(gpdfscene_report_complete(&opaque.report));
+}
+
+TEST(Render, EvenOddLeavesTheHole) {
+  Loaded l(file("0 0 20 10 re 5 2 10 6 re f*"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), BLACK);
+  EXPECT_EQ(l.at(10, 5), NONE);
+  Loaded winding(file("0 0 20 10 re 5 2 10 6 re f"));
+  winding.draw();
+  EXPECT_EQ(winding.at(10, 5), BLACK);
+}
+
+TEST(Render, AFilledShapeWithNoAreaIsAHairline) {
+  /* A rectangle of no height, one of no width, a line, a flat curve and a
+   * closed point, each filled. */
+  for (const char * shape : {"2 4.5 16 0 re f", "10.5 0 0 10 re f",
+           "2 4.5 m 18 4.5 l f", "2 4.5 m 6 4.5 9 4.5 18 4.5 c f*",
+           "10.5 4.5 m h f", "0 0 m 2 4.5 m 18 4.5 l h 3 3 m f"}) {
+    Loaded l(file("1 0 0 rg " + string(shape)));
+    l.draw();
+    EXPECT_EQ(l.at(10, 5), RED) << shape;
+    EXPECT_EQ(l.at(10, 2) == RED, string(shape) == "10.5 0 0 10 re f") << shape;
+  }
+  /* A point moved to is not painted, nor a flat path only clipped with. */
+  Loaded point(file("10.5 4.5 m f"));
+  point.draw();
+  EXPECT_EQ(point.at(10, 5), NONE);
+  /* A shape with area gets no line of its own around it. */
+  Loaded solid(file("0 0 m 20 0 l 10 5 l f"));
+  solid.draw();
+  EXPECT_EQ(gshscene_list_count(solid.list), 3u);
+}
+
+TEST(Render, AClipHoldsUntilQ) {
+  Loaded l(file("q 0 0 10 10 re W n 0 0 20 5 re f Q 0 5 20 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK);
+  EXPECT_EQ(l.at(15, 7), NONE);
+  EXPECT_EQ(l.at(15, 2), BLACK);
+}
+
+TEST(Render, AClipIsTakenAfterTheFill) {
+  Loaded l(file("0 0 10 10 re W f 0 0 20 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 2), BLACK);
+  EXPECT_EQ(l.at(15, 7), NONE);
+}
+
+TEST(Render, AnEmptyClipPathLeavesNothing) {
+  Loaded l(file("W n 0 0 20 10 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(10, 5), NONE);
+  /* So does one under a matrix that flattens it. */
+  Loaded flat(file("q 0 0 0 0 0 0 cm 0 0 9 9 re W n 1 0 0 1 0 0 cm "
+                   "0 0 20 10 re f Q 0 0 5 5 re f"));
+  flat.draw();
+  EXPECT_EQ(flat.at(10, 2), NONE);
+  EXPECT_EQ(flat.at(2, 7), BLACK);
+}
+
+TEST(Render, TheCropBoxIsThePage) {
+  Loaded l(file("0 0 100 100 re f", "/CropBox [10 10 30 20]", "[0 0 100 100]"));
+  double w = 0, h = 0;
+  ASSERT_EQ(gpdfscene_page_size(l.doc, 0, &w, &h), GPDFSCENE_OK);
+  EXPECT_EQ(w, 20);
+  EXPECT_EQ(h, 10);
+  l.draw();
+  EXPECT_EQ(l.at(19, 9), BLACK);
+}
+
+TEST(Render, ARotatedPageTurnsClockwise) {
+  /* A mark at the bottom left of the unturned page. */
+  const string mark = "0 0 4 2 re f";
+  struct Case {
+    const char * rotate;
+    int x, y;
+  };
+  for (const Case & c : {Case{"0", 1, 9}, Case{"90", 1, 1}, Case{"180", 18, 1},
+           Case{"270", 8, 18}}) {
+    Loaded l(file(mark, "/Rotate " + string(c.rotate)));
+    l.draw();
+    EXPECT_EQ(l.at(c.x, c.y), BLACK) << c.rotate;
+    double w = 0, h = 0;
+    ASSERT_EQ(gpdfscene_page_size(l.doc, 0, &w, &h), GPDFSCENE_OK);
+    EXPECT_EQ(w, string(c.rotate) == "90" || string(c.rotate) == "270" ? 10 : 20);
+  }
+}
+
+TEST(Render, TheUserUnitScalesThePage) {
+  Loaded l(file("0 0 5 5 re f", "/UserUnit 2"));
+  l.draw();
+  EXPECT_EQ(l.width, 40);
+  EXPECT_EQ(l.at(9, 19), BLACK);
+}
+
+TEST(Render, CurvesAndTheirShortForms) {
+  /* Each bulges over the middle. */
+  for (const char * curve : {"0 0 m 0 13 20 13 20 0 c f",
+           "0 0 m 0 13 20 0 v f", "0 0 m 0 13 20 0 y f"}) {
+    Loaded l(file(curve));
+    l.draw();
+    int black = 0;
+    for (int x = 0; x < 20; x++) {
+      black += l.at(x, 7) == BLACK;
+    }
+    EXPECT_GT(black, 0) << curve;
+    EXPECT_TRUE(gpdfscene_report_complete(&l.report)) << curve;
+  }
+}
+
+TEST(Render, ASegmentAfterCloseStartsWhereTheSubpathDid) {
+  Loaded l(file("0 0 m 10 0 l 10 5 l h 0 10 l 5 10 l f"));
+  l.draw();
+  /* From (0, 0): the triangle (0, 0) (0, 10) (5, 10). */
+  EXPECT_EQ(l.at(1, 2), BLACK);
+  EXPECT_EQ(l.at(15, 1), NONE);
+  Loaded twice(file("0 0 m 10 0 l 10 5 l h h 0 10 l 5 10 l f"));
+  twice.draw();
+  EXPECT_EQ(twice.at(1, 2), BLACK);
+  EXPECT_TRUE(gpdfscene_report_complete(&twice.report));
+}
+
+TEST(Render, CmykIsApproximatedAndSaidSo) {
+  Loaded l(file("0 1 1 0 k 0 0 20 10 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(10, 5), RED);
+  EXPECT_EQ(l.count(GPDFSCENE_APPROXIMATED_CMYK), 1u);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Render, TheDeviceSpacesByName) {
+  Loaded l(file("/DeviceRGB cs 1 0 0 sc 0 0 10 10 re f "
+                "/DeviceGray cs 0 0 0 0 re f /DeviceCMYK cs 10 0 10 10 re f "
+                "/DeviceRGB CS 0 0 1 SCN 4 w 0 5 m 20 5 l S"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 1), RED);
+  EXPECT_EQ(l.at(15, 1), BLACK);
+  EXPECT_EQ(l.at(10, 5), BLUE);
+}
+
+TEST(Render, AnUnknownSpaceIsNotPainted) {
+  Loaded l(file("/Sp cs 0.5 sc 0 0 20 10 re f 0 g 0 0 5 5 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(10, 2), NONE);
+  EXPECT_EQ(l.at(2, 7), BLACK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_COLOR), 1u);
+  EXPECT_FALSE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Render, WhatIsNotDrawnIsCounted) {
+  struct Case {
+    const char * content;
+    GPDFSCENE_Feature feature;
+  };
+  for (const Case & c : {Case{"BT (a) Tj ET", GPDFSCENE_SKIPPED_TEXT},
+           Case{"/X Do", GPDFSCENE_SKIPPED_XOBJECT},
+           Case{"BI /W 1 /H 1 /CS /G ID a EI", GPDFSCENE_SKIPPED_IMAGE},
+           Case{"/S sh", GPDFSCENE_SKIPPED_SHADING},
+           Case{"/OC /x BDC EMC", GPDFSCENE_SKIPPED_OPTIONAL},
+           Case{"zz", GPDFSCENE_SKIPPED_OPERATOR},
+           Case{"Q", GPDFSCENE_SKIPPED_DAMAGE},
+           Case{"1 m", GPDFSCENE_SKIPPED_DAMAGE},
+           Case{"(a) w", GPDFSCENE_SKIPPED_DAMAGE},
+           Case{"1 1 l", GPDFSCENE_SKIPPED_DAMAGE},
+           Case{"-1 w", GPDFSCENE_SKIPPED_DAMAGE},
+           Case{"7 J", GPDFSCENE_SKIPPED_DAMAGE},
+           Case{"[-1] 0 d", GPDFSCENE_SKIPPED_DAMAGE}}) {
+    Loaded l(file(c.content));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK) << c.content;
+    EXPECT_EQ(l.count(c.feature), 1u) << c.content;
+    EXPECT_FALSE(gpdfscene_report_complete(&l.report)) << c.content;
+  }
+  Loaded compatible(file("BX zz EX"));
+  ASSERT_EQ(compatible.render(), GPDFSCENE_OK);
+  EXPECT_TRUE(gpdfscene_report_complete(&compatible.report));
+}
+
+TEST(Render, ExtraOperandsGiveTheLastOnes) {
+  Loaded l(file("9 9 0 0 10 10 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(2, 2), BLACK);
+}
+
+TEST(Render, QPastTheMostKeptStillBalances) {
+  string content = "1 0 0 rg ";
+  for (int i = 0; i < 300; i++) {
+    content += "q ";
+  }
+  for (int i = 0; i < 300; i++) {
+    content += "Q ";
+  }
+  Loaded l(file(content + "0 0 20 10 re f"));
+  l.draw();
+  EXPECT_EQ(l.at(10, 5), RED);
+
+  /* A state set at the deepest level kept survives the levels past it. */
+  string deep;
+  for (int i = 0; i < 255; i++) {
+    deep += "q ";
+  }
+  Loaded kept(file(deep + "1 0 0 rg q q Q Q 0 0 20 10 re f"));
+  kept.draw();
+  EXPECT_EQ(kept.at(10, 5), RED);
+}
+
+TEST(Render, ClipsLeftOpenArePopped) {
+  Loaded l(file("q 0 0 5 5 re W n q 0 0 3 3 re W n"));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(gshscene_list_close(l.list), GSHSCENE_OK);
+}
+
+TEST(Render, AListAtItsLimitStopsThePage) {
+  GSHSCENE_Limits limits;
+  gshscene_limits_default(&limits);
+  limits.max_list_items = 3;
+  Loaded l(file("0 0 1 1 re f 0 0 2 2 re f 0 0 3 3 re f 0 0 4 4 re f"), nullptr,
+      &limits);
+  EXPECT_EQ(l.render(), GPDFSCENE_ERR_LIMIT);
+}
+
+TEST(Render, EveryAllocationOfItsOwnMayFail) {
+  struct Failing {
+    size_t left = 0;
+    size_t live = 0;
+    bool failed = false;
+    bool may() {
+      if (!left) {
+        failed = true;
+        return false;
+      }
+      left--;
+      return true;
+    }
+  };
+  for (size_t n = 0;; n++) {
+    Failing f;
+    f.left = n;
+    GPDF_Allocator a = {};
+    a.ctx = &f;
+    a.malloc_fn = [](void * c, size_t size) -> void * {
+      Failing * f = static_cast<Failing *>(c);
+      return f->may() ? (f->live++, malloc(size ? size : 1)) : nullptr;
+    };
+    a.calloc_fn = [](void * c, size_t count, size_t size) -> void * {
+      Failing * f = static_cast<Failing *>(c);
+      return f->may() ? (f->live++, calloc(count ? count : 1, size ? size : 1))
+                      : nullptr;
+    };
+    a.realloc_fn = [](void * c, void * p, size_t size) -> void * {
+      Failing * f = static_cast<Failing *>(c);
+      if (!f->may()) {
+        return nullptr;
+      }
+      f->live += !p;
+      return realloc(p, size ? size : 1);
+    };
+    a.free_fn = [](void * c, void * p) {
+      static_cast<Failing *>(c)->live -= p != nullptr;
+      free(p);
+    };
+    Loaded l(file("q 1 1 2 2 re W f [1] 0 d S Q BI /W 1 /H 1 /CS /G ID a EI"));
+    const GPDFSCENE_Result result = l.render(&a);
+    EXPECT_EQ(f.live, 0u) << n;
+    if (!f.failed) {
+      EXPECT_EQ(result, GPDFSCENE_OK);
+      break;
+    }
+    EXPECT_EQ(result, GPDFSCENE_ERR_OOM) << n;
+  }
 }
 
 TEST(Render, APagePastTheLastIsInvalid) {
-  Loaded l(ONE_PAGE);
-  EXPECT_EQ(gpdfscene_render_page(l.doc, 1, l.list), GPDFSCENE_ERR_INVALID);
+  Loaded l(file(""));
+  double w = 0, h = 0;
+  EXPECT_EQ(gpdfscene_render_page(
+                l.doc, 1, l.store, l.list, nullptr, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_EQ(gpdfscene_page_size(l.doc, 1, &w, &h), GPDFSCENE_ERR_INVALID);
 }
 
 TEST(Render, NullArgumentsAreInvalid) {
-  Loaded l(ONE_PAGE);
-  EXPECT_EQ(gpdfscene_render_page(nullptr, 0, l.list), GPDFSCENE_ERR_INVALID);
-  EXPECT_EQ(gpdfscene_render_page(l.doc, 0, nullptr), GPDFSCENE_ERR_INVALID);
+  Loaded l(file(""));
+  double w = 0;
+  EXPECT_EQ(gpdfscene_render_page(
+                nullptr, 0, l.store, l.list, nullptr, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_EQ(gpdfscene_render_page(l.doc, 0, nullptr, l.list, nullptr, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_EQ(gpdfscene_render_page(l.doc, 0, l.store, nullptr, nullptr, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_EQ(gpdfscene_page_size(l.doc, 0, &w, nullptr), GPDFSCENE_ERR_INVALID);
+  EXPECT_FALSE(gpdfscene_report_complete(nullptr));
 }
 
-TEST(Render, AReadingErrorIsPassedOn) {
-  // Two pages, loaded with a limit of one.
-  GPDF_Limits limits;
-  gpdf_limits_default(&limits);
-  limits.max_pages = 1;
-  Loaded l("%PDF-1.7\n"
-           "1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj\n"
-           "2 0 obj <</Type /Pages /Kids [3 0 R 4 0 R] /Count 2>> endobj\n"
-           "3 0 obj <</Type /Page /Parent 2 0 R>> endobj\n"
-           "4 0 obj <</Type /Page /Parent 2 0 R>> endobj\n"
-           "trailer <</Root 1 0 R>>\n%%EOF\n",
-      &limits);
-  EXPECT_EQ(gpdfscene_render_page(l.doc, 0, l.list), GPDFSCENE_ERR_LIMIT);
+TEST(Render, AContentThatCannotBeDecodedIsAnError) {
+  Loaded bad("%PDF-1.7\n"
+             "1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj\n"
+             "2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj\n"
+             "3 0 obj <</Type /Page /Parent 2 0 R /Contents 4 0 R>> endobj\n"
+             "4 0 obj <</Length 2 /Filter /Nonsense>>\nstream\nab\nendstream "
+             "endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n");
+  EXPECT_NE(bad.render(), GPDFSCENE_OK);
+}
+
+TEST(Render, EveryFeatureHasAName) {
+  for (int i = 0; i < GPDFSCENE_FEATURE_COUNT; i++) {
+    EXPECT_STRNE(gpdfscene_feature_string(static_cast<GPDFSCENE_Feature>(i)),
+        "unknown");
+  }
+  EXPECT_STREQ(gpdfscene_feature_string(GPDFSCENE_FEATURE_COUNT), "unknown");
+}
+
+TEST(Render, TheDocumentListsEveryOperator) {
+  FILE * f = fopen("documentation/operators.md", "rb");
+  ASSERT_NE(f, nullptr);
+  string text;
+  char buffer[4096];
+  size_t got;
+  while ((got = fread(buffer, 1, sizeof buffer, f)) > 0) {
+    text.append(buffer, got);
+  }
+  fclose(f);
+  string expected;
+  for (size_t i = 0; gpdfscene_operator_at(i); i++) {
+    const gpdfscene_Operator * op = gpdfscene_operator_at(i);
+    expected += "| `" + string(op->name) + "` | " + op->what + " |\n";
+  }
+  const size_t at = text.find("| --- | --- |\n");
+  ASSERT_NE(at, string::npos);
+  EXPECT_EQ(text.substr(at + 14), expected) << "expected table:\n" << expected;
 }
 
 int main(int argc, char ** argv) {
