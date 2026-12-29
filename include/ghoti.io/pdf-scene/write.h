@@ -33,8 +33,8 @@
  * written as the filled outline of the same region.  Conic arcs become cubics
  * within the tolerance.
  *
- * Linear and radial gradients are written as shadings where their ends are
- * padded or left unpainted and their stops opaque, meshes of opaque colors as
+ * Linear and radial gradients with opaque stops are written as shadings,
+ * repeated and reflected ends by copying the color line, meshes of opaque colors as
  * shadings, image paints as images where
  * the outline stays on the image, patterns that repeat both ways as tiling
  * patterns, and soft masks in the graphics state.  Other gradients, image

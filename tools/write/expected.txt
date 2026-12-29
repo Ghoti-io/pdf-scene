@@ -3,3 +3,9 @@
 soft-masks mupdf 370 MuPDF draws a masked group inside a half-opaque masked group at a quarter, not a half as PDFium, Poppler and the list do
 soft-masks poppler 16 Poppler leaves a fringe at the edges of a mask's picture
 patterns poppler 48 Poppler leaves a faint fringe a pixel outside the edges of a tile's cells
+# Gradients that repeat jump from the last color back to the first. A renderer
+# samples a pixel beside that edge on its own side of it, and one along a
+# curved edge more so; with the edges away the pictures match.
+gradients-repeated pdfium 22 the color jump of a repeat, sampled beside the edge
+gradients-repeated mupdf 28 the color jump of a repeat, sampled beside the edge
+gradients-repeated poppler 88 the color jump of a repeat, sampled beside the edge

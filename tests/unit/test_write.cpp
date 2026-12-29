@@ -777,6 +777,62 @@ TEST(Write, GradientsAreShadings) {
   dump("gradients", pdf, draw(s.list));
 }
 
+TEST(Write, GradientsThatRepeatAreCopiedAcrossWhatTheyFill) {
+  Scene s;
+  const std::vector<std::array<double, 4>> three = {
+      {0, 1, 0, 0}, {0.25, 1, 1, 0}, {1, 0, 0, 1}};
+  s.fill(s.box(2, 2, 40, 8),
+      graded(s, axis(14, 0, 22, 0, GSHSCENE_EXTEND_REPEAT,
+                    GSHSCENE_EXTEND_REPEAT),
+          three));
+  s.fill(s.box(2, 12, 40, 8),
+      graded(s, axis(14, 0, 22, 0, GSHSCENE_EXTEND_REFLECT,
+                    GSHSCENE_EXTEND_REFLECT),
+          three));
+  s.fill(s.box(2, 22, 40, 8),
+      graded(s,
+          axis(14, 0, 22, 0, GSHSCENE_EXTEND_PAD, GSHSCENE_EXTEND_REPEAT),
+          three));
+  GSHSCENE_Gradient rings = circles(12, 40, 0, 13, 40, 4);
+  rings.extend_start = rings.extend_end = GSHSCENE_EXTEND_REFLECT;
+  s.fill(s.box(2, 31, 20, 18), graded(s, rings, three));
+  /* A circle that shrinks outward, and the same paint over two regions. */
+  GSHSCENE_Gradient in = circles(34, 40, 6, 34, 40, 2);
+  in.extend_start = in.extend_end = GSHSCENE_EXTEND_REPEAT;
+  const GSHSCENE_Paint inward = graded(s, in, three);
+  s.fill(s.box(24, 31, 20, 8), inward);
+  s.fill(s.box(24, 40, 20, 9), inward);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  /* From a length and a half before the stops to two and a half past. */
+  EXPECT_TRUE(has(pdf, "2.0 0.0 42.0 0.0"));
+  /* Reflected, every other copy of those five runs backward. */
+  EXPECT_TRUE(has(pdf, "0.5 1.0 1.0 0.0 0.0 1.0 1.0 0.0 0.0 1.0 1.0 0.5"));
+  dump("gradients-repeated", pdf, draw(s.list));
+
+  /* Circles side by side, a width in device units, and too many copies. */
+  Scene bad;
+  GSHSCENE_Gradient apart = circles(2, 2, 1, 9, 2, 1);
+  apart.extend_end = GSHSCENE_EXTEND_REPEAT;
+  bad.fill(bad.box(0, 0, 9, 5), graded(bad, apart, three));
+  bad.fill(bad.box(0, 6, 9, 5),
+      graded(bad, axis(0, 0, 0.001, 0, GSHSCENE_EXTEND_PAD,
+                      GSHSCENE_EXTEND_REPEAT),
+          three));
+  bad.stroke(bad.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(2, 20));
+    gshgeom_path_line_to(p, P(40, 20));
+  }), bad.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 3;
+    st.width_space = GSHSCENE_STROKE_WIDTH_DEVICE;
+  }), graded(bad, axis(0, 0, 5, 0, GSHSCENE_EXTEND_REPEAT), three));
+  ASSERT_EQ(gshscene_list_close(bad.list), GSHSCENE_OK);
+  write(bad.list, &refused);
+  EXPECT_EQ(refused, 3u);
+}
+
 TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
   Scene s;
   s.stroke(s.path([](GSHGEOM_Path * p) {
@@ -1277,7 +1333,8 @@ TEST(Write, WhatIsNotWrittenIsReported) {
   stops[1].color = rgba(1, 1, 1);
   gradient.stops = stops;
   gradient.stop_count = 2;
-  gradient.extend_start = gradient.extend_end = GSHSCENE_EXTEND_REPEAT;
+  /* Isolines at a slant are no axial shading. */
+  gradient.d[0] = gradient.d[1] = 1;
   const GSHSCENE_Resource * r = nullptr;
   ASSERT_EQ(
       gshscene_store_intern_gradient(s.store, &gradient, &r), GSHSCENE_OK);

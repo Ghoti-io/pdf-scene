@@ -2185,5 +2185,23 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "write-gradient-repeat-unreached",
+    "find": "    *from = low < 0 ? low : 0;\n",
+    "replace": "    *from = 0;\n",
+    "file": "write/sink.c",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-reflect-not-turned",
+    "find": "      in = 1 - in;\n      past = 1 - past;\n",
+    "replace": "      in = 1 * in;\n",
+    "file": "write/sink.c",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]
