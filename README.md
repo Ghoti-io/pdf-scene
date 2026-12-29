@@ -3,7 +3,7 @@
 **This library handles only part of a page so far.** Reading, it draws paths:
 lines, curves, fills, strokes and clipping, in every color space but patterns,
 forms, layers that are on or off, and text in embedded Type 1, TrueType and
-CFF simple fonts; other text, images and shadings are left out, and counted
+CFF fonts, simple and composite; other text, images and shadings are left out, and counted
 for the caller. Writing, it turns paths, strokes, clips, solid colors and groups
 into PDF; text, gradients, images and patterns are refused, and reported.
 

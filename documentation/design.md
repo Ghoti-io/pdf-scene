@@ -177,8 +177,19 @@ outlines are, when it has a character map. Positions come from the PDF's
 its program's advances. Glyphs are unhinted. A stroked glyph's outline is
 carried into user space, so that the line width is measured there.
 
-Not yet drawn, and reported: fonts that are not embedded, composite and Type 3
-fonts, and any clipping rendering mode (what follows it on the page is lost).
+A composite font's string is cut into codes by its CMap, and each code's CID
+is the glyph: through the program's table of CIDs where it is CID-keyed CFF,
+through `/CIDToGIDMap` where one is given, and as it is otherwise. Widths come
+from `/W` and `/DW`; a vertical CMap moves down the page by `/W2` and `/DW2`.
+The CMaps read are embedded ones and `Identity-H` and `-V`; a code outside
+every codespace passes over as many bytes as the space matching most of its
+leading bytes has, and is CID 0.
+
+A glyph stored out of order in a TrueType program is still read.
+
+Not yet drawn, and reported: fonts that are not embedded, the other predefined
+CMaps, Type 3 fonts, and any clipping rendering mode (what follows it on the
+page is lost).
 
 ## Testing
 

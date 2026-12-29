@@ -1250,7 +1250,7 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   }
   memset(&content, 0, sizeof content);
   content.source = GSHSCENE_GLYPHS_FROM_FONT;
-  content.face = state->font->face;
+  content.face = gpdfscene_font_face(state->font);
   content.size = state->size < 0 ? -state->size : state->size;
   content.hint_mode = GSHSCENE_HINT_NONE;
   content.glyph_count = count;
@@ -1284,12 +1284,13 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
     const GPDF_Object * array) {
   const State * state = &in->states[in->depth];
   const gpdfscene_Font * font = state->font;
+  const bool vertical = font && gpdfscene_font_vertical(font);
   const size_t parts = array ? gpdf_array_count(array) : 1;
   const double size = state->size;
   const double sign = size < 0 ? -1 : 1;
   const bool visible = !in->hidden && state->text_mode != 3;
-  const bool drawable =
-      font && font->face && size != 0 && state->scale != 0;
+  const bool drawable = font && gpdfscene_font_face(font) && size != 0 &&
+      state->scale != 0;
   GSHSCENE_Glyph * glyphs = NULL;
   size_t count = 0;
   size_t room = 0;
@@ -1300,7 +1301,7 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   in->text_clips |= !in->hidden && state->text_mode >= 4;
   /* What a clipping mode shows is not yet clipped to, so what follows it is
    * lost: the page is not complete. */
-  if ((visible && (!font || !font->face)) ||
+  if ((visible && (!font || !gpdfscene_font_face(font))) ||
       (!in->hidden && state->text_mode >= 4)) {
     note(in, GPDFSCENE_SKIPPED_TEXT);
   }
@@ -1320,7 +1321,7 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       part = read == GPDF_OK ? part : NULL;
     }
     if (part && gpdf_object_number(part, &adjust) == GPDF_OK) {
-      at -= adjust / 1000 * size * state->scale;
+      at -= adjust / 1000 * size * (vertical ? 1 : state->scale);
       continue;
     }
     if (!part || gpdf_object_string(part, &bytes, &length) != GPDF_OK) {
@@ -1338,17 +1339,23 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       glyphs = grown;
       room = wanted;
     }
-    for (j = 0; j < length && font; j++) {
-      const uint8_t code = bytes[j];
+    for (j = 0; j < length && font;) {
+      gpdfscene_Code code;
+      double step;
+      gpdfscene_font_next(font, bytes, length, &j, &code);
       if (drawable && visible) {
+        const double along = vertical ? 0 : at;
+        const double down = vertical ? at : 0;
         memset(&glyphs[count], 0, sizeof glyphs[count]);
-        glyphs[count].id = font->glyph[code];
-        glyphs[count].x = sign * at / state->scale;
+        glyphs[count].id = code.glyph;
+        glyphs[count].x = sign * (along + code.x / 1000 * size * state->scale) /
+            state->scale;
+        glyphs[count].y = -sign * (down + code.y / 1000 * size);
         count++;
       }
-      at += (font->width[code] / 1000 * size + state->char_space +
-                (code == ' ' ? state->word_space : 0)) *
-          state->scale;
+      step = code.advance / 1000 * size + state->char_space +
+          (code.spaced ? state->word_space : 0);
+      at += vertical ? step : step * state->scale;
     }
   }
   if (result == GPDFSCENE_OK && count) {
@@ -1359,7 +1366,8 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   if (glyphs) {
     in->allocator->free_fn(in->allocator->ctx, glyphs);
   }
-  in->text = multiply((Matrix){1, 0, 0, 1, at, 0}, in->text);
+  in->text = multiply(
+      (Matrix){1, 0, 0, 1, vertical ? 0 : at, vertical ? at : 0}, in->text);
   return result;
 }
 
@@ -1438,8 +1446,8 @@ static const struct {
     {{"Tw", "n", "Applied."}, OP_WORD_SPACE},
     {{"Tz", "n", "Applied."}, OP_SCALE},
     {{"TL", "n", "Applied."}, OP_LEADING},
-    {{"Tf", "Nn", "An embedded Type 1, TrueType or CFF simple font; text in "
-                  "any other is reported."}, OP_FONT},
+    {{"Tf", "Nn", "An embedded Type 1, TrueType or CFF font, simple or "
+                  "composite; text in any other is reported."}, OP_FONT},
     {{"Tr", "n", "Applied, but for clipping."}, OP_TEXT_MODE},
     {{"Ts", "n", "Applied."}, OP_RISE},
     {{"Td", "nn", "Applied."}, OP_MOVE_TEXT},

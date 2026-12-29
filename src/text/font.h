@@ -20,7 +20,7 @@
 
 /**
  * @file
- * A PDF's simple fonts: which glyph a code is, and how far it moves.
+ * A PDF's fonts: which glyph a code is, and how far it moves.
  */
 
 #ifndef GHOTI_IO_GPDFSCENE_FONT_INTERNAL_H
@@ -33,15 +33,20 @@
 #include <ghoti.io/shape-scene/resource.h>
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /** A font as a page's text uses it. */
-typedef struct gpdfscene_Font {
-  /** The face its glyphs are drawn from, or NULL where it cannot be drawn. */
-  const GSHSCENE_Resource * face;
-  uint32_t glyph[256]; ///< The glyph of each code.
-  double width[256];   ///< How far each code moves, in thousandths of a unit.
-} gpdfscene_Font;
+typedef struct gpdfscene_Font gpdfscene_Font;
+
+/** One code of a string: what it draws, and how it moves. */
+typedef struct gpdfscene_Code {
+  uint32_t glyph;
+  double advance; /**< In thousandths, along the writing direction. */
+  double x;       /**< Where the glyph's origin is from the position, */
+  double y;       /**< in thousandths; (0, 0) for horizontal writing. */
+  bool spaced;    /**< Word space applies: the single byte 32. */
+} gpdfscene_Code;
 
 /**
  * Read the font dictionary `object`.  `*out` is a font even where nothing of
@@ -51,6 +56,16 @@ typedef struct gpdfscene_Font {
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     gpdfscene_Font ** out);
+
+/** The face of the font, or NULL where it cannot be drawn. */
+const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font);
+
+/** Whether the font writes downwards. */
+bool gpdfscene_font_vertical(const gpdfscene_Font * font);
+
+/** Take the code at `*at` of `bytes`, moving past it. */
+void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
+    size_t length, size_t * at, gpdfscene_Code * out);
 
 void gpdfscene_font_destroy(
     const GPDF_Allocator * allocator, gpdfscene_Font * font);

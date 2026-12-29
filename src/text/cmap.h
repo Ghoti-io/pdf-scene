@@ -1,0 +1,70 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io PDF Scene.
+ *
+ * Ghoti.io PDF Scene is free software: you can redistribute it and/or modify it under
+ * the terms of the GNU Lesser General Public License version 3 as published by
+ * the Free Software Foundation.
+ *
+ * Ghoti.io PDF Scene is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ * A CMap: how a composite font's string is cut into codes, and which CID each
+ * code is (ISO 32000-1 9.7.5 and Adobe Technical Note 5099).
+ */
+
+#ifndef GHOTI_IO_GPDFSCENE_CMAP_INTERNAL_H
+#define GHOTI_IO_GPDFSCENE_CMAP_INTERNAL_H
+
+#include <ghoti.io/pdf-scene/macros.h>
+
+#include <ghoti.io/pdf-scene/core.h>
+#include <ghoti.io/pdf/doc.h>
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct gpdfscene_Cmap gpdfscene_Cmap;
+
+/**
+ * Read a font's `/Encoding`: the name of an identity CMap, or a CMap stream.
+ * `*out` is NULL, with success, for a CMap this cannot read: a predefined one
+ * other than the identities, or a damaged one.
+ */
+GPDFSCENE_Result gpdfscene_cmap_load(GPDF_Doc * doc,
+    const GPDF_Allocator * allocator, const GPDF_Object * encoding,
+    gpdfscene_Cmap ** out);
+
+/** Parse a CMap program.  As gpdfscene_cmap_load(). */
+GPDFSCENE_Result gpdfscene_cmap_parse(const GPDF_Allocator * allocator,
+    const uint8_t * data, size_t length, gpdfscene_Cmap ** out);
+
+/**
+ * Take the code at `*at` of `bytes`, moving past it.
+ *
+ * @param at Less than `length`; more on return.
+ * @param width Receives how many bytes the code has.
+ * @return The code's CID; 0 where it has none.
+ */
+uint32_t gpdfscene_cmap_next(const gpdfscene_Cmap * cmap,
+    const uint8_t * bytes, size_t length, size_t * at, unsigned * width);
+
+/** Whether the CMap writes downwards. */
+bool gpdfscene_cmap_vertical(const gpdfscene_Cmap * cmap);
+
+void gpdfscene_cmap_destroy(
+    const GPDF_Allocator * allocator, gpdfscene_Cmap * cmap);
+
+#endif // GHOTI_IO_GPDFSCENE_CMAP_INTERNAL_H

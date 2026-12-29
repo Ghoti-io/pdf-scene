@@ -1450,7 +1450,7 @@ TEST(Text, ClippingTextIsReportedUntilItClips) {
 TEST(Text, TextInAFontNotDrawnIsReportedAndStillTakesItsRoom) {
   const string widths = " /FirstChar 65 /Widths [500]";
   for (const string & font :
-      {string("/Subtype /Type0") + widths, TYPE1 + widths}) {
+      {string("/Subtype /Type3") + widths, TYPE1 + widths}) {
     Loaded l(text_file("BT /F 10 Tf (A) Tj (A) Tj ET", font, "not a font"));
     ASSERT_EQ(l.render(), GPDFSCENE_OK);
     EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 2u) << font;
@@ -1473,6 +1473,198 @@ TEST(Text, AFormDrawnInAnotherFontSizeIsRecordedAgain) {
   l.draw();
   EXPECT_EQ(glyph_at(l, 0), 1);
   EXPECT_EQ(l.at(18, 3), BLACK) << "twice the size the second time";
+}
+
+/* A page that shows text in `/F`, a composite TrueType font whose codes go
+ * through `encoding`; objects 9 and 10 are `nine` and `ten`. */
+string composite_file(const string & content, const string & encoding,
+    const string & descendant = "/DW 500", const string & nine = "null",
+    const string & ten = "null") {
+  const string program = fonts::truetype({});
+  return objects_file(content, "/Resources <</Font <</F 5 0 R>>>>",
+      {"<</Type /Font /Subtype /Type0 /BaseFont /T /Encoding " + encoding +
+              " /DescendantFonts [6 0 R]>>",
+          "<</Type /Font /Subtype /CIDFontType2 /FontDescriptor 7 0 R " +
+              descendant + ">>",
+          "<</Type /FontDescriptor /Flags 4 /FontFile2 8 0 R>>",
+          "<</Length " + std::to_string(program.size()) + ">>\nstream\n" +
+              program + "\nendstream",
+          nine, ten});
+}
+
+string stream_object(const string & data) {
+  return "<</Length " + std::to_string(data.size()) + ">>\nstream\n" + data +
+      "\nendstream";
+}
+
+TEST(Composite, IdentityCodesAreTheGlyphs) {
+  Loaded l(composite_file("BT /F 10 Tf <00010002> Tj ET", "/Identity-H"));
+  l.draw();
+  EXPECT_EQ(glyph_at(l, 0), 1);
+  EXPECT_EQ(glyph_at(l, 5), 2);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Composite, WidthsComeFromBothFormsOfW) {
+  const string w = "/DW 2000 /W [1 [1000] 2 3 500]";
+  Loaded first(composite_file("BT /F 10 Tf <00010002> Tj ET", "/Identity-H",
+      w));
+  first.draw();
+  EXPECT_EQ(glyph_at(first, 10), 2);
+  Loaded second(composite_file("BT /F 10 Tf <00020001> Tj ET", "/Identity-H",
+      w));
+  second.draw();
+  EXPECT_EQ(glyph_at(second, 5), 1);
+  Loaded third(composite_file("BT /F 10 Tf <00030001> Tj ET", "/Identity-H",
+      w));
+  third.draw();
+  EXPECT_EQ(glyph_at(third, 5), 1) << "the run's last CID too";
+  /* A CID the array does not name moves by `/DW`. */
+  Loaded other(composite_file("BT /F 10 Tf <00090001> Tj ET", "/Identity-H",
+      "/DW 1000 /W [1 [2000]]"));
+  other.draw();
+  EXPECT_EQ(glyph_at(other, 10), 1);
+}
+
+TEST(Composite, TheGidMapTurnsCidsIntoGlyphs) {
+  Loaded l(composite_file("BT /F 10 Tf <0001> Tj ET", "/Identity-H",
+      "/CIDToGIDMap 9 0 R", stream_object(string("\0\0\0\3", 4))));
+  l.draw();
+  EXPECT_EQ(glyph_at(l, 0), 3);
+  Loaded past(composite_file("BT /F 10 Tf <0002> Tj ET", "/Identity-H",
+      "/CIDToGIDMap 9 0 R", stream_object(string("\0\0\0\3", 4))));
+  past.draw();
+  EXPECT_EQ(glyph_at(past, 0), 0);
+}
+
+const char * const CMAP =
+    "%!PS-Adobe-3.0 Resource-CMap\n"
+    "/CIDSystemInfo << /Registry (x) /Ordering (y) >> def\n"
+    "2 begincodespacerange <00> <7F> <8040> <FCFC> endcodespacerange\n"
+    "1 beginnotdefrange <00> <1F> 2 endnotdefrange\n"
+    "1 begincidchar <41> 2 endcidchar\n"
+    "2 begincidrange <8140> <8142> 1 <42> <43> 1 endcidrange\n";
+
+TEST(Composite, AnEmbeddedCMapCutsCodesAndGivesCids) {
+  struct Case {
+    const char * text;
+    int first;
+    int second;
+  };
+  for (const Case & c :
+      {Case{"(AB)", 2, 1}, Case{"<8140> Tj <8142>", 1, 3},
+          Case{"(C)", 2, 0}, Case{"<0141>", 2, 2},
+          /* A byte outside every space is one code, of CID 0. */
+          Case{"<FF41>", 0, 2},
+          Case{"<81FF41>", 0, 2},
+          /* A first byte of a space takes that space's length. */
+          Case{"<810041>", 0, 2}}) {
+    Loaded l(composite_file(
+        "BT /F 10 Tf " + string(c.text) + " Tj ET", "9 0 R", "/DW 1000",
+        stream_object(CMAP)));
+    l.draw();
+    EXPECT_EQ(glyph_at(l, 0), c.first) << c.text;
+    EXPECT_EQ(glyph_at(l, 10), c.second) << c.text;
+  }
+}
+
+TEST(Composite, WordSpaceIsForTheSingleByte32) {
+  const string one = stream_object(
+      "1 begincodespacerange <00> <FF> endcodespacerange\n"
+      "2 begincidchar <20> 9 <41> 1 endcidchar\n");
+  Loaded spaced(composite_file("BT /F 10 Tf 5 Tw ( A) Tj ET", "9 0 R",
+      "/DW 500", one));
+  spaced.draw();
+  EXPECT_EQ(glyph_at(spaced, 10), 1);
+  Loaded two(composite_file("BT /F 10 Tf 5 Tw <00200001> Tj ET",
+      "/Identity-H"));
+  two.draw();
+  EXPECT_EQ(glyph_at(two, 5), 1);
+}
+
+TEST(Composite, VerticalWritingPlacesAndMovesDownThePage) {
+  /* The origin is (500, 500) from the position, and CID 1 moves up 500. */
+  for (const char * w2 : {"/W2 [1 [500 500 500]]", "/W2 [1 1 500 500 500]"}) {
+    Loaded l(composite_file("BT /F 10 Tf 5 5 Td <00010001> Tj ET",
+        "/Identity-V", w2));
+    l.draw();
+    EXPECT_EQ(l.at(2, 7), BLACK) << w2;
+    EXPECT_EQ(l.at(2, 2), BLACK) << w2;
+    EXPECT_EQ(l.at(7, 7), NONE) << w2;
+  }
+  /* The next string starts where the last one left off, up the page. */
+  Loaded next(composite_file("BT /F 10 Tf 5 5 Td <0001> Tj <0001> Tj ET",
+      "/Identity-V", "/W2 [1 [500 500 500]]"));
+  next.draw();
+  EXPECT_EQ(next.at(2, 2), BLACK);
+  EXPECT_EQ(next.at(7, 7), NONE);
+  /* A number in `TJ` moves along the writing direction. */
+  Loaded adjusted(composite_file(
+      "BT /F 10 Tf 5 5 Td [<0001> -500 <0001>] TJ ET", "/Identity-V",
+      "/DW2 [500 0]"));
+  adjusted.draw();
+  EXPECT_EQ(adjusted.at(2, 2), BLACK);
+  /* Without `/DW2`, the origin is 880 up and half the width across. */
+  Loaded plain(composite_file("BT /F 10 Tf 5 8.8 Td <0001> Tj ET",
+      "/Identity-V", "/DW 1000"));
+  plain.draw();
+  EXPECT_EQ(plain.at(2, 7), BLACK);
+  EXPECT_EQ(plain.at(2, 4), NONE);
+}
+
+TEST(Composite, ACMapThatCannotBeReadIsReported) {
+  for (const string & encoding :
+      {string("/90ms-RKSJ-H"), string("9 0 R")}) {
+    Loaded l(composite_file("BT /F 10 Tf <0001> Tj ET", encoding, "",
+        stream_object("nothing of a CMap")));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK);
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 1u) << encoding;
+  }
+}
+
+/* Two fonts with the same program share one face in the store, and each must
+ * still find its own glyphs. */
+TEST(Composite, FontsWithTheSameProgramBothDraw) {
+  const string program = fonts::truetype({});
+  const string font =
+      "<</Type /Font /Subtype /Type0 /Encoding /Identity-H "
+      "/DescendantFonts [7 0 R]>>";
+  Loaded l(objects_file(
+      "BT /F 10 Tf <0001> Tj /G 10 Tf 5 0 Td <0002> Tj ET",
+      "/Resources <</Font <</F 5 0 R /G 6 0 R>>>>",
+      {font, font,
+          "<</Type /Font /Subtype /CIDFontType2 /DW 500 "
+          "/FontDescriptor 8 0 R>>",
+          "<</Type /FontDescriptor /FontFile2 9 0 R>>",
+          stream_object(program)}));
+  l.draw();
+  EXPECT_EQ(glyph_at(l, 0), 1);
+  EXPECT_EQ(glyph_at(l, 5), 2);
+}
+
+/* The same for a CID-keyed font, whose glyphs are looked up in the program as
+ * the text is shown. */
+TEST(Composite, ACidKeyedProgramUsedTwiceFindsItsGlyphs) {
+  FILE * f = fopen("tests/data/cff-cid.otf", "rb");
+  ASSERT_NE(f, nullptr);
+  string program(4096, '\0');
+  program.resize(fread(&program[0], 1, program.size(), f));
+  fclose(f);
+  const string font =
+      "<</Type /Font /Subtype /Type0 /Encoding /Identity-H "
+      "/DescendantFonts [7 0 R]>>";
+  Loaded l(objects_file(
+      "BT /F 10 Tf <000B> Tj /G 10 Tf 10 0 Td <0021> Tj ET",
+      "/Resources <</Font <</F 5 0 R /G 6 0 R>>>>",
+      {font, font,
+          "<</Type /Font /Subtype /CIDFontType0 /DW 1000 "
+          "/FontDescriptor 8 0 R>>",
+          "<</Type /FontDescriptor /FontFile3 9 0 R>>",
+          stream_object(program)}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), BLACK) << "CID 11 in the first";
+  EXPECT_EQ(l.at(12, 7), BLACK) << "CID 33 in the second";
+  EXPECT_EQ(l.at(16, 7), NONE) << "not .notdef";
 }
 
 int main(int argc, char ** argv) {

@@ -605,7 +605,7 @@
   {
     "id": "text-word-space-all",
     "file": "render/render.c",
-    "find": "(code == ' ' ? state->word_space : 0)",
+    "find": "(code.spaced ? state->word_space : 0)",
     "replace": "state->word_space",
     "tests": [
       "testRender"
@@ -623,8 +623,8 @@
   {
     "id": "text-scale-twice",
     "file": "render/render.c",
-    "find": "sign * at / state->scale",
-    "replace": "sign * at",
+    "find": "code.x / 1000 * size * state->scale) /\n            state->scale;",
+    "replace": "code.x / 1000 * size * state->scale);",
     "tests": [
       "testRender"
     ]
@@ -742,6 +742,132 @@
     "file": "render/render.c",
     "find": "(!in->hidden && state->text_mode >= 4)) {",
     "replace": "0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cmap-notdef-counts-up",
+    "file": "text/cmap.c",
+    "find": "return found->notdef ? found->cid : found->cid + (code - found->low);",
+    "replace": "return found->cid + (code - found->low);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cmap-space-bytes-ignored",
+    "file": "text/cmap.c",
+    "find": "used = i == n ? n : 0;",
+    "replace": "used = n;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cmap-outside-takes-all",
+    "file": "text/cmap.c",
+    "find": "*width = shortest < left ? shortest : (unsigned)left;",
+    "replace": "*width = (unsigned)left;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cmap-char-as-range",
+    "file": "text/cmap.c",
+    "find": "const bool single = t.text[t.length - 1] == 'r';",
+    "replace": "const bool single = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-w-run-one-only",
+    "file": "text/font.c",
+    "find": "result = add_metrics(allocator, table, m);\n      }\n      i += 2 + size;",
+    "replace": "result = add_metrics(allocator, table,\n            (Metrics){m.first, m.first, {m.value[0], m.value[1], m.value[2]}});\n      }\n      i += 2 + size;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-dw-ignored",
+    "file": "text/font.c",
+    "find": "(void)gpdf_object_number(value, &font->missing);",
+    "replace": "(void)value;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-gidmap-ignored",
+    "file": "text/font.c",
+    "find": "else if (font->gids) {",
+    "replace": "else if (font->gids && cid > 65535) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-vertical-default-origin",
+    "file": "text/font.c",
+    "find": "out->x = -(m ? m->value[1] : across / 2);",
+    "replace": "out->x = -(m ? m->value[1] : 0);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-w2-ignored",
+    "file": "text/font.c",
+    "find": "result = read_metrics(doc, allocator, value, 3, &font->vertical);",
+    "replace": "result = read_metrics(doc, allocator, NULL, 3, &font->vertical);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-space-two-byte",
+    "file": "text/font.c",
+    "find": "out->spaced = size == 1 && bytes[start] == ' ';",
+    "replace": "out->spaced = bytes[start + size - 1] == ' ' || bytes[start] == 0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-vertical-adjust-scaled",
+    "file": "render/render.c",
+    "find": "at -= adjust / 1000 * size * (vertical ? 1 : state->scale);",
+    "replace": "at -= adjust / 1000 * size * (vertical ? 0 : state->scale);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-vertical-moves-across",
+    "file": "render/render.c",
+    "find": "(Matrix){1, 0, 0, 1, vertical ? 0 : at, vertical ? at : 0}, in->text);",
+    "replace": "(Matrix){1, 0, 0, 1, at, 0}, in->text);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cmap-partial-match-ignored",
+    "file": "text/cmap.c",
+    "find": "if (i > most || (i == most && space_->width < shortest)) {",
+    "replace": "if (i == most && space_->width < shortest) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-shared-face-freed",
+    "file": "text/font.c",
+    "find": "  font->scene = scene;\n",
+    "replace": "  gfnt_scene_font_destroy(scene);\n",
     "tests": [
       "testRender"
     ]

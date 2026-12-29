@@ -54,7 +54,7 @@ the source.
 | `Tw` | Applied. |
 | `Tz` | Applied. |
 | `TL` | Applied. |
-| `Tf` | An embedded Type 1, TrueType or CFF simple font; text in any other is reported. |
+| `Tf` | An embedded Type 1, TrueType or CFF font, simple or composite; text in any other is reported. |
 | `Tr` | Applied, but for clipping. |
 | `Ts` | Applied. |
 | `Td` | Applied. |

@@ -20,6 +20,8 @@
 
 #include "font.h"
 
+#include "cmap.h"
+
 #include <ghoti.io/font/blob.h>
 #include <ghoti.io/font/cmap.h>
 #include <ghoti.io/font/face.h>
@@ -29,12 +31,53 @@
 #include <ghoti.io/font/scene.h>
 #include <ghoti.io/pdf/filter.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 /* The longest glyph name kept. */
 #define NAME_SIZE 64
 /* The flag of a font whose characters are not the standard Latin ones. */
 #define SYMBOLIC 4
+
+/* What `/W` or `/W2` states of a run of CIDs: one set of metrics for all of
+ * them (`each` NULL), or one for each. */
+typedef struct Metrics {
+  uint32_t first;
+  uint32_t last;
+  double value[3]; /* The advance; for `/W2` also the origin's x and y. */
+} Metrics;
+
+typedef struct Table {
+  Metrics * items; /* Sorted by first CID. */
+  size_t count;
+  size_t room;
+} Table;
+
+/* The most entries `/W` and `/W2` may give. */
+#define MOST_METRICS 200000
+
+struct gpdfscene_Font {
+  /* The face its glyphs are drawn from, or NULL where it cannot be drawn.
+   * It keeps `program` alive. */
+  const GSHSCENE_Resource * face;
+  /* This font's own hold on its program: two fonts with the same program
+   * share the first one's face resource. */
+  GFNT_SceneFont * scene;
+  const GFNT_Face * program;
+  uint32_t glyph[256]; /* A simple font's glyph of each code, */
+  double width[256];   /* and its width in thousandths. */
+
+  /* A composite font. */
+  gpdfscene_Cmap * cmap;
+  Table widths;   /* `/W`. */
+  Table vertical; /* `/W2`. */
+  double missing; /* `/DW`. */
+  double v_y;     /* `/DW2`: the origin's height, */
+  double v_w;     /* and the advance downwards. */
+  uint8_t * gids; /* `/CIDToGIDMap`, two bytes to a CID, or NULL. */
+  size_t gid_count;
+  bool cid_keyed;
+};
 
 /* What the font dictionary's `/Encoding` states. */
 typedef struct Encoding {
@@ -376,6 +419,8 @@ static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
     made = gfnt_face_load(blob, 0, NULL, NULL, &face, &error);
   }
   if (made == GFNT_OK) {
+    /* Subsetting tools write glyphs out of order, and readers draw them. */
+    gfnt_face_read_unordered_loca(face);
     made = gfnt_scene_font_create_owned(face, blob, &scene, &error);
   }
   if (made != GFNT_OK) {
@@ -384,7 +429,13 @@ static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
     return made == GFNT_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
   }
   made = gfnt_scene_intern_face(scene, store, NULL, &font->face, &error);
-  if (made == GFNT_OK) {
+  font->program = face;
+  font->scene = scene;
+  if (made == GFNT_OK && !encoding) {
+    /* A composite font: its glyphs are found as its text is shown. */
+    (void)gfnt_face_is_cid_keyed(face, &font->cid_keyed, &error);
+  }
+  else if (made == GFNT_OK) {
     memset(&cmaps, 0, sizeof cmaps);
     find_cmaps(face, &cmaps);
     /* A font the dictionary calls TrueType goes through its character maps,
@@ -409,8 +460,270 @@ static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
       }
     }
   }
-  gfnt_scene_font_destroy(scene); /* The face resource keeps it. */
   return made == GFNT_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+}
+
+/* ---- Composite fonts (9.7) ---------------------------------------------- */
+
+static GPDFSCENE_Result add_metrics(
+    const GPDF_Allocator * allocator, Table * table, Metrics entry_) {
+  if (table->count == table->room) {
+    size_t room = table->room ? table->room * 2 : 32;
+    Metrics * grown;
+    if (table->count >= MOST_METRICS) {
+      return GPDFSCENE_OK;
+    }
+    grown = allocator->realloc_fn(
+        allocator->ctx, table->items, room * sizeof *grown);
+    if (!grown) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    table->items = grown;
+    table->room = room;
+  }
+  table->items[table->count++] = entry_;
+  return GPDFSCENE_OK;
+}
+
+static int by_first(const void * a, const void * b) {
+  const Metrics * x = a;
+  const Metrics * y = b;
+  return x->first < y->first ? -1 : x->first > y->first ? 1 : 0;
+}
+
+static bool as_cid(double number, uint32_t * out) {
+  if (!(number >= 0 && number <= 0x7FFFFFFF)) {
+    return false;
+  }
+  *out = (uint32_t)number;
+  return true;
+}
+
+/* `/W` (each value one number) or `/W2` (three): `c [v ...]` gives each CID
+ * from `c` its own, and `first last v` gives a run one. */
+static GPDFSCENE_Result read_metrics(GPDF_Doc * doc,
+    const GPDF_Allocator * allocator, const GPDF_Object * array,
+    unsigned size, Table * table) {
+  const size_t count = gpdf_array_count(array);
+  size_t i = 0;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+
+  while (result == GPDFSCENE_OK && i + 1 < count) {
+    const GPDF_Object * one = NULL;
+    const GPDF_Object * two = NULL;
+    Metrics m = {0, 0, {0, 0, 0}};
+    double number = 0;
+    result = item(doc, array, i, &one);
+    if (result == GPDFSCENE_OK) {
+      result = item(doc, array, i + 1, &two);
+    }
+    if (result != GPDFSCENE_OK ||
+        gpdf_object_number(one, &number) != GPDF_OK ||
+        !as_cid(number, &m.first)) {
+      break;
+    }
+    if (gpdf_object_type(two) == GPDF_OBJECT_ARRAY) {
+      const size_t values = gpdf_array_count(two);
+      size_t v;
+      for (v = 0; result == GPDFSCENE_OK && v + size <= values; v += size) {
+        unsigned k;
+        for (k = 0; result == GPDFSCENE_OK && k < size; k++) {
+          const GPDF_Object * value = NULL;
+          result = item(doc, two, v + k, &value);
+          m.value[k] = 0;
+          (void)gpdf_object_number(value, &m.value[k]);
+        }
+        m.last = m.first;
+        if (result == GPDFSCENE_OK) {
+          result = add_metrics(allocator, table, m);
+        }
+        m.first++;
+      }
+      i += 2;
+    }
+    else {
+      unsigned k;
+      if (gpdf_object_number(two, &number) != GPDF_OK ||
+          !as_cid(number, &m.last) || i + 2 + size > count) {
+        break;
+      }
+      for (k = 0; result == GPDFSCENE_OK && k < size; k++) {
+        const GPDF_Object * value = NULL;
+        result = item(doc, array, i + 2 + k, &value);
+        (void)gpdf_object_number(value, &m.value[k]);
+      }
+      if (result == GPDFSCENE_OK && m.last >= m.first) {
+        result = add_metrics(allocator, table, m);
+      }
+      i += 2 + size;
+    }
+  }
+  if (table->count) {
+    qsort(table->items, table->count, sizeof *table->items, by_first);
+  }
+  return result;
+}
+
+static const Metrics * metrics_of(const Table * table, uint32_t cid) {
+  size_t low = 0;
+  size_t high = table->count;
+  while (low < high) {
+    size_t middle = low + (high - low) / 2;
+    if (table->items[middle].first <= cid) {
+      low = middle + 1;
+    }
+    else {
+      high = middle;
+    }
+  }
+  return low && cid <= table->items[low - 1].last ? &table->items[low - 1]
+                                                  : NULL;
+}
+
+static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
+    const GPDF_Allocator * allocator, const GPDF_Object * object,
+    gpdfscene_Font * font) {
+  static const char * const keys[] = {"FontFile2", "FontFile3", "FontFile"};
+  const GPDF_Object * value = NULL;
+  const GPDF_Object * descendants = NULL;
+  const GPDF_Object * child = NULL;
+  const GPDF_Object * descriptor = NULL;
+  const GPDF_Object * program = NULL;
+  size_t i;
+  GPDFSCENE_Result result = entry(doc, object, "Encoding", &value);
+
+  if (result == GPDFSCENE_OK) {
+    result = gpdfscene_cmap_load(doc, allocator, value, &font->cmap);
+  }
+  if (result != GPDFSCENE_OK || !font->cmap) {
+    return result;
+  }
+  result = entry(doc, object, "DescendantFonts", &descendants);
+  if (result == GPDFSCENE_OK) {
+    result = item(doc, descendants, 0, &child);
+  }
+  font->missing = 1000;
+  font->v_y = 880;
+  font->v_w = -1000;
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "DW", &value);
+    (void)gpdf_object_number(value, &font->missing);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "DW2", &value);
+  }
+  if (result == GPDFSCENE_OK && gpdf_array_count(value) == 2) {
+    const GPDF_Object * number = NULL;
+    result = item(doc, value, 0, &number);
+    (void)gpdf_object_number(number, &font->v_y);
+    if (result == GPDFSCENE_OK) {
+      result = item(doc, value, 1, &number);
+      (void)gpdf_object_number(number, &font->v_w);
+    }
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "W", &value);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = read_metrics(doc, allocator, value, 1, &font->widths);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "W2", &value);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = read_metrics(doc, allocator, value, 3, &font->vertical);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "CIDToGIDMap", &value);
+  }
+  if (result == GPDFSCENE_OK &&
+      gpdf_object_type(value) == GPDF_OBJECT_STREAM) {
+    GPDF_Decoded data;
+    GPDF_Result read = gpdf_doc_stream_decode(doc, value, &data);
+    if (read == GPDF_ERR_OOM) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    if (read == GPDF_OK) {
+      /* No CID past 65535 has a glyph. */
+      size_t length = data.length < 131072 ? data.length : 131072;
+      font->gids = allocator->malloc_fn(allocator->ctx, length + 1);
+      if (font->gids) {
+        memcpy(font->gids, data.data, length);
+        font->gid_count = length / 2;
+      }
+      else {
+        result = GPDFSCENE_ERR_OOM;
+      }
+      gpdf_decoded_clear(&data, gpdf_doc_allocator(doc));
+    }
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "FontDescriptor", &descriptor);
+  }
+  for (i = 0; result == GPDFSCENE_OK && i < 3 &&
+       gpdf_object_type(program) != GPDF_OBJECT_STREAM;
+       i++) {
+    result = entry(doc, descriptor, keys[i], &program);
+  }
+  if (result == GPDFSCENE_OK &&
+      gpdf_object_type(program) == GPDF_OBJECT_STREAM) {
+    result = load_program(
+        doc, store, program, NULL, false, false, true, font);
+  }
+  return result;
+}
+
+const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font) {
+  return font->face;
+}
+
+bool gpdfscene_font_vertical(const gpdfscene_Font * font) {
+  return font->cmap && gpdfscene_cmap_vertical(font->cmap);
+}
+
+void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
+    size_t length, size_t * at, gpdfscene_Code * out) {
+  unsigned size = 1;
+  uint32_t cid;
+  const Metrics * m;
+
+  memset(out, 0, sizeof *out);
+  if (!font->cmap) {
+    const uint8_t code = bytes[(*at)++];
+    out->glyph = font->glyph[code];
+    out->advance = font->width[code];
+    out->spaced = code == ' ';
+    return;
+  }
+  {
+    const size_t start = *at;
+    cid = gpdfscene_cmap_next(font->cmap, bytes, length, at, &size);
+    out->spaced = size == 1 && bytes[start] == ' ';
+  }
+  if (font->cid_keyed) {
+    GFNT_Error error;
+    if (gfnt_face_glyph_for_cid(font->program, cid, &out->glyph, &error) !=
+        GFNT_OK) {
+      out->glyph = 0;
+    }
+  }
+  else if (font->gids) {
+    out->glyph = cid < font->gid_count
+        ? (uint32_t)(font->gids[2 * cid] << 8 | font->gids[2 * cid + 1])
+        : 0;
+  }
+  else {
+    out->glyph = cid;
+  }
+  m = metrics_of(&font->widths, cid);
+  out->advance = m ? m->value[0] : font->missing;
+  if (gpdfscene_cmap_vertical(font->cmap)) {
+    const double across = out->advance;
+    m = metrics_of(&font->vertical, cid);
+    out->advance = m ? m->value[0] : font->v_w;
+    out->x = -(m ? m->value[1] : across / 2);
+    out->y = -(m ? m->value[2] : font->v_y);
+  }
 }
 
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
@@ -434,7 +747,10 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     return GPDFSCENE_ERR_OOM;
   }
   result = entry(doc, object, "Subtype", &subtype);
-  if (result == GPDFSCENE_OK && (is_name(subtype, "Type1") ||
+  if (result == GPDFSCENE_OK && is_name(subtype, "Type0")) {
+    result = load_composite(doc, store, allocator, object, font);
+  }
+  else if (result == GPDFSCENE_OK && (is_name(subtype, "Type1") ||
                                     is_name(subtype, "MMType1") ||
                                     is_name(subtype, "TrueType"))) {
     result = entry(doc, object, "FontDescriptor", &descriptor);
@@ -480,6 +796,17 @@ void gpdfscene_font_destroy(
     const GPDF_Allocator * allocator, gpdfscene_Font * font) {
   if (font) {
     gshscene_resource_release(font->face);
+    gfnt_scene_font_destroy(font->scene);
+    gpdfscene_cmap_destroy(allocator, font->cmap);
+    if (font->widths.items) {
+      allocator->free_fn(allocator->ctx, font->widths.items);
+    }
+    if (font->vertical.items) {
+      allocator->free_fn(allocator->ctx, font->vertical.items);
+    }
+    if (font->gids) {
+      allocator->free_fn(allocator->ctx, font->gids);
+    }
     allocator->free_fn(allocator->ctx, font);
   }
 }
