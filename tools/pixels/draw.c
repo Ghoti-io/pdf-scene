@@ -27,6 +27,7 @@
  * OUT-DIR/pages for each page drawn: N, the page, and the file.
  */
 
+#include <ghoti.io/pdf-scene/appearance.h>
 #include <ghoti.io/pdf-scene/pdf-scene.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-cpu/shape-cpu.h>
@@ -182,6 +183,7 @@ int main(int argc, char * argv[]) {
         gpdf_source_create_callbacks(
             NULL, read_at, file, (uint64_t)size, &source) == GPDF_OK &&
         gpdf_doc_load(NULL, source, NULL, &doc) == GPDF_OK &&
+        ((void)gpdfscene_make_appearances(doc, NULL, NULL), 1) &&
         gpdf_doc_page_count(doc, &count) == GPDF_OK) {
       for (size_t i = 0; i < count && i < MOST_PAGES; i++) {
         snprintf(name, sizeof name, "%s/%zu.ppm", argv[1], drawn);

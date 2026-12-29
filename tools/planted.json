@@ -1330,5 +1330,95 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "appearance-kept-anyway",
+    "file": "appearance/appearance.c",
+    "find": "(button || !replace)",
+    "replace": "(button)",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-need-ignored",
+    "file": "appearance/appearance.c",
+    "find": "maker.options->replace || info.need_appearances",
+    "replace": "maker.options->replace",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-never-on",
+    "file": "appearance/appearance.c",
+    "find": "is_on = chosen(field, on);",
+    "replace": "is_on = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-password-shown",
+    "file": "appearance/appearance.c",
+    "find": "byte = '*';",
+    "replace": "byte = (uint8_t)c;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-turn-ignored",
+    "file": "appearance/appearance.c",
+    "find": "if (look->turn == 90 || look->turn == 270) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-unescaped",
+    "file": "appearance/appearance.c",
+    "find": "if (bytes[i] == '(' || bytes[i] == ')' || bytes[i] == '\\\\') {",
+    "replace": "if (bytes[i] == '\\\\') {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-composite-made",
+    "file": "appearance/appearance.c",
+    "find": "!memcmp(bytes, \"Type0\", 5)",
+    "replace": "0",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-comb-ignored",
+    "file": "appearance/appearance.c",
+    "find": "(field->flags & COMB) &&",
+    "replace": "0 &&",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-choice-export",
+    "file": "appearance/appearance.c",
+    "find": "value = field->options[i].label;",
+    "replace": "(void)value;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-letter-ignored",
+    "file": "appearance/appearance.c",
+    "find": "look->letter ? look->letter : radio ? 'l' : '4'",
+    "replace": "radio ? 'l' : '4'",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

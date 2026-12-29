@@ -37,6 +37,8 @@
 /// @cond HIDDEN_SYMBOLS
 
 /* Public types. */
+#define GPDFSCENE_Appearance_Options GHOTIIO_PDF_SCENE(GPDFSCENE_Appearance_Options)
+#define GPDFSCENE_Appearance_Report GHOTIIO_PDF_SCENE(GPDFSCENE_Appearance_Report)
 #define GPDFSCENE_Feature GHOTIIO_PDF_SCENE(GPDFSCENE_Feature)
 #define GPDFSCENE_Function GHOTIIO_PDF_SCENE(GPDFSCENE_Function)
 #define GPDFSCENE_Page_Report GHOTIIO_PDF_SCENE(GPDFSCENE_Page_Report)
@@ -65,6 +67,7 @@
 #define gpdfw_box GHOTIIO_PDF_SCENE(gpdfw_box)
 #define gpdfw_add_page GHOTIIO_PDF_SCENE(gpdfw_add_page)
 #define gpdfw_sink_create GHOTIIO_PDF_SCENE(gpdfw_sink_create)
+#define gpdfscene_make_appearances GHOTIIO_PDF_SCENE(gpdfscene_make_appearances)
 #define gpdfscene_feature_string GHOTIIO_PDF_SCENE(gpdfscene_feature_string)
 #define gpdfscene_report_complete GHOTIIO_PDF_SCENE(gpdfscene_report_complete)
 #define gpdfscene_page_size GHOTIIO_PDF_SCENE(gpdfscene_page_size)

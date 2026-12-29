@@ -24,9 +24,11 @@
  * The page entry point, judged by the pixels the list draws.
  */
 
+#include <ghoti.io/pdf-scene/appearance.h>
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/color/icc.h>
+#include <ghoti.io/pdf/annotation.h>
 #include <ghoti.io/pdf/layer.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-cpu/shape-cpu.h>
@@ -1910,8 +1912,10 @@ namespace {
 
 /** A page of 20 by 10 whose objects from number 5 are `more`. */
 string file_with(const string & content, const string & resources,
-    const std::vector<string> & more, const string & page = "") {
-  std::vector<string> objects = {"<</Type /Catalog /Pages 2 0 R>>",
+    const std::vector<string> & more, const string & page = "",
+    const string & catalog = "") {
+  std::vector<string> objects = {
+      "<</Type /Catalog /Pages 2 0 R " + catalog + ">>",
       "<</Type /Pages /Kids [3 0 R] /Count 1>>",
       "<</Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Contents 4 0 R " +
           page + " /Resources <<" + resources + ">>>>",
@@ -2467,4 +2471,187 @@ TEST(Images, ColorTransformOverridesTheJpegsOwnMarkers) {
   /* Red, and the Y, Cb and Cr it is coded as. */
   EXPECT_EQ(plain.at(4, 5).substr(0, 2), "fe");
   EXPECT_EQ(stored.at(4, 5).substr(0, 2), "4c");
+}
+
+namespace {
+
+/** A page of 20 by 10 holding one field and widget, object 5. */
+string field_file(const string & entries, const string & form = "") {
+  return file_with("", "",
+      {"<</Type /Annot /Subtype /Widget /T (a) " + entries + ">>"},
+      "/Annots [5 0 R]", "/AcroForm <</Fields [5 0 R] " + form + ">>");
+}
+
+const char * const CHECK = "/FT /Btn /Rect [0 0 10 10] ";
+const char * const TEXT = "/FT /Tx /Rect [0 0 20 10] /DA (/Helv 8 Tf 0 g) ";
+
+GPDFSCENE_Appearance_Report make(Loaded & l, bool replace = false) {
+  GPDFSCENE_Appearance_Options options = {};
+  GPDFSCENE_Appearance_Report report = {};
+  options.replace = replace;
+  EXPECT_EQ(
+      gpdfscene_make_appearances(l.doc, &options, &report), GPDFSCENE_OK);
+  return report;
+}
+
+/** The content of the widget's normal appearance, or of its `state`. */
+string appearance_of(Loaded & l, const char * state = nullptr) {
+  GPDF_Annotation widget;
+  const GPDF_Object * ap = nullptr;
+  const GPDF_Object * normal = nullptr;
+  GPDF_Decoded data = {};
+  EXPECT_EQ(gpdf_doc_annotation(l.doc, 0, 0, &widget), GPDF_OK);
+  if (gpdf_doc_dictionary_get(l.doc, widget.dictionary, "AP", &ap) !=
+          GPDF_OK ||
+      gpdf_doc_dictionary_get(l.doc, ap, "N", &normal) != GPDF_OK ||
+      (state &&
+          gpdf_doc_dictionary_get(l.doc, normal, state, &normal) !=
+              GPDF_OK) ||
+      gpdf_doc_stream_decode(l.doc, normal, &data) != GPDF_OK) {
+    return "none";
+  }
+  string out(reinterpret_cast<const char *>(data.data), data.length);
+  gpdf_decoded_clear(&data, gpdf_doc_allocator(l.doc));
+  return out;
+}
+
+bool has(const string & text, const string & part) {
+  return text.find(part) != string::npos;
+}
+
+} // namespace
+
+TEST(Appearances, ACheckBoxIsGivenBothStatesAndShowsItsValue) {
+  for (const char * value : {"/V /Yes", "/V /Off", ""}) {
+    Loaded l(field_file(CHECK + string(value)));
+    EXPECT_EQ(make(l).made, 1u) << value;
+    EXPECT_TRUE(has(appearance_of(l, "Yes"), "h\nf")) << value;
+    EXPECT_EQ(appearance_of(l, "Off"), "") << value;
+    l.options.annotations = true;
+    l.draw();
+    /* The mark's color, whatever its edge leaves of the alpha. */
+    EXPECT_EQ(l.at(5, 5).substr(6) != "00", string(value) == "/V /Yes")
+        << value;
+    EXPECT_EQ(l.at(1, 1), NONE) << value;
+  }
+}
+
+TEST(Appearances, TheWidgetsLetterChoosesTheMark) {
+  std::vector<string> made;
+  for (const char * letter : {"4", "l", "8", "u", "n"}) {
+    Loaded l(field_file(CHECK + string("/V /Yes /MK <</CA (") + letter + ")>>"));
+    make(l);
+    const string one = appearance_of(l, "Yes");
+    for (const string & other : made) {
+      EXPECT_NE(one, other) << letter;
+    }
+    made.push_back(one);
+  }
+}
+
+TEST(Appearances, ARadioButtonsMarkIsRound) {
+  Loaded l(field_file(CHECK + string("/Ff 32768 /V /Yes")));
+  make(l);
+  EXPECT_TRUE(has(appearance_of(l, "Yes"), " c\n"));
+}
+
+TEST(Appearances, ABackgroundAndBorderComeFromTheWidget) {
+  Loaded l(field_file(CHECK +
+      string("/V /Off /MK <</BG [1 0 0] /BC [0]>> /BS <</W 2>>")));
+  make(l);
+  const string off = appearance_of(l, "Off");
+  EXPECT_TRUE(has(off, "1.0000 0.0000 0.0000 rg")) << off;
+  EXPECT_TRUE(has(off, "2.0000 w\n1.0000 1.0000 8.0000 8.0000 re\ns")) << off;
+}
+
+TEST(Appearances, ATextFieldShowsItsValueAsItsStringsSay) {
+  Loaded l(field_file(TEXT + string("/V (a \\(b\\) c)")));
+  EXPECT_EQ(make(l).made, 1u);
+  const string made = appearance_of(l);
+  EXPECT_TRUE(has(made, "/Tx BMC")) << made;
+  EXPECT_TRUE(has(made, "/Helv 8.0000 Tf\n0.0000 g\n")) << made;
+  EXPECT_TRUE(has(made, "(a \\(b\\) c) Tj")) << made;
+}
+
+TEST(Appearances, WhatWinAnsiLacksIsReplacedAndCounted) {
+  /* U+00E9 is in it, U+0416 is not. */
+  Loaded l(field_file(TEXT + string("/V <FEFF00E90416>")));
+  EXPECT_EQ(make(l).replaced, 1u);
+  EXPECT_TRUE(has(appearance_of(l), "(\xE9?) Tj"));
+}
+
+TEST(Appearances, APasswordIsStarsAndAMultilineBreaksItsLines) {
+  Loaded secret(field_file(TEXT + string("/Ff 8192 /V (abc)")));
+  make(secret);
+  EXPECT_TRUE(has(appearance_of(secret), "(***) Tj"));
+  Loaded lines(field_file(TEXT + string("/Ff 4096 /V (one\\rtwo)")));
+  make(lines);
+  const string made = appearance_of(lines);
+  EXPECT_TRUE(has(made, "(one) Tj")) << made;
+  EXPECT_TRUE(has(made, "(two) Tj")) << made;
+}
+
+TEST(Appearances, CombCharactersGetACellEach) {
+  Loaded l(field_file(TEXT + string("/Ff 16777216 /MaxLen 4 /V (ab)")));
+  make(l);
+  const string made = appearance_of(l);
+  EXPECT_TRUE(has(made, "(a) Tj")) << made;
+  EXPECT_TRUE(has(made, "(b) Tj")) << made;
+}
+
+TEST(Appearances, AListShowsItsOptionsAndMarksTheChosen) {
+  Loaded l(field_file("/FT /Ch /Rect [0 0 20 30] /DA (/Helv 8 Tf 0 g) "
+                      "/Opt [[(x) (First)] (Second)] /V (x)"));
+  make(l);
+  const string made = appearance_of(l);
+  EXPECT_TRUE(has(made, "(First) Tj")) << made;
+  EXPECT_TRUE(has(made, "(Second) Tj")) << made;
+  EXPECT_TRUE(has(made, "0.6 0.757 0.855 rg\n")) << made;
+}
+
+TEST(Appearances, AComboShowsTheLabelOfItsValue) {
+  Loaded l(field_file("/FT /Ch /Ff 131072 /Rect [0 0 20 10] "
+                      "/Opt [[(x) (First)]] /V (x)"));
+  make(l);
+  EXPECT_TRUE(has(appearance_of(l), "(First) Tj"));
+}
+
+TEST(Appearances, ATurnedWidgetIsLaidOutTurned) {
+  Loaded l(field_file("/FT /Btn /Rect [0 0 4 10] /V /Yes "
+                      "/MK <</R 90 /BG [0]>>"));
+  make(l);
+  EXPECT_TRUE(
+      has(appearance_of(l, "Off"), "0.0000 0.0000 10.0000 4.0000 re\nf"));
+}
+
+TEST(Appearances, OneAlreadyThereIsKeptUnlessAskedOrNeeded) {
+  const string entries = TEXT +
+      string("/V (new) /AP <</N 6 0 R>>");
+  const string file = file_with("", "",
+      {"<</Type /Annot /Subtype /Widget /T (a) " + entries + ">>",
+          "<</Type /XObject /Subtype /Form /BBox [0 0 20 10] /Length 3>>"
+          "\nstream\nold\nendstream"},
+      "/Annots [5 0 R]", "/AcroForm <</Fields [5 0 R]>>");
+  Loaded kept(file);
+  EXPECT_EQ(make(kept).made, 0u);
+  EXPECT_EQ(appearance_of(kept), "old");
+  Loaded replaced(file);
+  EXPECT_EQ(make(replaced, true).made, 1u);
+  EXPECT_TRUE(has(appearance_of(replaced), "(new) Tj"));
+  Loaded asked(file_with("", "",
+      {"<</Type /Annot /Subtype /Widget /T (a) " + entries + ">>",
+          "<</Type /XObject /Subtype /Form /BBox [0 0 20 10] /Length 3>>"
+          "\nstream\nold\nendstream"},
+      "/Annots [5 0 R]",
+      "/AcroForm <</Fields [5 0 R] /NeedAppearances true>>"));
+  EXPECT_EQ(make(asked).made, 1u);
+}
+
+TEST(Appearances, ACompositeFontAndAPushButtonAreLeft) {
+  Loaded composite(field_file(TEXT + string("/V (x)"),
+      "/DR <</Font <</Helv <</Type /Font /Subtype /Type0>>>>>>"));
+  EXPECT_EQ(make(composite).skipped, 1u);
+  EXPECT_EQ(appearance_of(composite), "none");
+  Loaded push(field_file(CHECK + string("/Ff 65536")));
+  EXPECT_EQ(make(push).skipped, 1u);
 }

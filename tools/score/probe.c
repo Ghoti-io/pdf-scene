@@ -28,6 +28,7 @@
  * read. Anything else is a crash.
  */
 
+#include <ghoti.io/pdf-scene/appearance.h>
 #include <ghoti.io/pdf-scene/pdf-scene.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-scene/list.h>
@@ -97,6 +98,8 @@ int main(int argc, char * argv[]) {
     status = 2;
   }
   else if (gpdf_doc_load(NULL, source, NULL, &doc) == GPDF_OK) {
+    /* A form is shown with its appearances made. */
+    (void)gpdfscene_make_appearances(doc, NULL, NULL);
     status = count(doc, store);
   }
   gpdf_doc_free(doc);

@@ -251,6 +251,17 @@ except a link, and one other than a note whose rectangle has no size.  No appear
 states none, and `NeedAppearances` is not honored: that is a change to the
 document, which a caller makes first.
 
+`gpdfscene_make_appearances` makes that change for form fields (12.7.3.3,
+12.7.4): text, combo and list fields are laid out from `DA`, `Q`, `MaxLen` and
+the widget's `MK` and `BS`, and check boxes and radio buttons are given both
+states, drawn as paths so that no font is asked for.  A widget that has an
+appearance keeps it, unless the caller asks otherwise or the form says
+`NeedAppearances`; a button's states are always kept.  Text is written in
+`WinAnsiEncoding` where the font states that encoding and in ASCII otherwise,
+and what that lacks becomes `?` and is counted.  Composite fonts, push
+buttons, signatures and widgets written inline are left and counted.  Nothing
+is made yet for annotations other than widgets.
+
 ## Testing
 
 `make functions` evaluates 400 generated functions, and `make functions-check`
