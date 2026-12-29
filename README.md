@@ -17,7 +17,7 @@ files is the job of [PDF](https://github.com/Ghoti-io/pdf).
 ## What's planned
 
 - The rest of what a page holds, and extracting its text.
-- Writing text, gradients, images and patterns, and document structure.
+- Writing gradients, images and patterns, and document structure.
 - Making the appearance of form fields.
 
 The [design](documentation/design.md) has the details, and what is left out.

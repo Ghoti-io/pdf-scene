@@ -75,6 +75,7 @@ typedef struct {
   Gpdfw_Buffer content;
   Gpdfw_Set states;
   Gpdfw_Set forms;
+  Gpdfw_Set fonts;
   size_t level;       /* The chain length of the item that opened it. */
   size_t base;        /* Chain levels already applied by placing the frame. */
   int is_form;        /* A picture's; otherwise the page or a group. */
@@ -199,11 +200,15 @@ static void frame_free(Gpdfw_Run * run, Gpdfw_Frame * frame) {
   if (frame->forms.items) {
     a->free_fn(a->ctx, frame->forms.items);
   }
+  if (frame->fonts.items) {
+    a->free_fn(a->ctx, frame->fonts.items);
+  }
 }
 
-/* The names /G0, /G1, ... and /X0, /X1, ... with their objects. */
+/* The names /G0, ..., /X0, ... and /F0, ... with their objects: `kind` 0 for
+ * a form, 1 a state, 2 a font. */
 static GSHSCENE_Result named(Gpdfw_Run * run, const Gpdfw_Set * set, char letter,
-    int states, const GPDF_Object ** out) {
+    int kind, const GPDF_Object ** out) {
   const GPDF_Allocator * a = &run->sink->allocator;
   Gpdfw_Document * document = run->document;
   const GPDF_Object ** parts =
@@ -220,7 +225,10 @@ static GSHSCENE_Result named(Gpdfw_Run * run, const Gpdfw_Set * set, char letter
     result = gpdfw_name(document, name, &parts[i]);
     if (result == GSHSCENE_OK) {
       result = gpdfw_result(gpdf_object_new_reference(document->arena,
-          states ? run->states[index].ref : run->forms[index].ref, &values[i]));
+          kind == 2       ? gpdfw_font_ref(document, index)
+              : kind == 1 ? run->states[index].ref
+                          : run->forms[index].ref,
+          &values[i]));
     }
   }
   if (result == GSHSCENE_OK) {
@@ -233,14 +241,17 @@ static GSHSCENE_Result named(Gpdfw_Run * run, const Gpdfw_Set * set, char letter
 
 static GSHSCENE_Result resources(
     Gpdfw_Run * run, const Gpdfw_Frame * frame, const GPDF_Object ** out) {
-  const GPDF_Object * values[2] = {0};
-  static const char * const keys[2] = {"ExtGState", "XObject"};
+  const GPDF_Object * values[3] = {0};
+  static const char * const keys[3] = {"ExtGState", "XObject", "Font"};
   GSHSCENE_Result result = named(run, &frame->states, 'G', 1, &values[0]);
   if (result == GSHSCENE_OK) {
     result = named(run, &frame->forms, 'X', 0, &values[1]);
   }
   if (result == GSHSCENE_OK) {
-    result = gpdfw_dictionary(run->document, keys, values, 2, out);
+    result = named(run, &frame->fonts, 'F', 2, &values[2]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(run->document, keys, values, 3, out);
   }
   return result;
 }
@@ -736,6 +747,73 @@ static GSHSCENE_Result fill_path(Gpdfw_Run * run, const GSHGEOM_Path * path,
   return result;
 }
 
+/*
+ * A run from a font as text: each glyph at its place, under a text matrix that
+ * turns the font's y-up back over.  `*written` is false, and nothing is
+ * written, for a run that has to be drawn as paths.
+ */
+static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const GSHGEOM_Map * map, const double rgba[4], bool * written) {
+  GSHSCENE_Glyph_Run glyphs;
+  *written = false;
+  if (gshscene_resource_kind(item->resource) != GSHSCENE_RESOURCE_GLYPH_RUN ||
+      gshscene_resource_glyph_run(item->resource, &glyphs) != GSHSCENE_OK ||
+      glyphs.source != GSHSCENE_GLYPHS_FROM_FONT || !glyphs.glyph_count ||
+      item->fill_rule != GSHGEOM_FILL_NONZERO) {
+    return GSHSCENE_OK;
+  }
+  Gpdfw_Font * font = NULL;
+  size_t index = 0;
+  GSHSCENE_Result result =
+      gpdfw_font_find(run->document, glyphs.face, &index, &font);
+  if (result != GSHSCENE_OK || !font) {
+    return result;
+  }
+  for (size_t i = 0; i < glyphs.glyph_count; i++) {
+    if (glyphs.glyphs[i].id >= gpdfw_font_glyphs(font)) {
+      return GSHSCENE_OK;
+    }
+  }
+  GSHSCENE_Run_Text text;
+  const bool known = item->text &&
+      gshscene_resource_run_text(item->text, &text) == GSHSCENE_OK;
+  bool plain = true;
+  result = gpdfw_font_use(run->document, font, glyphs.glyphs,
+      glyphs.glyph_count, known ? &text : NULL, &plain);
+  if (result == GSHSCENE_OK) {
+    result = set_add(run, &top(run)->fonts, (uint32_t)index);
+  }
+  gpdfw_text(content(run), "q\n");
+  if (result == GSHSCENE_OK && rgba[3] < 1.0) {
+    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);
+  }
+  if (result != GSHSCENE_OK) {
+    gpdfw_text(content(run), "Q\n");
+    return result;
+  }
+  write_color(run, rgba, "rg\n");
+  gpdfw_matrix(content(run), map);
+  if (!plain) {
+    gpdfw_actual_text(content(run), &text);
+  }
+  char operand[24];
+  snprintf(operand, sizeof operand, "BT\n/F%u ", (unsigned)index);
+  gpdfw_text(content(run), operand);
+  gpdfw_number(content(run), glyphs.size, 6);
+  gpdfw_text(content(run), "Tf\n");
+  for (size_t i = 0; i < glyphs.glyph_count; i++) {
+    gpdfw_text(content(run), "1 0 0 -1 ");
+    gpdfw_number(content(run), glyphs.glyphs[i].x, 6);
+    gpdfw_number(content(run), glyphs.glyphs[i].y, 6);
+    snprintf(operand, sizeof operand, "Tm <%04X> Tj\n",
+        (unsigned)gpdfw_font_code(font, glyphs.glyphs[i].id));
+    gpdfw_text(content(run), operand);
+  }
+  gpdfw_text(content(run), plain ? "ET\nQ\n" : "ET\nEMC\nQ\n");
+  *written = true;
+  return GSHSCENE_OK;
+}
+
 static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count) {
   if (gshscene_paint_notice(
@@ -755,11 +833,15 @@ static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   GSHGEOM_Map map;
   const GSHGEOM_Path * path = NULL;
   GSHGEOM_Path * owned = NULL;
+  bool written = false;
   result = unit_map(run, item, count, &map);
   if (result == GSHSCENE_OK) {
+    result = fill_text(run, item, &map, rgba, &written);
+  }
+  if (result == GSHSCENE_OK && !written) {
     result = outline_of(run, item->resource, &path, &owned);
   }
-  if (result == GSHSCENE_OK) {
+  if (result == GSHSCENE_OK && !written) {
     result = fill_path(run, path, &map, item->fill_rule, rgba);
   }
   gshgeom_path_destroy(owned);
@@ -1325,6 +1407,9 @@ static GSHSCENE_Result finish_page(Gpdfw_Run * run) {
     }
   }
   GSHSCENE_Result result = whole.failed;
+  if (result == GSHSCENE_OK && !run->sink->config.document) {
+    result = gpdfw_fonts_finish(run->document);
+  }
   const GPDF_Object * used = NULL;
   if (result == GSHSCENE_OK) {
     result = resources(run, page, &used);

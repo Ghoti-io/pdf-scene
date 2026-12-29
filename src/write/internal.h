@@ -36,6 +36,9 @@
 #include <ghoti.io/pdf/object.h>
 #include <ghoti.io/shape-geometry/map.h>
 #include <ghoti.io/shape-geometry/path.h>
+#include <ghoti.io/shape-scene/glyph.h>
+#include <ghoti.io/shape-scene/glyph_provider.h>
+#include <ghoti.io/shape-scene/resource.h>
 
 /** Bytes of a content stream.  `failed` sticks. */
 typedef struct {
@@ -61,6 +64,9 @@ GSHSCENE_Result gpdfw_lower(const GPDF_Allocator * allocator,
 void gpdfw_path(
     Gpdfw_Buffer * buffer, const GSHGEOM_Path * path, const GSHGEOM_Map * map);
 
+/** A font the pages draw with. */
+typedef struct Gpdfw_Font Gpdfw_Font;
+
 /** The growing document and what its pages share. */
 typedef struct {
   const GPDF_Allocator * allocator;
@@ -69,6 +75,8 @@ typedef struct {
   GPDF_Ref * pages;
   size_t page_count;
   size_t page_capacity;
+  Gpdfw_Font ** fonts;
+  size_t font_count;
 } Gpdfw_Document;
 
 GSHSCENE_Result gpdfw_result(GPDF_Result result);
@@ -87,6 +95,25 @@ GSHSCENE_Result gpdfw_box(Gpdfw_Document * document, double x0, double y0,
 GSHSCENE_Result gpdfw_add_page(Gpdfw_Document * document, double width,
     double height, const void * content, size_t length,
     const GPDF_Object * resources, bool transparency);
+
+/* The font of a face resource and its index among the document's; `*out` is
+ * NULL for one that cannot be embedded, whose runs are drawn as paths. */
+GSHSCENE_Result gpdfw_font_find(Gpdfw_Document * document,
+    const GSHSCENE_Resource * face, size_t * out_index, Gpdfw_Font ** out);
+GPDF_Ref gpdfw_font_ref(const Gpdfw_Document * document, size_t index);
+uint32_t gpdfw_font_glyphs(const Gpdfw_Font * font);
+/* The two-byte code that draws a glyph. */
+uint32_t gpdfw_font_code(const Gpdfw_Font * font, uint32_t glyph);
+/* Note that a run draws these glyphs for this text (NULL: unknown).  `*plain`
+ * is false where the run must carry the text itself. */
+GSHSCENE_Result gpdfw_font_use(Gpdfw_Document * document, Gpdfw_Font * font,
+    const GSHSCENE_Glyph * glyphs, size_t count,
+    const GSHSCENE_Run_Text * text, bool * plain);
+/* `/Span <</ActualText ...>> BDC`, to be closed with `EMC`. */
+void gpdfw_actual_text(Gpdfw_Buffer * buffer, const GSHSCENE_Run_Text * text);
+/* Write the objects of every font that has changed. */
+GSHSCENE_Result gpdfw_fonts_finish(Gpdfw_Document * document);
+void gpdfw_fonts_clear(Gpdfw_Document * document);
 
 /** How a sink is configured. */
 typedef struct {

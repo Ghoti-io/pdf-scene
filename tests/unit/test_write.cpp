@@ -41,6 +41,11 @@
 #include <ghoti.io/shape-scene/sink.h>
 #include <ghoti.io/shape-scene/stroke.h>
 
+#include <ghoti.io/font/scene.h>
+#include <ghoti.io/pdf-scene/text.h>
+
+#include "test_fonts.h"
+
 #include <gtest/gtest.h>
 #include <cstdio>
 #include <cstdlib>
@@ -205,6 +210,100 @@ struct Scene {
     EXPECT_EQ(gshscene_list_instance(list, r, &map, 0, 0), GSHSCENE_OK);
   }
 };
+
+/** A TrueType of boxes, whose `cmap` says A and B are glyphs 1 and 2. */
+struct Font {
+  string bytes = fonts::truetype({{3, 1, {{'A', 1}, {'B', 2}}}});
+  GFNT_Blob * blob = nullptr;
+  GFNT_Face * face = nullptr;
+  GFNT_SceneFont * font = nullptr;
+
+  Font() {
+    load();
+  }
+  /* Read `bytes` again. */
+  void load() {
+    GFNT_Error error;
+    drop();
+    EXPECT_EQ(gfnt_blob_create_memory(bytes.data(), bytes.size(),
+                  GFNT_BLOB_BORROWED, nullptr, nullptr, &blob, &error),
+        GFNT_OK);
+    EXPECT_EQ(gfnt_face_load(blob, 0, nullptr, nullptr, &face, &error),
+        GFNT_OK);
+    EXPECT_EQ(gfnt_scene_font_create(face, &font, &error), GFNT_OK);
+  }
+  ~Font() {
+    drop();
+  }
+  void drop() {
+    gfnt_scene_font_destroy(font);
+    gfnt_face_free(face);
+    gfnt_blob_destroy(blob);
+    font = nullptr;
+    face = nullptr;
+    blob = nullptr;
+  }
+
+  /* Glyphs in a row from (x, 40), 20 units high, saying `text` (NULL: not
+   * said) with a cluster each. */
+  void show(Scene & s, std::vector<uint32_t> ids, double x, const char * text,
+      std::vector<uint32_t> clusters = {}, double alpha = 1.0) {
+    const GSHSCENE_Resource * bound = nullptr;
+    GFNT_Error error;
+    EXPECT_EQ(
+        gfnt_scene_intern_face(font, s.store, nullptr, &bound, &error),
+        GFNT_OK);
+    s.held.push_back(bound);
+    std::vector<GSHSCENE_Glyph> glyphs;
+    for (size_t i = 0; i < ids.size(); i++) {
+      glyphs.push_back({ids[i], x + 12.0 * i, 40.0, nullptr});
+    }
+    GSHSCENE_Glyph_Run run = {};
+    run.source = GSHSCENE_GLYPHS_FROM_FONT;
+    run.face = bound;
+    run.size = 20;
+    run.glyph_count = glyphs.size();
+    run.glyphs = glyphs.data();
+    const GSHSCENE_Resource * interned = nullptr;
+    ASSERT_EQ(gshscene_store_intern_glyph_run(s.store, &run, &interned),
+        GSHSCENE_OK);
+    s.held.push_back(interned);
+    s.fill(interned, rgba(0, 0, 0, alpha));
+    const size_t index = gshscene_list_count(s.list) - 1;
+    if (text) {
+      const GSHSCENE_Run_Text said = {
+          text, strlen(text), clusters.data(), clusters.size()};
+      const GSHSCENE_Resource * kept = nullptr;
+      ASSERT_EQ(gshscene_store_intern_run_text(s.store, &said, &kept),
+          GSHSCENE_OK);
+      s.held.push_back(kept);
+      ASSERT_EQ(gshscene_list_set_text(s.list, index, kept), GSHSCENE_OK);
+    }
+  }
+};
+
+/** The characters read from the first page of a written file. */
+std::u32string said(const string & pdf) {
+  GPDF_Source * source = nullptr;
+  GPDF_Doc * doc = nullptr;
+  GPDFSCENE_Text * text = nullptr;
+  std::u32string out;
+  EXPECT_EQ(
+      gpdf_source_create_memory(nullptr, pdf.data(), pdf.size(), &source),
+      GPDF_OK);
+  EXPECT_EQ(gpdf_doc_load(nullptr, source, nullptr, &doc), GPDF_OK);
+  EXPECT_EQ(
+      gpdfscene_extract_text(doc, 0, nullptr, &text), GPDFSCENE_OK);
+  if (text) {
+    size_t count = 0;
+    const uint32_t * c = gpdfscene_text_characters(text, &count);
+    out.assign(c, c + count);
+  }
+  gpdfscene_text_free(text);
+  gpdf_doc_free(doc);
+  gpdf_source_destroy(source);
+  return out;
+}
 
 /** RGB rows of a list drawn by shape-cpu over white. */
 std::vector<uint8_t> draw(const GSHSCENE_List * list) {
@@ -760,6 +859,10 @@ TEST(Write, EveryAllocationFailureIsReported) {
     st.cap = GSHSCENE_STROKE_CAP_SQUARE;
   }), rgba(0, 0, 0, 0.5));
   s.unclip();
+  Font font;
+  font.show(s, {1, 2}, 10, "AB", {0, 1}, 0.5);
+  font.show(s, {2, 1}, 40, "cd", {1, 0});
+  font.show(s, {3}, 70, nullptr);
   ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
 
   struct Budget {
@@ -803,6 +906,132 @@ TEST(Write, EveryAllocationFailureIsReported) {
     gpdfscene_writer_destroy(writer);
   }
   EXPECT_TRUE(done);
+}
+
+TEST(Write, TextFromAFontIsTextWithItsProgramSubset) {
+  Font font;
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1});
+  const string pdf = check("text", s, true);
+  EXPECT_TRUE(has(pdf, "/Type0"));
+  EXPECT_TRUE(has(pdf, "/CIDFontType2"));
+  EXPECT_TRUE(has(pdf, "/FontFile2"));
+  EXPECT_TRUE(has(pdf, "<0001> Tj"));
+  /* The glyphs are drawn once: no outline is filled as well. */
+  EXPECT_FALSE(has(pdf, "\nf\n"));
+  EXPECT_FALSE(has(pdf, "ActualText"));
+  EXPECT_EQ(said(pdf), U"AB");
+}
+
+TEST(Write, AGlyphForSeveralCharactersSaysThemAll) {
+  Font font;
+  Scene s;
+  font.show(s, {3}, 10, "fi", {0});
+  const string pdf = check("text-ligature", s, true);
+  EXPECT_FALSE(has(pdf, "ActualText"));
+  EXPECT_EQ(said(pdf), U"fi");
+}
+
+TEST(Write, TextThatIsNotOneClusterToAGlyphIsCarriedWithTheRun) {
+  Font font;
+  Scene s;
+  /* Right to left: the first glyph is the second character. */
+  font.show(s, {2, 1}, 10, "\xD7\x90\xD7\x91", {2, 0});
+  const string pdf = check("text-reordered", s, true);
+  EXPECT_TRUE(has(pdf, "/ActualText <FEFF05D005D1>"));
+  EXPECT_EQ(said(pdf), U"\u05D0\u05D1");
+}
+
+TEST(Write, TwoGlyphsForOneCharacterAreCarriedWithTheRun) {
+  Font font;
+  Scene s;
+  font.show(s, {1, 2}, 10, "x", {0, 0});
+  const string pdf = check("text-two-glyphs", s, true);
+  EXPECT_EQ(said(pdf), U"x");
+
+  /* A character past U+FFFF is two units of the string. */
+  Scene wide;
+  font.show(wide, {1, 2}, 10, "\xF0\x9F\x98\x80", {0, 0});
+  const string other = check("text-astral", wide, true);
+  EXPECT_TRUE(has(other, "/ActualText <FEFFD83DDE00>"));
+  EXPECT_EQ(said(other), U"\U0001F600");
+}
+
+TEST(Write, AGlyphThatSaysSomethingElseLaterCarriesIt) {
+  Font font;
+  Scene s;
+  font.show(s, {1}, 10, "p", {0});
+  font.show(s, {1}, 40, "q", {0});
+  font.show(s, {1}, 70, "p", {0});
+  const string pdf = check("text-reused", s, true);
+  EXPECT_EQ(times(pdf, "ActualText"), 1u);
+  EXPECT_EQ(said(pdf), U"pqp");
+}
+
+TEST(Write, GlyphsThatStandForNothingSaySo) {
+  Font font;
+  Scene s;
+  font.show(s, {1}, 10, "", {0});
+  const string pdf = check("text-none", s, true);
+  EXPECT_TRUE(has(pdf, "/ActualText <FEFF>"));
+  EXPECT_EQ(said(pdf), U"");
+}
+
+TEST(Write, ARunWithNoTextSaysWhatTheFontsMapSays) {
+  Font font;
+  Scene s;
+  font.show(s, {2, 1}, 10, nullptr);
+  const string pdf = check("text-guessed", s, true);
+  EXPECT_EQ(said(pdf), U"BA");
+}
+
+TEST(Write, AProgramThatCannotBeCutDownGoesInWhole) {
+  Font font;
+  /* Glyph 2 becomes a composite of a glyph the font does not have. */
+  const size_t at = font.bytes.find(
+      string("\x00\x01\x01\xf4\x00\x00\x03\xe8\x01\xf4", 10));
+  ASSERT_NE(at, string::npos);
+  font.bytes.replace(at, 2, "\xff\xff", 2);
+  font.bytes.replace(at + 12, 2, "\x03\xe7", 2);
+  font.load();
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1});
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const string pdf = write(s.list);
+  EXPECT_TRUE(has(pdf, "/FontFile2"));
+  /* No subset's six letters before the name. */
+  EXPECT_TRUE(has(pdf, "/BaseFont /Font"));
+  EXPECT_EQ(said(pdf), U"AB");
+}
+
+TEST(Write, OneProgramIsOneFontAcrossListsAndPages) {
+  Font font;
+  Scene one;
+  Scene two;
+  font.show(one, {1}, 10, "A", {0}, 0.5);
+  font.show(two, {2}, 10, "B", {0});
+  ASSERT_EQ(gshscene_list_close(one.list), GSHSCENE_OK);
+  ASSERT_EQ(gshscene_list_close(two.list), GSHSCENE_OK);
+  GPDFSCENE_Write_Options plain = {};
+  plain.uncompressed = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &plain, &writer), GPDFSCENE_OK);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, one.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  /* The document is whole when asked for, and may then be added to. */
+  ASSERT_NE(gpdfscene_writer_document(writer), nullptr);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, two.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  string out;
+  ASSERT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+      GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+  EXPECT_EQ(times(out, "/Subtype /Type0"), 1u);
+  EXPECT_EQ(times(out, "/FontFile2"), 1u);
+  EXPECT_EQ(said(out), U"A");
 }
 
 TEST(Write, CompressedIsSmallerAndReadsTheSame) {

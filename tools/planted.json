@@ -1834,5 +1834,86 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "write-text-order-ignored",
+    "file": "write/font.c",
+    "find": "*plain = text->clusters[i] > text->clusters[i - 1];",
+    "replace": "*plain = true;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-text-changed-meaning",
+    "file": "write/font.c",
+    "find": "*plain = same;",
+    "replace": "*plain = true;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-text-empty-plain",
+    "file": "write/font.c",
+    "find": "text->length > 0;",
+    "replace": "true;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-text-no-guess",
+    "file": "write/font.c",
+    "find": "return guess(document, font);",
+    "replace": "return GSHSCENE_OK;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-text-surrogates",
+    "file": "write/font.c",
+    "find": "if (c > 0xFFFF) {",
+    "replace": "if (c > 0x10FFFF) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-font-dirty-after-save",
+    "file": "write/font.c",
+    "find": "      font->glyphs[glyphs[i].id].used = true;\n      font->changed = true;",
+    "replace": "      font->glyphs[glyphs[i].id].used = true;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-font-not-shared",
+    "file": "write/font.c",
+    "find": "!memcmp(font->data, data, size)) {",
+    "replace": "!memcmp(font->data, data, size) && i > 0) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-text-as-outline",
+    "file": "write/sink.c",
+    "find": "  *written = true;\n  return GSHSCENE_OK;",
+    "replace": "  *written = false;\n  return GSHSCENE_OK;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-font-damaged-refused",
+    "file": "write/font.c",
+    "find": "font->whole = result == GSHSCENE_ERR_REFUSED &&",
+    "replace": "font->whole = result == GSHSCENE_ERR_OOM &&",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]

@@ -58,6 +58,7 @@ GSHSCENE_Result gpdfw_document_init(
 }
 
 void gpdfw_document_clear(Gpdfw_Document * document) {
+  gpdfw_fonts_clear(document);
   gpdf_arena_destroy(document->arena);
   gpdf_doc_free(document->doc);
   if (document->pages) {
@@ -385,7 +386,9 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
 }
 
 GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer) {
-  return writer ? writer->document.doc : NULL;
+  return writer && gpdfw_fonts_finish(&writer->document) == GSHSCENE_OK
+      ? writer->document.doc
+      : NULL;
 }
 
 GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
@@ -399,6 +402,10 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   defaults.compress_streams = !writer->config->uncompressed;
   defaults.structure = writer->config->uncompressed ? GPDF_STRUCTURE_TABLE
                                                     : GPDF_STRUCTURE_AUTO;
+  GSHSCENE_Result fonts = gpdfw_fonts_finish(&writer->document);
+  if (fonts != GSHSCENE_OK) {
+    return scene_result(fonts);
+  }
   GPDF_Result result = gpdf_doc_save(
       writer->document.doc, options ? options : &defaults, write, context);
   switch (result) {

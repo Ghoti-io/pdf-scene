@@ -1,0 +1,16 @@
+# The text three viewers must copy from a written scene: the scene, then the
+# characters as code points.
+text 0041 0042
+text-ligature 0066 0069
+text-reordered 05D0 05D1
+text-two-glyphs 0078
+text-astral 1F600
+text-reused 0070 0071 0070
+text-guessed 0042 0041
+text-none
+#
+# Viewers that copy something else, where the others agree with the file:
+# differs SCENE VIEWER REASON
+differs text-reordered poppler orders right-to-left replacement text again, so a logical ActualText comes out reversed
+differs text-astral pdfium gives nothing for a replacement text past U+FFFF
+differs text-none pdfium ignores an empty replacement text and copies the glyph's code

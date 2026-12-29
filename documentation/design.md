@@ -119,6 +119,17 @@ The tests read the written files back with this library where it can read what
 is in them, and `make write-check` compares them in three other renderers, one
 pixel of tolerance at edges. The differences left are how each smooths an edge.
 
+Glyphs from a font are written as text. The writer collects the glyphs each
+program draws, across lists and pages, and when the document is asked for
+embeds one subset of it that keeps glyph ids, with its widths and a `ToUnicode`
+map. Where a run's characters are not one cluster to each glyph, or a glyph
+stands for something other than it did before, the run carries them as
+`/ActualText`. A run with no text takes what the font's `cmap` says. A damaged
+program that cannot be cut down is embedded whole. A font's embedding
+permission bits are not enforced. What cannot be embedded (a Type 1 or bare
+CFF program, a face that gives no bytes), and stroked, clipping or even-odd
+runs, are written as outlines, with no text.
+
 ## Color
 
 Colors reach the list as sRGB doubles, converted through
