@@ -2973,3 +2973,12 @@ TEST(Shading, ADomainThatRunsNowhereIsNotDrawn) {
   ASSERT_EQ(l.render(), GPDFSCENE_OK);
   EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_SHADING), 1u);
 }
+
+TEST(Report, EveryFeatureHasAName) {
+  for (int i = 0; i < GPDFSCENE_FEATURE_COUNT; i++) {
+    const char * name =
+        gpdfscene_feature_string((GPDFSCENE_Feature)i);
+    ASSERT_NE(name, nullptr) << i;
+    EXPECT_STRNE(name, "unknown") << i;
+  }
+}

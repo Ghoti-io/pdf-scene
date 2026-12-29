@@ -4121,7 +4121,8 @@ const char * gpdfscene_feature_string(GPDFSCENE_Feature feature) {
       "xobject", "inline image", "shading", "color space", "transparency",
       "optional content", "unknown operator", "damage", "approximated CMYK",
       "approximated profile", "substituted font",
-      "approximated blend space", "annotation"};
+      "approximated blend space", "annotation",
+      "approximated shading"};
   return (unsigned)feature < GPDFSCENE_FEATURE_COUNT ? names[feature]
                                                      : "unknown";
 }
