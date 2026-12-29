@@ -290,8 +290,8 @@
  {
   "id": "render-text-clip-any-mode",
   "file": "render/render.c",
-  "find": "in->text_clips |= state->text_mode >= 4;",
-  "replace": "in->text_clips |= state->text_mode >= 3;",
+  "find": "in->text_clips |= !in->hidden && state->text_mode >= 4;",
+  "replace": "in->text_clips |= !in->hidden && state->text_mode >= 3;",
   "tests": [
    "testRender"
   ]
@@ -583,5 +583,167 @@
   "tests": [
    "testRender"
   ]
- }
+ },
+  {
+    "id": "text-leading-sign",
+    "file": "render/render.c",
+    "find": "state->leading = -p[1];",
+    "replace": "state->leading = p[1];",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-line-not-kept",
+    "file": "render/render.c",
+    "find": "in->line = multiply((Matrix){1, 0, 0, 1, x, y}, in->line);",
+    "replace": "in->line = multiply((Matrix){1, 0, 0, 1, x, y}, in->text);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-word-space-all",
+    "file": "render/render.c",
+    "find": "(code == ' ' ? state->word_space : 0)",
+    "replace": "state->word_space",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-rise-ignored",
+    "file": "render/render.c",
+    "find": "0, -sign, 0, state->rise}",
+    "replace": "0, -sign, 0, 0}",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-scale-twice",
+    "file": "render/render.c",
+    "find": "sign * at / state->scale",
+    "replace": "sign * at",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-negative-size",
+    "file": "render/render.c",
+    "find": "const double sign = size < 0 ? -1 : 1;",
+    "replace": "const double sign = 1;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-mode-3-paints",
+    "file": "render/render.c",
+    "find": "!in->hidden && state->text_mode != 3",
+    "replace": "!in->hidden",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-stroke-fills-only",
+    "file": "render/render.c",
+    "find": "if (result == GPDFSCENE_OK && run && strokes) {",
+    "replace": "if (result == GPDFSCENE_OK && run && strokes && !fills) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-missing-width-face",
+    "file": "text/font.c",
+    "find": "if (!widths_stated && upem) {",
+    "replace": "if (0 && upem) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-differences-ignored",
+    "file": "text/font.c",
+    "find": "  if (encoding->differences[code][0]) {\n    return encoding->differences[code];\n  }",
+    "replace": "",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-base-falls-through",
+    "file": "text/font.c",
+    "find": "return 0; /* The base encoding leaves the code empty. */",
+    "replace": "(void)0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-symbol-pages",
+    "file": "text/font.c",
+    "find": "{0, 0xF000, 0xF100, 0xF200}",
+    "replace": "{0, 0, 0, 0}",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-symbolic-by-name",
+    "file": "text/font.c",
+    "find": "encoding->stated && !symbolic",
+    "replace": "encoding->stated",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-no-macroman",
+    "file": "text/font.c",
+    "find": "if (!glyph && cmaps->has_macintosh &&\n",
+    "replace": "if (0 && cmaps->has_macintosh &&\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-platform-0",
+    "file": "text/font.c",
+    "find": "(table.platform_id == 0 && !out->has_unicode)",
+    "replace": "(table.platform_id == 9)",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-numbered-names",
+    "file": "text/font.c",
+    "find": "return glyph <= 65535 ? glyph : 0;",
+    "replace": "return 0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-mac-by-code-last",
+    "file": "text/font.c",
+    "find": "    if (!glyph && cmaps->has_macintosh) {\n      glyph = mapped(face, &cmaps->macintosh, code);\n    }\n    return glyph;",
+    "replace": "    return glyph;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-clip-silent",
+    "file": "render/render.c",
+    "find": "(!in->hidden && state->text_mode >= 4)) {",
+    "replace": "0) {",
+    "tests": [
+      "testRender"
+    ]
+  }
 ]

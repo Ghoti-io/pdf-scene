@@ -4,16 +4,20 @@
 # Copyright (C) 2026 Corey Pennycuff
 #
 # This file is part of Ghoti.io PDF Scene.
-"""Compare what `draw` made with PDFium's drawing of the same pages.
+"""Compare what `draw` made with PDFium's and MuPDF's drawings of the pages.
 
 A pixel differs when nothing near it in the other drawing, within one pixel
 each way, is close to it: the two rasterizers weigh a pixel an edge crosses
 differently, and place a hairline either side of one.  A page differs when
-more than a small share of its pixels do.  Every page that differs must be
-listed, with the reason, in the file given.
+more than a small share of its pixels do.  A page that either of the two
+draws as we do is the same: they smooth the edges of small text differently
+from each other.  Every page that neither does must be listed, with the
+reason, in the file given.
 """
 import os
+import subprocess
 import sys
+import tempfile
 
 import pypdfium2
 
@@ -77,6 +81,36 @@ def theirs(path, index, scale=2.0):
     return width, height, bytes(out)
 
 
+def share_of(ours, width, height, other, w, h, close):
+    """The share of pixels that differ; 1 for pages of another size."""
+    if abs(w - width) > 1 or abs(h - height) > 1:
+        return 1.0
+    rows, columns = min(h, height), min(w, width)
+    a = b"".join(ours[3 * width * y:3 * (width * y + columns)]
+                 for y in range(rows))
+    b = b"".join(other[3 * w * y:3 * (w * y + columns)] for y in range(rows))
+    worst = max(unmatched(a, b, columns, rows, close),
+                unmatched(b, a, columns, rows, close))
+    return worst / (rows * columns)
+
+
+def mupdf(path, index, scratch):
+    """MuPDF's drawing of a page, or None where it has none."""
+    out = os.path.join(scratch, "page.ppm")
+    try:
+        subprocess.run(["mutool", "draw", "-q", "-r", "144", "-c", "rgb",
+                        "-o", out, path, str(index + 1)], check=True,
+                       timeout=120, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        return read_ppm(out)
+    except (subprocess.SubprocessError, OSError, ValueError,
+            AssertionError):
+        return None
+    finally:
+        if os.path.exists(out):
+            os.remove(out)
+
+
 def main():
     directory, expected_path = sys.argv[1], sys.argv[2]
     expected = {}
@@ -86,6 +120,7 @@ def main():
                 name, page = line.rstrip("\n").split("\t")[:2]
                 expected[(name, int(page))] = False
     same = differ = unexpected = refused = 0
+    scratch = tempfile.mkdtemp()
     with open(os.path.join(directory, "pages"), encoding="utf-8") as f:
         for line in f:
             number, page, path = line.rstrip("\n").split("\t", 2)
@@ -103,21 +138,18 @@ def main():
             except pypdfium2.PdfiumError:
                 refused += 1
                 continue
-            share = 1.0
             if os.environ.get("PIXELS_DEBUG") and (w, h) != (width, height):
                 print("SIZE", key[0], (width, height), (w, h))
-            if abs(w - width) <= 1 and abs(h - height) <= 1:
-                rows, columns = min(h, height), min(w, width)
-                a = b"".join(ours[3 * width * y:3 * (width * y + columns)]
-                             for y in range(rows))
-                b = b"".join(other[3 * w * y:3 * (w * y + columns)]
-                             for y in range(rows))
-                # The swatch pages are flat squares, where a color differs
-                # or does not.
-                close = SWATCH if key[0].startswith("color-") else CLOSE
-                worst = max(unmatched(a, b, columns, rows, close),
-                            unmatched(b, a, columns, rows, close))
-                share = worst / (rows * columns)
+            # The swatch pages are flat squares, where a color differs or
+            # does not.
+            close = SWATCH if key[0].startswith("color-") else CLOSE
+            share = share_of(ours, width, height, other, w, h, close)
+            if share > SHARE:
+                second = mupdf(path, int(page), scratch)
+                if second:
+                    share = min(share, share_of(ours, width, height,
+                                                second[2], second[0],
+                                                second[1], close))
             if share <= SHARE:
                 same += 1
                 continue
@@ -127,6 +159,7 @@ def main():
             else:
                 unexpected += 1
                 print("NEW\t%s\t%d\t%.4f\t%s" % (key + (share, path)))
+    os.rmdir(scratch)
     stale = [k for k, seen in expected.items() if not seen]
     for name, page in stale:
         print("GONE\t%s\t%d" % (name, page))

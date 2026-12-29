@@ -2,8 +2,9 @@
 
 **This library handles only part of a page so far.** Reading, it draws paths:
 lines, curves, fills, strokes and clipping, in every color space but patterns,
-forms, and layers that are on or off; text, images and shadings are left out,
-and counted for the caller. Writing, it turns paths, strokes, clips, solid colors and groups
+forms, layers that are on or off, and text in embedded Type 1, TrueType and
+CFF simple fonts; other text, images and shadings are left out, and counted
+for the caller. Writing, it turns paths, strokes, clips, solid colors and groups
 into PDF; text, gradients, images and patterns are refused, and reported.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF
@@ -82,7 +83,7 @@ make -C libs/pdf-scene test PREFIX="$PWD/.local"
 
 `make score` prints how many of the files' pages the library draws with
 nothing left out. `make pixels` draws those pages, and `make pixels-check`
-compares them with PDFium's drawing, in a container built from PDF's
+compares them with PDFium's and MuPDF's, in a container built from PDF's
 `tools/oracle/containers`. `make write` writes a set of drawings, and
 `make write-check` compares each in PDFium, MuPDF and Poppler with the list it
 was written from, in the same container. `make help` lists everything else.

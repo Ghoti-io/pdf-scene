@@ -1,10 +1,11 @@
-# Pages that draw unlike PDFium: file name, page from 0, and why.
+# Pages that draw unlike PDFium and MuPDF: file name, page from 0, and why.
 no-area.pdf	0	A diagonal line of no area: whole pixels here, weighed ones there.
 issue4260_reduced.pdf	0	Lines of no area: PDFium weighs them where they fall between pixels.
-perf_paths_clips.pdf	0	Curved clip edges are anti-aliased differently.
-vertical.pdf	1	Hairlines at the page's edges are weighed differently.
-vertical.pdf	2	Hairlines at the page's edges are weighed differently.
 color-icc-cmyk.pdf	0	Black through the profile: ours as Poppler draws it, PDFium apart.
 color-lab.pdf	0	A color outside sRGB: ours clips as Poppler does.
-IndexedCS_negative_and_high.pdf	0	Indices out of range are brought in, as the standard says; PDFium skips them.
-bug1743245.pdf	0	Lines thinner than a pixel: weighed here, drawn a whole pixel there.
+perf_text_truetype.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
+comments.pdf	2	Small text: the same glyphs, edges weighed differently by all three.
+file_pdfjs_test.pdf	0	Small text: the same glyphs, edges weighed differently by all three.
+issue7769.pdf	0	Small text: the same glyphs, edges weighed differently by both.
+perf_structure_annotations.pdf	0	Small text: the same glyphs, edges weighed differently by PDFium.
+issue17492.pdf	0	Lines thinner than a pixel: weighed here, drawn a whole pixel there.

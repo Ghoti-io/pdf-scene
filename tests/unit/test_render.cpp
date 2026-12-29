@@ -37,6 +37,8 @@
 #include <ghoti.io/shape-scene/sink.h>
 
 #include <gtest/gtest.h>
+
+#include "test_fonts.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -1238,6 +1240,239 @@ TEST(Color, ATransferFunctionIsReported) {
     ASSERT_EQ(l.render(), GPDFSCENE_OK) << c.state;
     EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_GRAPHICS_STATE), c.count) << c.state;
   }
+}
+
+/* A page that shows text in `/F`, whose font dictionary and program are
+ * objects 5 and 7. */
+string text_file(const string & content, const string & font,
+    const string & program, const string & key = "FontFile",
+    const string & flags = "32") {
+  return objects_file(content, "/Resources <</Font <</F 5 0 R>>>>",
+      {"<</Type /Font " + font + " /FontDescriptor 6 0 R>>",
+          "<</Type /FontDescriptor /Flags " + flags + " /" + key + " 7 0 R>>",
+          "<</Length " + std::to_string(program.size()) + ">>\nstream\n" +
+              program + "\nendstream"});
+}
+
+/* Which quarter of a square of 10 points at (x, 0) is inked: its glyph. */
+int glyph_at(const Loaded & l, int x) {
+  if (l.at(x + 2, 7) == BLACK) {
+    return 1;
+  }
+  if (l.at(x + 7, 7) == BLACK) {
+    return 2;
+  }
+  return l.at(x + 2, 2) == BLACK ? 3 : 0;
+}
+
+const char * const TYPE1 = "/Subtype /Type1 /BaseFont /T";
+
+TEST(Text, AType1FontShowsItsOwnEncodingsGlyphs) {
+  /* No widths: the program's own, half an em. */
+  Loaded l(text_file("BT /F 10 Tf (AB) Tj ET", TYPE1, fonts::type1()));
+  l.draw();
+  EXPECT_EQ(glyph_at(l, 0), 1);
+  EXPECT_EQ(glyph_at(l, 5), 2);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Text, ADictionaryEncodingNamesGlyphs) {
+  Loaded l(text_file("BT /F 10 Tf (AZ) Tj ET",
+      std::string(TYPE1) +
+          " /Encoding <</Differences [65 /c 90 /b]>> "
+          "/FirstChar 65 /Widths [1000]",
+      fonts::type1()));
+  l.draw();
+  EXPECT_EQ(glyph_at(l, 0), 3);
+  EXPECT_EQ(glyph_at(l, 10), 2) << "a width of 1000 is a whole em";
+}
+
+TEST(Text, ABaseEncodingLeavesWhatItDoesNotNameEmpty) {
+  Loaded l(text_file("BT /F 10 Tf (A) Tj ET",
+      std::string(TYPE1) + " /Encoding /WinAnsiEncoding", fonts::type1()));
+  l.draw();
+  EXPECT_EQ(glyph_at(l, 0), 0);
+  /* The program's encoding has code 65; the named one does not. */
+  Loaded expert(text_file("BT /F 10 Tf (A) Tj ET",
+      std::string(TYPE1) + " /Encoding /MacExpertEncoding", fonts::type1()));
+  expert.draw();
+  EXPECT_EQ(glyph_at(expert, 0), 0);
+}
+
+TEST(Text, PositionsAreThePdfs) {
+  struct Case {
+    const char * content;
+    int first;
+    int second;
+  };
+  const string font = std::string(TYPE1) + " /FirstChar 65 /Widths [500 500]";
+  for (const Case & c :
+      {Case{"BT /F 10 Tf 2 Tc (AA) Tj ET", 0, 7},
+          Case{"BT /F 10 Tf 5 Tw (AA) Tj ET", 0, 5},
+          Case{"BT /F 10 Tf [(A) -500 (A)] TJ ET", 0, 10},
+          Case{"BT /F 10 Tf 100 Tz [(A) -500 (A)] TJ ET", 0, 10},
+          Case{"BT /F 10 Tf 3 0 Td (A) Tj 7 0 Td (A) Tj ET", 3, 10},
+          Case{"BT /F 10 Tf 1 0 0 1 4 0 Tm (A) Tj (A) Tj ET", 4, 9},
+          Case{"BT /F 10 Tf 20 TL 0 20 Td (A) ' 5 0 Td (A) Tj ET", 0, 5},
+          Case{"BT /F 10 Tf 0 0 Td 8 TL 0 8 Td 0 2 (A) \" ET", 0, -1},
+          Case{"BT /F 10 Tf 0 8 Td 0 -8 TD (A) Tj 10 8 Td T* (A) Tj ET", 0,
+              10},
+          Case{"1 0 0 1 2 0 cm BT /F 10 Tf (A) Tj ET", 2, -1}}) {
+    Loaded l(text_file(c.content, font, fonts::type1()));
+    l.draw();
+    EXPECT_EQ(glyph_at(l, c.first), 1) << c.content;
+    if (c.second >= 0) {
+      EXPECT_EQ(glyph_at(l, c.second), 1) << c.content;
+    }
+    EXPECT_TRUE(gpdfscene_report_complete(&l.report)) << c.content;
+  }
+  /* Word space moves after code 32 alone; rise lifts; a narrower scale. */
+  Loaded spaced_out(text_file("BT /F 10 Tf 5 Tw ( A) Tj ET", font,
+      fonts::type1()));
+  spaced_out.draw();
+  EXPECT_EQ(spaced_out.at(2, 7), NONE);
+  Loaded risen(text_file("BT /F 10 Tf 5 Ts (A) Tj ET", font, fonts::type1()));
+  risen.draw();
+  EXPECT_EQ(risen.at(2, 2), BLACK);
+  Loaded narrow(text_file("BT /F 20 Tf 50 Tz (A) Tj ET", font,
+      fonts::type1()));
+  narrow.draw();
+  EXPECT_EQ(narrow.at(4, 7), BLACK);
+  EXPECT_EQ(narrow.at(7, 7), NONE);
+  Loaded pair(text_file("BT /F 20 Tf 50 Tz (AA) Tj ET", font, fonts::type1()));
+  pair.draw();
+  EXPECT_EQ(pair.at(8, 7), BLACK) << "the advance is scaled once";
+}
+
+TEST(Text, ANegativeSizeTurnsTheTextAbout) {
+  Loaded l(text_file("BT /F -10 Tf 10 10 Td (A) Tj ET", TYPE1,
+      fonts::type1()));
+  l.draw();
+  EXPECT_EQ(l.at(7, 2), BLACK);
+}
+
+TEST(Text, RenderingModesFillStrokeAndHide) {
+  for (const char * mode : {"0", "2", "4", "6"}) {
+    Loaded l(text_file("BT /F 10 Tf " + string(mode) + " Tr (A) Tj ET", TYPE1,
+        fonts::type1()));
+    l.draw();
+    EXPECT_EQ(l.at(2, 7), BLACK) << mode;
+  }
+  Loaded stroked(text_file(
+      "1 0 0 RG 2 w BT /F 20 Tf 1 Tr (A) Tj ET", TYPE1, fonts::type1()));
+  stroked.draw();
+  EXPECT_EQ(stroked.at(9, 5), RED) << "the edge, at x = 10";
+  EXPECT_EQ(stroked.at(4, 5), NONE) << "not the inside";
+  Loaded both(text_file("1 0 0 RG 2 w BT /F 20 Tf 2 Tr (A) Tj ET", TYPE1,
+      fonts::type1()));
+  both.draw();
+  EXPECT_EQ(both.at(4, 5), BLACK);
+  EXPECT_EQ(both.at(10, 5), RED);
+  /* Text that is never seen needs no font. */
+  Loaded unseen(text_file("BT /F 10 Tf 3 Tr (A) Tj ET", TYPE1, "not a font"));
+  ASSERT_EQ(unseen.render(), GPDFSCENE_OK);
+  EXPECT_EQ(unseen.count(GPDFSCENE_SKIPPED_TEXT), 0u);
+  for (const char * mode : {"3", "7"}) {
+    Loaded l(text_file("BT /F 10 Tf " + string(mode) + " Tr (A) Tj ET", TYPE1,
+        fonts::type1()));
+    l.draw();
+    EXPECT_EQ(glyph_at(l, 0), 0) << mode;
+    EXPECT_EQ(gpdfscene_report_complete(&l.report), string(mode) == "3") << mode;
+  }
+}
+
+TEST(Text, TextThatIsOffMovesAndDoesNotPaint) {
+  Loaded l(objects_file(
+      "BT /F 10 Tf /OC /Off BDC (A) Tj EMC (A) Tj ET",
+      "/Resources <</Font <</F 8 0 R>> /Properties <</Off 6 0 R>>>>",
+      {form_object(""), "<</Type /OCG /Name (off)>>", "null",
+          "<</Type /Font " + std::string(TYPE1) + " /FontDescriptor 9 0 R>>",
+          "<</Type /FontDescriptor /FontFile 10 0 R>>",
+          "<</Length " + std::to_string(fonts::type1().size()) +
+              ">>\nstream\n" + fonts::type1() + "\nendstream"},
+      LAYERS));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), NONE);
+  EXPECT_EQ(glyph_at(l, 5), 1);
+}
+
+const char * const TRUETYPE = "/Subtype /TrueType /BaseFont /T";
+
+/* The glyph that code `A` shows with a font of those subtables. */
+int truetype_glyph(const std::vector<fonts::Cmap> & maps,
+    const string & entries, const string & flags) {
+  Loaded l(text_file("BT /F 10 Tf (A) Tj ET", TRUETYPE + entries,
+      fonts::truetype(maps), "FontFile2", flags));
+  l.draw();
+  return glyph_at(l, 0);
+}
+
+TEST(Text, ATrueTypeFontsGlyphsComeThroughItsCharacterMaps) {
+  const string ansi = " /Encoding /WinAnsiEncoding";
+  /* Nonsymbolic with an encoding: the name's character, in (3,1). */
+  EXPECT_EQ(truetype_glyph({{3, 1, {{'A', 2}}}}, ansi, "32"), 2);
+  EXPECT_EQ(truetype_glyph({{3, 1, {{'B', 3}}}},
+                " /Encoding <</Differences [65 /B]>>", "32"),
+      3);
+  /* Without (3,1): the name's MacRoman code, in (1,0). */
+  EXPECT_EQ(truetype_glyph({{1, 0, {{'A', 3}}}}, ansi, "32"), 3);
+  EXPECT_EQ(truetype_glyph({{1, 0, {{'B', 3}}}},
+                " /Encoding <</Differences [65 /B]>>", "32"),
+      3);
+  /* Symbolic: the code itself, in (3,0) under its pages, or (1,0). */
+  EXPECT_EQ(truetype_glyph({{3, 0, {{0xF041, 2}}}}, "", "4"), 2);
+  EXPECT_EQ(truetype_glyph({{3, 0, {{'A', 3}}}}, ansi, "4"), 3);
+  EXPECT_EQ(truetype_glyph({{1, 0, {{'A', 2}}}}, "", "4"), 2);
+  EXPECT_EQ(truetype_glyph(
+                {{3, 0, {{0xF041, 2}}}, {1, 0, {{'A', 3}}}}, "", "4"),
+      2);
+  EXPECT_EQ(truetype_glyph({{3, 1, {{'A', 3}}}}, "", "4"), 3);
+  /* A map of the Unicode platform stands in for (3,1). */
+  EXPECT_EQ(truetype_glyph({{0, 3, {{'A', 2}}}}, ansi, "32"), 2);
+  /* A name that is only a number is that glyph. */
+  EXPECT_EQ(truetype_glyph({{3, 1, {{'B', 2}}}},
+                " /Encoding <</Differences [65 /g3]>>", "32"),
+      3);
+  /* A name found nowhere: the code, in (1,0). */
+  EXPECT_EQ(truetype_glyph({{1, 0, {{'A', 2}}}},
+                " /Encoding <</Differences [65 /nothing]>>", "32"),
+      2);
+  /* No map at all: the code is the glyph, and 65 is none. */
+  EXPECT_EQ(truetype_glyph({}, "", "4"), 0);
+}
+
+TEST(Text, ClippingTextIsReportedUntilItClips) {
+  Loaded l(text_file("BT /F 10 Tf 7 Tr (A) Tj ET", TYPE1, fonts::type1()));
+  ASSERT_EQ(l.render(), GPDFSCENE_OK);
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+}
+
+TEST(Text, TextInAFontNotDrawnIsReportedAndStillTakesItsRoom) {
+  const string widths = " /FirstChar 65 /Widths [500]";
+  for (const string & font :
+      {string("/Subtype /Type0") + widths, TYPE1 + widths}) {
+    Loaded l(text_file("BT /F 10 Tf (A) Tj (A) Tj ET", font, "not a font"));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK);
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_TEXT), 2u) << font;
+  }
+  Loaded missing(file("BT /F 10 Tf (A) Tj ET"));
+  ASSERT_EQ(missing.render(), GPDFSCENE_OK);
+  EXPECT_EQ(missing.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+  EXPECT_EQ(missing.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+}
+
+TEST(Text, AFormDrawnInAnotherFontSizeIsRecordedAgain) {
+  Loaded l(objects_file(
+      "BT /F 10 Tf ET /G Do BT /F 20 Tf ET 1 0 0 1 10 0 cm /G Do",
+      "/Resources <</Font <</F 6 0 R>> /XObject <</G 5 0 R>>>>",
+      {form_object("BT (A) Tj ET"),
+          "<</Type /Font " + std::string(TYPE1) + " /FontDescriptor 7 0 R>>",
+          "<</Type /FontDescriptor /FontFile 8 0 R>>",
+          "<</Length " + std::to_string(fonts::type1().size()) +
+              ">>\nstream\n" + fonts::type1() + "\nendstream"}));
+  l.draw();
+  EXPECT_EQ(glyph_at(l, 0), 1);
+  EXPECT_EQ(l.at(18, 3), BLACK) << "twice the size the second time";
 }
 
 int main(int argc, char ** argv) {

@@ -48,23 +48,23 @@ the source.
 | `SC` | Applied in the space in force. |
 | `scn` | Applied in the space in force. |
 | `SCN` | Applied in the space in force. |
-| `BT` | Begins a text object. Text is not drawn. |
-| `ET` | After text shown in a clipping mode, nothing more is drawn until `Q`: its outlines are not known. |
-| `Tc` | Text state, which only text uses: ignored. |
-| `Tw` | Text state, which only text uses: ignored. |
-| `Tz` | Text state, which only text uses: ignored. |
-| `TL` | Text state, which only text uses: ignored. |
-| `Tf` | Text state, which only text uses: ignored. |
-| `Tr` | Only whether the mode clips is read. |
-| `Ts` | Text state, which only text uses: ignored. |
-| `Td` | Text state, which only text uses: ignored. |
-| `TD` | Text state, which only text uses: ignored. |
-| `Tm` | Text state, which only text uses: ignored. |
-| `T*` | Text state, which only text uses: ignored. |
-| `Tj` | Not drawn: reported. |
-| `'` | Not drawn: reported. |
-| `"` | Not drawn: reported. |
-| `TJ` | Not drawn: reported. |
+| `BT` | Begins a text object. |
+| `ET` | After text shown in a clipping mode, nothing more is drawn until `Q`: its outlines are not yet clipped to. |
+| `Tc` | Applied. |
+| `Tw` | Applied. |
+| `Tz` | Applied. |
+| `TL` | Applied. |
+| `Tf` | An embedded Type 1, TrueType or CFF simple font; text in any other is reported. |
+| `Tr` | Applied, but for clipping. |
+| `Ts` | Applied. |
+| `Td` | Applied. |
+| `TD` | Applied. |
+| `Tm` | Applied. |
+| `T*` | Applied. |
+| `Tj` | Drawn. |
+| `'` | Drawn. |
+| `"` | Drawn. |
+| `TJ` | Drawn. |
 | `d0` | A glyph's metrics, outside a page's content: ignored. |
 | `d1` | A glyph's metrics, outside a page's content: ignored. |
 | `Do` | Forms drawn; images reported. |

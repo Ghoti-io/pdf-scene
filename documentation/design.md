@@ -159,6 +159,27 @@ in double precision, so a function gives the same bits on every host.
   specification does not say which cubic spline it means, and
   `gpdfscene_function_approximated()` says so.
 
+## Text
+
+A font dictionary is read once for a page. Its embedded program becomes a
+face in the caller's store, which owns it for as long as a display list does.
+Each code of a simple font is mapped to a glyph when the font is read:
+
+| Font | How a code finds its glyph |
+| --- | --- |
+| Type 1, CFF | The name the dictionary's encoding gives it; through (3,1) where the program has no such name. With no encoding stated, the program's own. |
+| TrueType, stated encoding, not symbolic | The name's character in (3,1) or a Unicode-platform map; its MacRoman code in (1,0); the name in `post`; `gN` as glyph N; the code in (1,0). |
+| TrueType, otherwise | The code in (3,0) under its pages, (1,0), a Unicode map; then the dictionary's name. With no map at all, the code is the glyph. |
+
+A font the dictionary calls TrueType follows the TrueType rows whatever its
+outlines are, when it has a character map. Positions come from the PDF's
+`/Widths` and text state, never from shaping; a font with no widths moves by
+its program's advances. Glyphs are unhinted. A stroked glyph's outline is
+carried into user space, so that the line width is measured there.
+
+Not yet drawn, and reported: fonts that are not embedded, composite and Type 3
+fonts, and any clipping rendering mode (what follows it on the page is lost).
+
 ## Testing
 
 `make functions` evaluates 400 generated functions, and `make functions-check`
@@ -178,10 +199,11 @@ Other PDF software is used as an oracle for its behavior only. No source of
 another implementation is read or ported.
 
 `make pixels-check` draws every page nothing is left out of, at two pixels to
-a point, and compares it with PDFium's drawing without annotations. A pixel
+a point, and compares it with PDFium's drawing without annotations, and with
+MuPDF's where that one differs: matching either is matching. A pixel
 differs when nothing within one pixel of it in the other drawing is within 64
 of 255 in each channel, and a page differs when more than 0.2% of its pixels
-do. The pages that differ are listed with reasons in
+do. The pages that neither draws as we do are listed with reasons in
 `tools/pixels/expected.txt`. Where an operator is given more operands than
 it takes, the last ones are used, as the notation reads and Poppler does;
 PDFium and MuPDF take the first.
