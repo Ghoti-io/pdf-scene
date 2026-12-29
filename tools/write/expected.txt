@@ -1,3 +1,5 @@
 # Differences from the list's own drawing that are understood.
 # scene renderer most-pixels reason
+soft-masks mupdf 370 MuPDF draws a masked group inside a half-opaque masked group at a quarter, not a half as PDFium, Poppler and the list do
+soft-masks poppler 16 Poppler leaves a fringe at the edges of a mask's picture
 patterns poppler 48 Poppler leaves a faint fringe a pixel outside the edges of a tile's cells

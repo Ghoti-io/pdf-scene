@@ -31,6 +31,7 @@
 
 #include "internal.h"
 #include <ghoti.io/shape-scene/image_paint.h>
+#include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/pattern.h>
 
 #include <ghoti.io/color/color.h>
@@ -59,6 +60,7 @@ typedef struct {
   double fill_alpha;
   double stroke_alpha;
   uint32_t composite;
+  size_t mask; /* 0 for none, else the number of its form and one. */
   GPDF_Ref ref;
 } Gpdfw_State;
 
@@ -99,6 +101,7 @@ typedef struct {
   int scale;
   double scaling;     /* Target units per unit of the frame's content. */
   GSHGEOM_Map placement; /* A picture's, in its parent. */
+  size_t mask; /* A group's soft mask, as a state has it. */
   double opacity;     /* A group's. */
   uint32_t composite;
   int isolated;
@@ -338,12 +341,14 @@ static const char * blend_name(uint32_t composite) {
 
 /* `/Gn gs`, with the state made if the page has none like it. */
 static GSHSCENE_Result use_state(
-    Gpdfw_Run * run, double fill, double stroke, uint32_t composite) {
+    Gpdfw_Run * run, double fill, double stroke, uint32_t composite,
+    size_t mask, const GPDF_Object * soft) {
   size_t index = 0;
   while (index < run->state_count &&
       !(run->states[index].fill_alpha == fill &&
           run->states[index].stroke_alpha == stroke &&
-          run->states[index].composite == composite)) {
+          run->states[index].composite == composite &&
+        run->states[index].mask == mask)) {
     index++;
   }
   if (index == run->state_count) {
@@ -354,8 +359,9 @@ static GSHSCENE_Result use_state(
     }
     run->states = grown;
     Gpdfw_Document * document = run->document;
-    const GPDF_Object * values[4] = {0};
-    static const char * const keys[4] = {"Type", "ca", "CA", "BM"};
+    const GPDF_Object * values[5] = {0};
+    static const char * const keys[5] = {"Type", "ca", "CA", "BM", "SMask"};
+    values[4] = soft;
     GSHSCENE_Result result = gpdfw_name(document, "ExtGState", &values[0]);
     if (result == GSHSCENE_OK) {
       result = gpdfw_result(
@@ -370,7 +376,8 @@ static GSHSCENE_Result use_state(
     }
     const GPDF_Object * dictionary = NULL;
     if (result == GSHSCENE_OK) {
-      result = gpdfw_dictionary(document, keys, values, 4, &dictionary);
+      result = gpdfw_dictionary(
+          document, keys, values, soft ? 5 : 4, &dictionary);
     }
     if (result == GSHSCENE_OK) {
       result = gpdfw_result(
@@ -382,6 +389,7 @@ static GSHSCENE_Result use_state(
     run->states[index].fill_alpha = fill;
     run->states[index].stroke_alpha = stroke;
     run->states[index].composite = composite;
+    run->states[index].mask = mask;
     run->state_count++;
   }
   run->transparency = 1;
@@ -508,13 +516,15 @@ static GSHSCENE_Result close_picture(Gpdfw_Run * run) {
 static GSHSCENE_Result close_group(Gpdfw_Run * run) {
   double opacity = top(run)->opacity;
   uint32_t composite = top(run)->composite;
+  size_t mask = top(run)->mask;
   size_t index = 0;
   GSHSCENE_Result result = frame_to_form(run, &index);
   if (result != GSHSCENE_OK) {
     return result;
   }
   gpdfw_text(content(run), "q\n");
-  result = use_state(run, opacity, opacity, composite);
+  /* The mask's own state was made when the group began. */
+  result = use_state(run, opacity, opacity, composite, mask, NULL);
   if (result == GSHSCENE_OK) {
     result = draw_form(run, index);
   }
@@ -1144,7 +1154,8 @@ static GSHSCENE_Result fill_path(Gpdfw_Run * run, const GSHGEOM_Path * path,
   GSHSCENE_Result result = GSHSCENE_OK;
   gpdfw_text(content(run), "q\n");
   if (rgba[3] < 1.0) {
-    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);
+    result = use_state(
+        run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER, 0, NULL);
   }
   if (result == GSHSCENE_OK && !shade) {
     write_color(run, rgba, "rg\n");
@@ -1223,7 +1234,8 @@ static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
   }
   gpdfw_text(content(run), "q\n");
   if (result == GSHSCENE_OK && rgba[3] < 1.0) {
-    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);
+    result = use_state(
+        run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER, 0, NULL);
   }
   if (result != GSHSCENE_OK) {
     gpdfw_text(content(run), "Q\n");
@@ -1637,7 +1649,8 @@ static GSHSCENE_Result stroke_native(Gpdfw_Run * run,
   }
   gpdfw_text(content(run), "q\n");
   if (rgba[3] < 1.0) {
-    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);
+    result = use_state(
+        run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER, 0, NULL);
   }
   if (result == GSHSCENE_OK) {
     static const char * const caps[3] = {"0 J\n", "1 J\n", "2 J\n"};
@@ -1926,6 +1939,9 @@ static GSHSCENE_Result instance_unit(
 
 /* ---- The walk ---------------------------------------------------------- */
 
+static GSHSCENE_Result mask_of(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    size_t count, size_t * out);
+
 static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count) {
   /* A picture ends where the walk comes back out of it. */
@@ -1965,10 +1981,22 @@ static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     return GSHSCENE_OK;
   case GSHSCENE_ITEM_GROUP_PUSH: {
     double scaling = top(run)->scaling;
+    size_t mask = 0;
+    if (item->group.soft_mask) {
+      result = mask_of(run, item, count, &mask);
+      if (result == GSHSCENE_ERR_REFUSED) {
+        return refuse_here(
+            run, item, chain, count, GSHSCENE_REASON_SOFT_MASK);
+      }
+      if (result != GSHSCENE_OK) {
+        return result;
+      }
+    }
     result = frame_push(run, count, top(run)->base);
     if (result == GSHSCENE_OK) {
       Gpdfw_Frame * frame = top(run);
       frame->scaling = scaling;
+      frame->mask = mask;
       frame->opacity = item->group.opacity;
       frame->composite = item->group.composite;
       frame->isolated =
@@ -2001,9 +2029,10 @@ static double points_per_unit(uint32_t unit_of_target) {
 
 /* ---- Tiling patterns ----------------------------------------------------- */
 
-/* Walk a pattern's tile into a form of its own, with `foreground` for what the
- * tile leaves to its paint, and give the form's number. */
-static GSHSCENE_Result tile_form(Gpdfw_Run * run, const GSHSCENE_List * tile,
+/* Walk a picture held by a paint or a mask, a pattern's tile or a soft mask's
+ * picture, into a form of its own, with `foreground` for what the picture
+ * leaves to its paint, and give the form's number. */
+static GSHSCENE_Result picture_form(Gpdfw_Run * run, const GSHSCENE_List * tile,
     const GSHSCENE_Color * foreground, double scaling, size_t * out_index) {
   const GPDF_Allocator * a = &run->sink->allocator;
   const Gpdfw_Run outer = *run;
@@ -2139,7 +2168,7 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
       memcpy(foreground.rgba, tint, sizeof tint);
     }
     GSHSCENE_Result made =
-        tile_form(run, tile, &foreground, scaling, &form);
+        picture_form(run, tile, &foreground, scaling, &form);
     if (made != GSHSCENE_OK) {
       return made;
     }
@@ -2223,6 +2252,216 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
   out->index = (uint32_t)run->pattern_count++;
   alpha[3] = paint->rgba[3];
   return set_add(run, &top(run)->patterns, out->index);
+}
+
+/* ---- Soft masks ---------------------------------------------------------- */
+
+/* A transfer as a function, or NULL for the identity. */
+static GSHSCENE_Result transfer_of(Gpdfw_Run * run,
+    const GSHSCENE_Transfer * transfer, const GPDF_Object ** out) {
+  Gpdfw_Document * document = run->document;
+  const GPDF_Allocator * a = &run->sink->allocator;
+  *out = NULL;
+  if (transfer->kind == GSHSCENE_TRANSFER_IDENTITY) {
+    return GSHSCENE_OK;
+  }
+  static const double unit[2] = {0, 1};
+  const GPDF_Object * values[5] = {0};
+  GSHSCENE_Result result = real_array(document, unit, 2, &values[1]);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  if (transfer->kind == GSHSCENE_TRANSFER_EXPONENTIAL) {
+    static const char * const keys[5] = {
+        "FunctionType", "Domain", "N", "C0", "C1"};
+    result = gpdfw_result(
+        gpdf_object_new_integer(document->arena, 2, &values[0]));
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(
+          gpdf_object_new_real(document->arena, transfer->n, &values[2]));
+    }
+    if (result == GSHSCENE_OK) {
+      result = real_array(document, &transfer->c0, 1, &values[3]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = real_array(document, &transfer->c1, 1, &values[4]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_dictionary(document, keys, values, 5, out);
+    }
+    return result;
+  }
+  if (transfer->kind != GSHSCENE_TRANSFER_TABLE) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  static const char * const keys[5] = {
+      "FunctionType", "Domain", "Range", "Size", "BitsPerSample"};
+  const size_t count = transfer->sample_count;
+  unsigned char * data = a->malloc_fn(a->ctx, 2 * count);
+  if (!data) {
+    return GSHSCENE_ERR_OOM;
+  }
+  for (size_t i = 0; i < count; i++) {
+    const uint32_t whole =
+        (uint32_t)(channel(transfer->samples[i]) * 65535 + 0.5);
+    data[2 * i] = (unsigned char)(whole >> 8);
+    data[2 * i + 1] = (unsigned char)whole;
+  }
+  result =
+      gpdfw_result(gpdf_object_new_integer(document->arena, 0, &values[0]));
+  if (result == GSHSCENE_OK) {
+    result = real_array(document, unit, 2, &values[2]);
+  }
+  const GPDF_Object * size = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_integer(
+        document->arena, (int64_t)count, &size));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, &size, 1, &values[3]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_integer(document->arena, 16, &values[4]));
+  }
+  const GPDF_Object * dictionary = NULL;
+  const GPDF_Object * stream = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, 5, &dictionary);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_stream(
+        document->arena, dictionary, data, 2 * count, &stream));
+  }
+  a->free_fn(a->ctx, data);
+  GPDF_Ref ref = {0};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(document->doc, stream, &ref));
+  }
+  if (result == GSHSCENE_OK) {
+    result =
+        gpdfw_result(gpdf_object_new_reference(document->arena, ref, out));
+  }
+  return result;
+}
+
+static bool in_srgb(const GSHSCENE_Color_Space * space) {
+  return gshscene_color_space_is_target(space) ||
+      (space->primaries == GCOL_PRIMARIES_SRGB &&
+          space->transfer == GCOL_TRANSFER_SRGB);
+}
+
+/* The soft mask of a group about to begin, made a graphics state: `*out` is
+ * what the frame keeps of it.  ::GSHSCENE_ERR_REFUSED for a mask PDF does not
+ * say: one acting on shape, luminance other than PDF's or outside sRGB, a
+ * stitched transfer, or a picture holding something that is not written. */
+static GSHSCENE_Result mask_of(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    size_t count, size_t * out) {
+  GSHSCENE_Mask mask;
+  if (gshscene_resource_mask(item->group.soft_mask, &mask) != GSHSCENE_OK) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const bool alpha = mask.mode == GSHSCENE_MASK_ALPHA;
+  /* Another luminance than PDF's is not claimed, so the plan refused it. */
+  if (mask.acts_on != GSHSCENE_MASK_ACTS_ON_OPACITY ||
+      !in_srgb(&mask.render_space) ||
+      (!alpha &&
+          (!in_srgb(&mask.space) || !in_srgb(&mask.backdrop_space)))) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  /* From the mask's space to this content. */
+  size_t base = 0;
+  for (size_t i = run->frame_count; i > 0; i--) {
+    if (run->frames[i - 1].is_form) {
+      base = run->frames[i - 1].base;
+      break;
+    }
+  }
+  GSHGEOM_Map placed;
+  run->maps[count - 1] = item->group.soft_mask_map.dim
+      ? item->group.soft_mask_map
+      : run->identity;
+  GSHSCENE_Result result = geometry(gshgeom_map_compose_chain(run->maps + base,
+      count - base, base == 0 ? &run->target_map : &run->identity, &placed));
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  const GSHSCENE_List * picture = gshscene_resource_picture(mask.picture);
+  if (!picture) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const double scaling = stretch(&placed) * top(run)->scaling;
+  size_t inner = 0;
+  result = picture_form(run, picture, &run->foreground, scaling, &inner);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  /* The mask's group places the picture and states how it composites. */
+  result = frame_push(run, count, top(run)->base);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  top(run)->isolated = 1;
+  gpdfw_matrix(content(run), &placed);
+  result = draw_form(run, inner);
+  size_t group = 0;
+  if (result == GSHSCENE_OK) {
+    result = frame_to_form(run, &group);
+  }
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+
+  Gpdfw_Document * document = run->document;
+  const char * keys[5] = {"Type", "S", "G"};
+  const GPDF_Object * values[5] = {0};
+  size_t used = 3;
+  result = gpdfw_name(document, "Mask", &values[0]);
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, alpha ? "Alpha" : "Luminosity", &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_reference(
+        document->arena, run->forms[group].ref, &values[2]));
+  }
+  if (result == GSHSCENE_OK && !alpha &&
+      (mask.backdrop[0] != 0 || mask.backdrop[1] != 0 ||
+          mask.backdrop[2] != 0)) {
+    keys[used] = "BC";
+    result = real_array(document, mask.backdrop, 3, &values[used++]);
+  }
+  const GPDF_Object * function = NULL;
+  if (result == GSHSCENE_OK) {
+    result = transfer_of(run, &mask.transfer, &function);
+  }
+  if (result == GSHSCENE_OK && function) {
+    keys[used] = "TR";
+    values[used++] = function;
+  }
+  const GPDF_Object * soft = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, used, &soft);
+  }
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  /* The state is made now, for the group's opacity and blend, and is this
+   * group's alone, as its placement is: its number keys it. */
+  const size_t number = run->state_count + 1;
+  Gpdfw_Set unused = top(run)->states;
+  memset(&top(run)->states, 0, sizeof top(run)->states);
+  const size_t length = content(run)->length;
+  result = use_state(run, item->group.opacity, item->group.opacity,
+      item->group.composite, number, soft);
+  content(run)->length = length;
+  if (top(run)->states.items) {
+    run->sink->allocator.free_fn(
+        run->sink->allocator.ctx, top(run)->states.items);
+  }
+  top(run)->states = unused;
+  *out = number;
+  return result;
 }
 
 /* ---- The job ----------------------------------------------------------- */
@@ -2414,7 +2653,12 @@ static GSHSCENE_Result op_caps(void * impl, const GSHSCENE_Target * target,
   out->flags = GSHSCENE_CAP_CAN_BLOCK | GSHSCENE_CAP_CLIP_AA |
       GSHSCENE_CAP_STROKE_EXPAND | GSHSCENE_CAP_GROUP_NON_ISOLATED |
       GSHSCENE_CAP_GROUP_KNOCKOUT | GSHSCENE_CAP_GLYPHS_FROM_FONT |
-      GSHSCENE_CAP_STROKE_RUNS | GSHSCENE_CAP_PATTERN;
+      GSHSCENE_CAP_STROKE_RUNS | GSHSCENE_CAP_PATTERN |
+      GSHSCENE_CAP_GROUP_SOFT_MASK;
+  out->mask_native = GSHSCENE_MASK_NATIVE_ALPHA |
+      GSHSCENE_MASK_NATIVE_LUMINANCE | GSHSCENE_MASK_NATIVE_BACKDROP |
+      GSHSCENE_MASK_NATIVE_TRANSFER_EXPONENTIAL |
+      GSHSCENE_MASK_NATIVE_TRANSFER_TABLE | GSHSCENE_MASK_NATIVE_COEFF_LUM;
   out->gradient_kinds = (UINT32_C(1) << GSHSCENE_GRADIENT_LINEAR) |
       (UINT32_C(1) << GSHSCENE_GRADIENT_RADIAL);
   out->gradient_extends = (UINT32_C(1) << GSHSCENE_EXTEND_PAD) |

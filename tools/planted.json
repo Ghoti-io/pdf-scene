@@ -317,7 +317,7 @@
  {
   "id": "write-alpha-dropped",
   "file": "write/sink.c",
-  "find": "  if (rgba[3] < 1.0) {\n    result = use_state(run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER);\n  }\n  if (result == GSHSCENE_OK && !shade) {",
+  "find": "  if (rgba[3] < 1.0) {\n    result = use_state(\n        run, rgba[3], rgba[3], GSHSCENE_COMPOSITE_SRC_OVER, 0, NULL);\n  }\n  if (result == GSHSCENE_OK && !shade) {",
   "replace": "  if (result == GSHSCENE_OK && !shade) {",
   "tests": [
    "testWrite"
@@ -326,8 +326,8 @@
  {
   "id": "write-group-opacity",
   "file": "write/sink.c",
-  "find": "result = use_state(run, opacity, opacity, composite);",
-  "replace": "result = use_state(run, 1.0, 1.0, composite);",
+  "find": "result = use_state(run, opacity, opacity, composite, mask, NULL);",
+  "replace": "result = use_state(run, 1.0, 1.0, composite, mask, NULL);",
   "tests": [
    "testWrite"
   ]
@@ -2119,6 +2119,42 @@
     "file": "write/sink.c",
     "find": "memcpy(foreground.rgba, tint, sizeof tint);",
     "replace": "foreground.rgba[3] = tint[3];",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mask-placement-ignored",
+    "file": "write/sink.c",
+    "find": "  gpdfw_matrix(content(run), &placed);\n  result = draw_form(run, inner);",
+    "replace": "  result = draw_form(run, inner);",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mask-luminance-as-alpha",
+    "file": "write/sink.c",
+    "find": "alpha ? \"Alpha\" : \"Luminosity\"",
+    "replace": "\"Alpha\"",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mask-backdrop-dropped",
+    "file": "write/sink.c",
+    "find": "keys[used] = \"BC\";",
+    "replace": "keys[used] = \"XX\";",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mask-transfer-dropped",
+    "file": "write/sink.c",
+    "find": "if (result == GSHSCENE_OK && function) {",
+    "replace": "if (result == GSHSCENE_OK && function && !alpha) {",
     "tests": [
       "testWrite"
     ]

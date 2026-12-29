@@ -27,6 +27,7 @@
  * to compare with other renderers.
  */
 
+#include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/pattern.h>
 #include <ghoti.io/shape-scene/image_paint.h>
 #include <ghoti.io/shape-scene/image.h>
@@ -1071,6 +1072,107 @@ TEST(Write, APatternThatDoesNotTileIsNotWritten) {
   const string pdf = write(s.list, &refused);
   EXPECT_EQ(refused, 2u);
   EXPECT_FALSE(has(pdf, "/PatternType"));
+  EXPECT_TRUE(has(pdf, "0 1 0 rg"));
+}
+
+/* Begin a group under a mask of `picture`, placed by `map`. */
+void masked(Scene & s, const GSHSCENE_Resource * picture, uint32_t mode,
+    const GSHGEOM_Map & map, double opacity = 1.0,
+    const std::function<void(GSHSCENE_Mask &)> & set = nullptr) {
+  GSHSCENE_Mask mask = {};
+  mask.picture = picture;
+  mask.mode = mode;
+  if (mode == GSHSCENE_MASK_LUMINANCE) {
+    mask.coefficients = GSHSCENE_MASK_COEFF_LUM;
+  }
+  if (set) {
+    set(mask);
+  }
+  const GSHSCENE_Resource * r = nullptr;
+  ASSERT_EQ(gshscene_store_intern_mask(s.store, &mask, &r), GSHSCENE_OK);
+  s.held.push_back(r);
+  GSHSCENE_Group group = {};
+  group.opacity = opacity;
+  group.isolation = GSHSCENE_ISOLATION_ISOLATED;
+  group.soft_mask = r;
+  group.soft_mask_map = map;
+  ASSERT_EQ(gshscene_list_group_push(s.list, &group, 0, 0.0), GSHSCENE_OK);
+}
+
+TEST(Write, SoftMasksAreSetInTheGraphicsState) {
+  Scene s;
+  const GSHSCENE_Resource * halves = s.picture([](Scene & inner) {
+    inner.fill(inner.box(0, 0, 8, 12), rgba(1, 1, 1));
+    inner.fill(inner.box(8, 0, 8, 12), rgba(1, 0, 0, 0.5));
+  });
+  /* By alpha, and by luminance. */
+  masked(s, halves, GSHSCENE_MASK_ALPHA, move(2, 2));
+  s.fill(s.box(2, 2, 20, 12), rgba(0, 0, 0.8));
+  s.ungroup();
+  masked(s, halves, GSHSCENE_MASK_LUMINANCE, move(26, 2));
+  s.fill(s.box(26, 2, 20, 12), rgba(0, 0, 0.8));
+  s.ungroup();
+  /* A backdrop shows where the picture draws nothing. */
+  masked(s, halves, GSHSCENE_MASK_LUMINANCE, move(2, 18), 1.0,
+      [](GSHSCENE_Mask & m) {
+        m.backdrop[0] = m.backdrop[1] = m.backdrop[2] = 0.4;
+      });
+  s.fill(s.box(2, 18, 20, 12), rgba(0, 0.5, 0));
+  s.ungroup();
+  /* An exponential transfer, and a table that turns the mask over. */
+  masked(s, halves, GSHSCENE_MASK_ALPHA, move(26, 18), 1.0,
+      [](GSHSCENE_Mask & m) {
+        m.transfer.kind = GSHSCENE_TRANSFER_EXPONENTIAL;
+        m.transfer.c1 = 1;
+        m.transfer.n = 2;
+      });
+  s.fill(s.box(26, 18, 20, 12), rgba(0.6, 0, 0));
+  s.ungroup();
+  static const double turned[2] = {1, 0};
+  masked(s, halves, GSHSCENE_MASK_ALPHA, move(2, 34), 1.0,
+      [](GSHSCENE_Mask & m) {
+        m.transfer.kind = GSHSCENE_TRANSFER_TABLE;
+        m.transfer.sample_count = 2;
+        m.transfer.samples = turned;
+      });
+  s.fill(s.box(2, 34, 20, 12), rgba(0.6, 0, 0.6));
+  s.ungroup();
+  /* A masked group inside another, which is half as opaque. */
+  masked(s, halves, GSHSCENE_MASK_ALPHA, move(26, 34), 0.5);
+  masked(s, halves, GSHSCENE_MASK_ALPHA, move(30, 34));
+  s.fill(s.box(26, 34, 20, 12), rgba(0, 0, 0));
+  s.ungroup();
+  s.ungroup();
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_TRUE(has(pdf, "/S /Alpha"));
+  EXPECT_TRUE(has(pdf, "/S /Luminosity"));
+  EXPECT_TRUE(has(pdf, "/BC [0.4 0.4 0.4]"));
+  EXPECT_TRUE(has(pdf, "/FunctionType 2"));
+  EXPECT_TRUE(has(pdf, "/BitsPerSample 16"));
+  /* The mask's picture is placed where the group says. */
+  EXPECT_TRUE(has(pdf, "1 0 0 1 26 2 cm"));
+  dump("soft-masks", pdf, draw(s.list));
+}
+
+TEST(Write, AMaskPdfDoesNotSayTakesItsGroupWithIt) {
+  Scene s;
+  const GSHSCENE_Resource * plain = s.picture([](Scene & inner) {
+    inner.fill(inner.box(0, 0, 8, 8), rgba(1, 1, 1));
+  });
+  /* Another luminance than PDF's. */
+  masked(s, plain, GSHSCENE_MASK_LUMINANCE, move(0, 0), 1.0,
+      [](GSHSCENE_Mask & m) { m.coefficients = GSHSCENE_MASK_COEFF_W3C; });
+  s.fill(s.box(0, 0, 8, 8), rgba(1, 0, 0));
+  s.ungroup();
+  s.fill(s.box(10, 0, 8, 8), rgba(0, 1, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 0;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 1u);
+  EXPECT_FALSE(has(pdf, "1 0 0 rg"));
   EXPECT_TRUE(has(pdf, "0 1 0 rg"));
 }
 

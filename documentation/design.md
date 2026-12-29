@@ -137,6 +137,12 @@ tiling pattern whose one operator draws the tile, itself a form. An uncolored
 pattern is written colored, in its tint. A tile that holds something that is
 not written makes its pattern refused.
 
+A group's soft mask is set in the graphics state the group is drawn under: an
+alpha or luminosity mask whose group is a form drawing the mask's picture at its
+place, with the backdrop and an exponential or sampled transfer. A mask acting on
+shape, another luminance than PDF's, a stitched transfer and a picture holding
+something unwritten refuse the group.
+
 Glyphs from a font are written as text. The writer collects the glyphs each
 program draws, across lists and pages, and when the document is asked for
 embeds one subset of it that keeps glyph ids, with its widths and a `ToUnicode`
