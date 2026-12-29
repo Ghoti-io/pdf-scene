@@ -1,2 +1,3 @@
 # Differences from the list's own drawing that are understood.
 # scene renderer most-pixels reason
+patterns poppler 48 Poppler leaves a faint fringe a pixel outside the edges of a tile's cells

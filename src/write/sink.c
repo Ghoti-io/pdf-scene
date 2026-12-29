@@ -31,6 +31,7 @@
 
 #include "internal.h"
 #include <ghoti.io/shape-scene/image_paint.h>
+#include <ghoti.io/shape-scene/pattern.h>
 
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/color/transform.h>
@@ -90,6 +91,7 @@ typedef struct {
   Gpdfw_Set forms;
   Gpdfw_Set fonts;
   Gpdfw_Set shadings;
+  Gpdfw_Set patterns;
   size_t level;       /* The chain length of the item that opened it. */
   size_t base;        /* Chain levels already applied by placing the frame. */
   int is_form;        /* A picture's; otherwise the page or a group. */
@@ -125,6 +127,13 @@ typedef struct {
   size_t frame_capacity;
   Gpdfw_State * states;
   size_t state_count;
+  GPDF_Ref * patterns;
+  size_t pattern_count;
+  size_t pattern_capacity;
+  /* How many pattern tiles the walk is inside, and whether one of them held
+   * something that is not written. */
+  size_t tile_depth;
+  bool tile_refused;
   Gpdfw_Shading * shadings;
   size_t shading_count;
   size_t shading_capacity;
@@ -217,6 +226,9 @@ static void frame_free(Gpdfw_Run * run, Gpdfw_Frame * frame) {
   if (frame->forms.items) {
     a->free_fn(a->ctx, frame->forms.items);
   }
+  if (frame->patterns.items) {
+    a->free_fn(a->ctx, frame->patterns.items);
+  }
   if (frame->shadings.items) {
     a->free_fn(a->ctx, frame->shadings.items);
   }
@@ -245,7 +257,8 @@ static GSHSCENE_Result named(Gpdfw_Run * run, const Gpdfw_Set * set, char letter
     result = gpdfw_name(document, name, &parts[i]);
     if (result == GSHSCENE_OK) {
       result = gpdfw_result(gpdf_object_new_reference(document->arena,
-          kind == 3       ? run->shadings[index].ref
+          kind == 4       ? run->patterns[index]
+              : kind == 3 ? run->shadings[index].ref
               : kind == 2 ? gpdfw_font_ref(document, index)
               : kind == 1 ? run->states[index].ref
                           : run->forms[index].ref,
@@ -262,9 +275,9 @@ static GSHSCENE_Result named(Gpdfw_Run * run, const Gpdfw_Set * set, char letter
 
 static GSHSCENE_Result resources(
     Gpdfw_Run * run, const Gpdfw_Frame * frame, const GPDF_Object ** out) {
-  const GPDF_Object * values[4] = {0};
-  static const char * const keys[4] = {
-      "ExtGState", "XObject", "Font", "Shading"};
+  const GPDF_Object * values[5] = {0};
+  static const char * const keys[5] = {
+      "ExtGState", "XObject", "Font", "Shading", "Pattern"};
   GSHSCENE_Result result = named(run, &frame->states, 'G', 1, &values[0]);
   if (result == GSHSCENE_OK) {
     result = named(run, &frame->forms, 'X', 0, &values[1]);
@@ -276,7 +289,10 @@ static GSHSCENE_Result resources(
     result = named(run, &frame->shadings, 'S', 3, &values[3]);
   }
   if (result == GSHSCENE_OK) {
-    result = gpdfw_dictionary(run->document, keys, values, 4, out);
+    result = named(run, &frame->patterns, 'P', 4, &values[4]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(run->document, keys, values, 5, out);
   }
   return result;
 }
@@ -545,6 +561,12 @@ static int skip_step(
 
 static GSHSCENE_Result refuse_here(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count, GSHSCENE_Reason reason) {
+  if (run->tile_depth) {
+    /* The paint that draws the tile is what is refused. */
+    run->tile_refused = true;
+    skip_begin(run, item, count);
+    return GSHSCENE_OK;
+  }
   GSHSCENE_Result r = gshscene_job_report(
       run->job, GSHSCENE_ENTRY_REFUSED, reason, chain, count);
   if (r != GSHSCENE_OK) {
@@ -757,6 +779,7 @@ typedef struct {
   uint32_t index;
   GSHGEOM_Map map;
   bool image;
+  bool pattern; /* A color of its own: `map` is not used. */
   GSHGEOM_Map square;     /* An image's unit square, to its texels. */
   const double * stencil; /* The color a stencil takes, or NULL. */
 } Shade;
@@ -1128,6 +1151,14 @@ static GSHSCENE_Result fill_path(Gpdfw_Run * run, const GSHGEOM_Path * path,
     result = write_path(run, path, map, 1, NULL);
     gpdfw_text(content(run), fill_operator(rule));
   }
+  else if (result == GSHSCENE_OK && shade->pattern) {
+    char operand[40];
+    snprintf(operand, sizeof operand, "/Pattern cs /P%u scn\n",
+        (unsigned)shade->index);
+    gpdfw_text(content(run), operand);
+    result = write_path(run, path, map, 1, NULL);
+    gpdfw_text(content(run), fill_operator(rule));
+  }
   else if (result == GSHSCENE_OK) {
     result = write_path(run, path, map, 1, NULL);
     gpdfw_text(content(run),
@@ -1377,6 +1408,10 @@ static GSHSCENE_Result text_over(Gpdfw_Run * run, const GSHSCENE_Item * item,
   gshgeom_device_path_destroy(advances.path);
   return result;
 }
+static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
+    const GSHSCENE_Paint * paint, const GSHGEOM_Map * map, double alpha[4],
+    Shade * out);
+
 static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count) {
   if (gshscene_paint_notice(
@@ -1385,14 +1420,15 @@ static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   }
   const bool gradient = item->paint.kind == GSHSCENE_PAINT_GRADIENT;
   const bool image = item->paint.kind == GSHSCENE_PAINT_IMAGE;
-  const bool shaded = gradient || image;
+  const bool pattern = item->paint.kind == GSHSCENE_PAINT_PATTERN;
+  const bool shaded = gradient || image || pattern;
   if (!solid(&item->paint) && !shaded) {
     return refuse_here(run, item, chain, count, paint_reason(&item->paint));
   }
   double rgba[4] = {0, 0, 0, item->paint.rgba[3]};
   Shade shade = {0};
   GSHSCENE_Result result = gradient ? shading_of(run, &item->paint, &shade)
-      : image                       ? GSHSCENE_OK
+      : image || pattern            ? GSHSCENE_OK
                                     : paint_rgba(run, &item->paint, rgba);
   if (result != GSHSCENE_OK) {
     return result == GSHSCENE_ERR_OOM
@@ -1414,6 +1450,12 @@ static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     if (result == GSHSCENE_ERR_REFUSED) {
       gshgeom_path_destroy(owned);
       return refuse_here(run, item, chain, count, GSHSCENE_REASON_IMAGE);
+    }
+  }
+  if (result == GSHSCENE_OK && pattern) {
+    result = pattern_of(run, &item->paint, &map, rgba, &shade);
+    if (result == GSHSCENE_ERR_REFUSED) {
+      return refuse_here(run, item, chain, count, GSHSCENE_REASON_PATTERN);
     }
   }
   if (result == GSHSCENE_OK && !shaded) {
@@ -1748,14 +1790,17 @@ static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   if (gshscene_stroke_notice(item, run->maps, count - 1, target)) {
     return GSHSCENE_OK;
   }
-  const bool shaded = item->paint.kind == GSHSCENE_PAINT_GRADIENT;
+  const bool pattern = item->paint.kind == GSHSCENE_PAINT_PATTERN;
+  const bool shaded =
+      item->paint.kind == GSHSCENE_PAINT_GRADIENT || pattern;
   if (!solid(&item->paint) && !shaded) {
     return refuse_here(run, item, chain, count, paint_reason(&item->paint));
   }
   double rgba[4] = {0, 0, 0, item->paint.rgba[3]};
   Shade shade = {0};
-  GSHSCENE_Result result = shaded ? shading_of(run, &item->paint, &shade)
-                                  : paint_rgba(run, &item->paint, rgba);
+  GSHSCENE_Result result = pattern ? GSHSCENE_OK
+      : shaded                     ? shading_of(run, &item->paint, &shade)
+                                   : paint_rgba(run, &item->paint, rgba);
   if (result != GSHSCENE_OK) {
     return result == GSHSCENE_ERR_OOM
         ? result
@@ -1770,6 +1815,12 @@ static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   GSHGEOM_Path * owned = NULL;
   if (result == GSHSCENE_OK) {
     result = unit_map(run, item, count, &map);
+  }
+  if (result == GSHSCENE_OK && pattern) {
+    result = pattern_of(run, &item->paint, &map, rgba, &shade);
+    if (result == GSHSCENE_ERR_REFUSED) {
+      return refuse_here(run, item, chain, count, GSHSCENE_REASON_PATTERN);
+    }
   }
   if (result == GSHSCENE_OK) {
     result = outline_of(run, item->resource, &path, &owned);
@@ -1935,6 +1986,245 @@ static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   }
 }
 
+static double points_per_unit(uint32_t unit_of_target) {
+  switch (unit_of_target) {
+  case GSHSCENE_UNIT_PIXEL:
+    return 0.75;
+  case GSHSCENE_UNIT_INCH:
+    return 72.0;
+  case GSHSCENE_UNIT_MILLIMETER:
+    return 72.0 / 25.4;
+  default:
+    return 1.0;
+  }
+}
+
+/* ---- Tiling patterns ----------------------------------------------------- */
+
+/* Walk a pattern's tile into a form of its own, with `foreground` for what the
+ * tile leaves to its paint, and give the form's number. */
+static GSHSCENE_Result tile_form(Gpdfw_Run * run, const GSHSCENE_List * tile,
+    const GSHSCENE_Color * foreground, double scaling, size_t * out_index) {
+  const GPDF_Allocator * a = &run->sink->allocator;
+  const Gpdfw_Run outer = *run;
+  size_t bytes = gshscene_expansion_bytes(tile);
+  void * memory = a->malloc_fn(a->ctx, bytes ? bytes : 1);
+  GSHSCENE_Expansion walk;
+  GSHGEOM_Map * maps = NULL;
+  size_t * stop = NULL;
+  GSHSCENE_Result result = GSHSCENE_ERR_OOM;
+  if (memory &&
+      gshscene_expansion_init(&walk, tile, memory, bytes) == GSHSCENE_OK) {
+    maps = a->calloc_fn(a->ctx, walk.capacity + 1, sizeof *maps);
+    stop = a->calloc_fn(a->ctx, walk.capacity + 1, sizeof *stop);
+  }
+  if (maps && stop) {
+    run->walk = walk;
+    run->walk_memory = memory;
+    run->maps = maps;
+    run->stop = stop;
+    run->target_map = run->identity;
+    run->foreground = *foreground;
+    run->skip_level = 0;
+    run->tile_depth++;
+    result = frame_push(run, 0, 0);
+  }
+  const size_t base = run->frame_count;
+  if (result == GSHSCENE_OK) {
+    top(run)->is_form = 1;
+    top(run)->scaling = scaling;
+    const GSHSCENE_Item * item;
+    const size_t * chain;
+    size_t count;
+    while (result == GSHSCENE_OK &&
+        gshscene_expansion_next(&run->walk, &item, &chain, &count)) {
+      gshscene_job_work(run->job, 1);
+      result = unit(run, item, chain, count);
+      if (result == GSHSCENE_OK) {
+        result = content(run)->failed;
+      }
+    }
+    while (result == GSHSCENE_OK && run->frame_count > base &&
+        top(run)->is_form) {
+      result = close_picture(run);
+    }
+    if (result == GSHSCENE_OK && run->frame_count != base) {
+      result = GSHSCENE_ERR_INTERNAL;
+    }
+    if (result == GSHSCENE_OK && run->tile_refused) {
+      result = GSHSCENE_ERR_REFUSED;
+    }
+    if (result == GSHSCENE_OK) {
+      result = frame_to_form(run, out_index);
+    }
+  }
+  while (run->frame_count > outer.frame_count) {
+    frame_free(run, &run->frames[--run->frame_count]);
+  }
+  run->walk = outer.walk;
+  run->walk_memory = outer.walk_memory;
+  run->maps = outer.maps;
+  run->stop = outer.stop;
+  run->target_map = outer.target_map;
+  run->foreground = outer.foreground;
+  run->skip_level = outer.skip_level;
+  run->skip_depth = outer.skip_depth;
+  run->skip_instance = outer.skip_instance;
+  run->tile_depth = outer.tile_depth;
+  run->tile_refused = outer.tile_refused;
+  void * owned[] = {memory, maps, stop};
+  for (size_t i = 0; i < sizeof owned / sizeof owned[0]; i++) {
+    if (owned[i]) {
+      a->free_fn(a->ctx, owned[i]);
+    }
+  }
+  return result;
+}
+
+/* The tiling pattern of a pattern paint, for an outline that `map` places in
+ * this content.  ::GSHSCENE_ERR_REFUSED for one a PDF tiling pattern does not
+ * say: one that does not repeat both ways, that draws outside its cell, or
+ * whose tile holds something that is not written. */
+static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
+    const GSHSCENE_Paint * paint, const GSHGEOM_Map * map, double alpha[4],
+    Shade * out) {
+  GSHSCENE_Pattern pattern;
+  if (gshscene_resource_pattern(paint->resource, &pattern) != GSHSCENE_OK ||
+      !pattern.repeat_x || !pattern.repeat_y || pattern.overflow ||
+      !(pattern.w > 0) || !(pattern.h > 0) || !(pattern.x_step > 0) ||
+      !(pattern.y_step > 0)) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const GSHSCENE_List * tile = gshscene_resource_picture(pattern.tile);
+  GSHGEOM_Map placed;
+  if (!tile ||
+      gshgeom_map_compose(map, &pattern.map, &placed) != GSHGEOM_OK) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const double scaling = stretch(&placed) * top(run)->scaling;
+  int scale = 0;
+  for (double s = 1.0; s < scaling && scale < 32; s *= 4.0) {
+    scale++;
+  }
+  /* A pattern is placed from the space its content stream begins in, which on
+   * the page is the page's own: points, y up. */
+  if (run->frame_count == 1 && !run->tile_depth) {
+    const double unit_size =
+        points_per_unit(gshscene_job_request(run->job)->target->unit);
+    const double linear[4] = {unit_size, 0, 0, -unit_size};
+    const double move[2] = {0, run->sink->config.height * unit_size};
+    GSHGEOM_Map page;
+    GSHGEOM_Map inner = placed;
+    if (gshgeom_map_from_matrix(2, linear, move, &page) != GSHGEOM_OK ||
+        gshgeom_map_compose(&page, &inner, &placed) != GSHGEOM_OK) {
+      return GSHSCENE_ERR_REFUSED;
+    }
+  }
+
+  size_t form = 0;
+  while (form < run->form_count &&
+      !(run->forms[form].paint == paint->resource &&
+          run->forms[form].scale == scale)) {
+    form++;
+  }
+  if (form == run->form_count) {
+    GSHSCENE_Color foreground = run->foreground;
+    if (pattern.has_tint) {
+      double tint[4];
+      GSHSCENE_Result made = paint_rgba(run, &pattern.tint, tint);
+      if (made != GSHSCENE_OK) {
+        return made;
+      }
+      memset(&foreground, 0, sizeof foreground);
+      memcpy(foreground.rgba, tint, sizeof tint);
+    }
+    GSHSCENE_Result made =
+        tile_form(run, tile, &foreground, scaling, &form);
+    if (made != GSHSCENE_OK) {
+      return made;
+    }
+    run->forms[form].paint = paint->resource;
+    run->forms[form].scale = scale;
+  }
+
+  Gpdfw_Document * document = run->document;
+  static const char * const keys[9] = {"Type", "PatternType", "PaintType",
+      "TilingType", "BBox", "XStep", "YStep", "Matrix", "Resources"};
+  const GPDF_Object * values[9] = {0};
+  GSHSCENE_Result result = gpdfw_name(document, "Pattern", &values[0]);
+  for (int i = 1; result == GSHSCENE_OK && i < 4; i++) {
+    result = gpdfw_result(
+        gpdf_object_new_integer(document->arena, 1, &values[i]));
+  }
+  if (result == GSHSCENE_OK) {
+    const double box[4] = {
+        pattern.x, pattern.y, pattern.x + pattern.w, pattern.y + pattern.h};
+    result = real_array(document, box, 4, &values[4]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_real(document->arena, pattern.x_step, &values[5]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_real(document->arena, pattern.y_step, &values[6]));
+  }
+  if (result == GSHSCENE_OK) {
+    const double matrix[6] = {placed.m[0][0], placed.m[1][0], placed.m[0][1],
+        placed.m[1][1], placed.t[0], placed.t[1]};
+    result = real_array(document, matrix, 6, &values[7]);
+  }
+  char name[16];
+  snprintf(name, sizeof name, "X%u", (unsigned)form);
+  const GPDF_Object * key = NULL;
+  const GPDF_Object * drawn = NULL;
+  const GPDF_Object * objects = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, name, &key);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_reference(
+        document->arena, run->forms[form].ref, &drawn));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_dictionary(
+        document->arena, &key, &drawn, 1, &objects));
+  }
+  if (result == GSHSCENE_OK) {
+    static const char * const inside[1] = {"XObject"};
+    result = gpdfw_dictionary(document, inside, &objects, 1, &values[8]);
+  }
+  const GPDF_Object * dictionary = NULL;
+  const GPDF_Object * stream = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, 9, &dictionary);
+  }
+  if (result == GSHSCENE_OK) {
+    char operators[24];
+    const int length = snprintf(operators, sizeof operators, "/%s Do\n", name);
+    result = gpdfw_result(gpdf_object_new_stream(document->arena, dictionary,
+        (const unsigned char *)operators, (size_t)length, &stream));
+  }
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  GPDF_Ref * grown = grow(run, run->patterns, run->pattern_count,
+      &run->pattern_capacity, sizeof *grown);
+  if (!grown) {
+    return GSHSCENE_ERR_OOM;
+  }
+  run->patterns = grown;
+  result = gpdfw_result(gpdf_doc_add(
+      document->doc, stream, &run->patterns[run->pattern_count]));
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  out->pattern = true;
+  out->index = (uint32_t)run->pattern_count++;
+  alpha[3] = paint->rgba[3];
+  return set_add(run, &top(run)->patterns, out->index);
+}
+
 /* ---- The job ----------------------------------------------------------- */
 
 typedef struct {
@@ -1948,19 +2238,6 @@ static GPDF_Result stream_write(
   stream->failed =
       stream->writer->write(stream->writer->ctx, bytes, length);
   return stream->failed == GSHSCENE_OK ? GPDF_OK : GPDF_ERR_IO;
-}
-
-static double points_per_unit(uint32_t unit_of_target) {
-  switch (unit_of_target) {
-  case GSHSCENE_UNIT_PIXEL:
-    return 0.75;
-  case GSHSCENE_UNIT_INCH:
-    return 72.0;
-  case GSHSCENE_UNIT_MILLIMETER:
-    return 72.0 / 25.4;
-  default:
-    return 1.0;
-  }
 }
 
 /* The page, from the finished first frame. */
@@ -2039,7 +2316,8 @@ static void run_free(Gpdfw_Run * run) {
   while (run->frame_count) {
     frame_free(run, &run->frames[--run->frame_count]);
   }
-  void * owned[] = {run->frames, run->states, run->shadings, run->forms, run->maps,
+  void * owned[] = {run->frames, run->states, run->shadings, run->patterns, run->forms,
+      run->maps,
       run->walk_memory, run->stop};
   for (size_t i = 0; i < sizeof owned / sizeof owned[0]; i++) {
     if (owned[i]) {
@@ -2136,7 +2414,7 @@ static GSHSCENE_Result op_caps(void * impl, const GSHSCENE_Target * target,
   out->flags = GSHSCENE_CAP_CAN_BLOCK | GSHSCENE_CAP_CLIP_AA |
       GSHSCENE_CAP_STROKE_EXPAND | GSHSCENE_CAP_GROUP_NON_ISOLATED |
       GSHSCENE_CAP_GROUP_KNOCKOUT | GSHSCENE_CAP_GLYPHS_FROM_FONT |
-      GSHSCENE_CAP_STROKE_RUNS;
+      GSHSCENE_CAP_STROKE_RUNS | GSHSCENE_CAP_PATTERN;
   out->gradient_kinds = (UINT32_C(1) << GSHSCENE_GRADIENT_LINEAR) |
       (UINT32_C(1) << GSHSCENE_GRADIENT_RADIAL);
   out->gradient_extends = (UINT32_C(1) << GSHSCENE_EXTEND_PAD) |

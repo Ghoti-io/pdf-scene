@@ -35,8 +35,8 @@
  *
  * Linear and radial gradients are written as shadings where their ends are
  * padded or left unpainted and their stops opaque, and image paints as images
- * where the outline stays on the image.  Other gradients and image paints,
- * patterns, hatches, soft masks, and filters are refused, and the render's
+ * where the outline stays on the image, and patterns that repeat both ways as
+ * tiling patterns.  Other gradients, image paints and patterns, hatches, soft masks, and filters are refused, and the render's
  * report says so.
  *
  * Glyphs named by a font are written as text with a subset of the font, or as

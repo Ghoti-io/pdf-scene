@@ -132,6 +132,11 @@ mask. An image XObject does not continue past its edges, so a paint that pads,
 repeats or reflects is refused where the outline leaves the image. So are
 strokes and colors that are not sRGB.
 
+A tiling pattern that repeats both ways inside its cell is written as a PDF
+tiling pattern whose one operator draws the tile, itself a form. An uncolored
+pattern is written colored, in its tint. A tile that holds something that is
+not written makes its pattern refused.
+
 Glyphs from a font are written as text. The writer collects the glyphs each
 program draws, across lists and pages, and when the document is asked for
 embeds one subset of it that keeps glyph ids, with its widths and a `ToUnicode`

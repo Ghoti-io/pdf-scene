@@ -27,6 +27,7 @@
  * to compare with other renderers.
  */
 
+#include <ghoti.io/shape-scene/pattern.h>
 #include <ghoti.io/shape-scene/image_paint.h>
 #include <ghoti.io/shape-scene/image.h>
 #include <ghoti.io/pdf-scene/render.h>
@@ -972,6 +973,105 @@ TEST(Write, AnImageContinuedPastItsEdgeIsNotWritten) {
   const string pdf = write(s.list, &refused);
   EXPECT_EQ(refused, 1u);
   EXPECT_EQ(times(pdf, "/Subtype /Image"), 1u);
+}
+
+/* A tiling of `tile`, cells `w` by `h` from the origin of `map`. */
+GSHSCENE_Paint tiled(Scene & s, const GSHSCENE_Resource * tile, double w,
+    double h, const GSHGEOM_Map & map,
+    const std::function<void(GSHSCENE_Pattern &)> & set = nullptr) {
+  GSHSCENE_Pattern pattern;
+  gshscene_pattern_init(&pattern);
+  pattern.tile = tile;
+  pattern.w = pattern.x_step = w;
+  pattern.h = pattern.y_step = h;
+  pattern.map = map;
+  if (set) {
+    set(pattern);
+  }
+  const GSHSCENE_Resource * r = nullptr;
+  EXPECT_EQ(
+      gshscene_store_intern_pattern(s.store, &pattern, &r), GSHSCENE_OK);
+  s.held.push_back(r);
+  GSHSCENE_Paint paint = {};
+  paint.kind = GSHSCENE_PAINT_PATTERN;
+  paint.resource = r;
+  paint.rgba[3] = 1;
+  return paint;
+}
+
+TEST(Write, PatternsAreTilingPatterns) {
+  Scene s;
+  const GSHSCENE_Resource * two = s.picture([](Scene & inner) {
+    inner.fill(inner.box(0, 0, 3, 3), rgba(1, 0, 0));
+    inner.fill(inner.box(3, 3, 3, 3), rgba(0, 0, 1));
+  });
+  GSHSCENE_Paint foreground = {};
+  foreground.kind = GSHSCENE_PAINT_FOREGROUND;
+  foreground.rgba[3] = 1;
+  const GSHSCENE_Resource * stripe = s.picture([&](Scene & inner) {
+    inner.fill(inner.box(0, 0, 2, 4), foreground);
+  });
+  s.fill(s.box(2, 2, 18, 14), tiled(s, two, 6, 6, move(2, 2)));
+  /* Uncolored, with a space between the cells, and as a whole translucent. */
+  GSHSCENE_Paint green = tiled(s, stripe, 4, 4, move(24, 2),
+      [](GSHSCENE_Pattern & p) {
+        p.x_step = 6;
+        p.has_tint = 1;
+        p.tint = rgba(0, 0.6, 0);
+      });
+  s.fill(s.box(24, 2, 20, 14), green);
+  green.rgba[3] = 0.5;
+  s.fill(s.box(24, 20, 20, 10), green);
+  /* In a group, and in a picture drawn twice. */
+  s.group(0.8);
+  s.fill(s.box(2, 20, 18, 12), tiled(s, two, 6, 6, move(5, 23)));
+  s.ungroup();
+  const GSHSCENE_Resource * held = s.picture([&](Scene & inner) {
+    inner.fill(inner.box(0, 0, 12, 12),
+        tiled(inner, inner.picture([](Scene & deeper) {
+          deeper.fill(deeper.box(0, 0, 3, 3), rgba(0.5, 0, 0.5));
+        }),
+            6, 6, move(0, 0)));
+  });
+  s.place(held, move(2, 36));
+  s.place(held, move(20, 36));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_TRUE(has(pdf, "/PatternType 1"));
+  EXPECT_TRUE(has(pdf, "/Pattern cs"));
+  /* The uncolored tile is written in its tint. */
+  EXPECT_TRUE(has(pdf, "0 0.6 0 rg"));
+  /* The first is placed from the page's own space: points, y up. */
+  EXPECT_TRUE(has(pdf, "/Matrix [1.0 0.0 0.0 -1.0 2.0 78.0]"));
+  dump("patterns", pdf, draw(s.list));
+}
+
+TEST(Write, APatternThatDoesNotTileIsNotWritten) {
+  Scene s;
+  const GSHSCENE_Resource * one = s.picture([](Scene & inner) {
+    inner.fill(inner.box(0, 0, 3, 3), rgba(1, 0, 0));
+  });
+  /* A tile with a stop that shows what is under it, and a pattern that runs
+   * one way. */
+  const GSHSCENE_Resource * unsaid = s.picture([](Scene & inner) {
+    inner.fill(inner.box(0, 0, 3, 3),
+        graded(inner, axis(0, 0, 3, 0), {{0, 1, 0, 0}, {1, 0, 0, 1}}, 1.0,
+            0.5));
+    inner.fill(inner.box(3, 0, 3, 3), rgba(0, 0, 0));
+  });
+  s.fill(s.box(0, 0, 12, 8), tiled(s, unsaid, 6, 6, move(0, 0)));
+  s.fill(s.box(0, 10, 12, 8),
+      tiled(s, one, 6, 6, move(0, 10),
+          [](GSHSCENE_Pattern & p) { p.repeat_y = 0; }));
+  s.fill(s.box(20, 0, 12, 8), rgba(0, 1, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 0;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 2u);
+  EXPECT_FALSE(has(pdf, "/PatternType"));
+  EXPECT_TRUE(has(pdf, "0 1 0 rg"));
 }
 
 TEST(Write, WhatIsNotWrittenIsReported) {

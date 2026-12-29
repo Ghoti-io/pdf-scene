@@ -2086,5 +2086,41 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "write-pattern-page-space-ignored",
+    "file": "write/sink.c",
+    "find": "if (run->frame_count == 1 && !run->tile_depth) {",
+    "replace": "if (run->frame_count == 0) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-bad-tile-kept",
+    "file": "write/sink.c",
+    "find": "if (result == GSHSCENE_OK && run->tile_refused) {\n      result = GSHSCENE_ERR_REFUSED;",
+    "replace": "if (result == GSHSCENE_OK && run->tile_refused && !base) {\n      result = GSHSCENE_ERR_REFUSED;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-one-way-kept",
+    "file": "write/sink.c",
+    "find": "!pattern.repeat_x || !pattern.repeat_y || pattern.overflow ||",
+    "replace": "!pattern.repeat_x || pattern.overflow ||",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-tint-dropped",
+    "file": "write/sink.c",
+    "find": "memcpy(foreground.rgba, tint, sizeof tint);",
+    "replace": "foreground.rgba[3] = tint[3];",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]
