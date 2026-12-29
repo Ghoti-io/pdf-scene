@@ -443,8 +443,8 @@
  {
   "id": "optional-mark-not-closed",
   "file": "render/render.c",
-  "find": "in->hidden -= in->marks[--in->mark_count];\n  }\n}",
-  "replace": "--in->mark_count;\n  }\n}",
+  "find": "in->hidden -= in->marks[--in->mark_count];\n    if",
+  "replace": "--in->mark_count;\n    if",
   "tests": [
    "testRender"
   ]
@@ -1822,6 +1822,15 @@
     "file": "write/sink.c",
     "find": "GSHSCENE_CAP_GROUP_KNOCKOUT | GSHSCENE_CAP_GLYPHS_FROM_FONT |",
     "replace": "GSHSCENE_CAP_GROUP_KNOCKOUT |",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-actual-kept-late",
+    "file": "render/render.c",
+    "find": "if (made != GPDFSCENE_OK) {\n      return made;\n    }\n  }",
+    "replace": "in->actual_count[open - 1] = 0;\n    if (made != GPDFSCENE_OK) {\n      return made;\n    }\n  }",
     "tests": [
       "testRender"
     ]

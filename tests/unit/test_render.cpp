@@ -3066,6 +3066,13 @@ TEST(Text, WhatNothingNamesIsTheReplacementCharacter) {
   EXPECT_EQ(e.glyphs[0].source, GPDFSCENE_TEXT_UNKNOWN);
 }
 
+TEST(Text, AReplacementWrittenInTheContentOutlastsTheOperator) {
+  Extracted e(text_page("/Span <</ActualText <FEFF00680069>>> BDC BT /F 10 Tf "
+                        "(AB) Tj ET EMC",
+      PLAIN));
+  EXPECT_EQ(e.said(), "hi");
+}
+
 TEST(Text, MarkedContentGivesItsIdAndItsReplacement) {
   Extracted e(text_page(
       "/P <</MCID 4>> BDC /Span /R BDC BT /F 10 Tf (AB) Tj ET EMC EMC"

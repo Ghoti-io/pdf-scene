@@ -304,7 +304,10 @@ struct gpdfscene_Interpreter {
   GPDFSCENE_Text * collect;
   Matrix outer;
   int32_t mcids[MOST_MARKS];
-  const GPDF_Object * actual[MOST_MARKS];
+  /* A sequence's replacement text, decoded when it opens: a property list
+   * written in the content is gone by the next operator.  NULL for none. */
+  uint32_t * actual[MOST_MARKS];
+  size_t actual_count[MOST_MARKS];
   bool replaced[MOST_MARKS]; /* Its text has been given out. */
 
   size_t boxed;          /* Placeholders with a box so far. */
@@ -1704,6 +1707,45 @@ static GPDFSCENE_Result shown(
   return GPDFSCENE_OK;
 }
 
+/* The characters of a sequence's replacement text. */
+static GPDFSCENE_Result replacement(Interpreter * in,
+    const GPDF_Object * object, uint32_t ** out, size_t * count) {
+  const uint8_t * bytes = NULL;
+  size_t length = 0;
+  char * utf8 = NULL;
+  size_t size = 0;
+  size_t i = 0;
+  uint32_t * characters;
+  GPDF_Result read;
+
+  *out = NULL;
+  *count = 0;
+  if (gpdf_object_string(object, &bytes, &length) != GPDF_OK) {
+    return GPDFSCENE_OK;
+  }
+  read = gpdf_text_decode(in->allocator, bytes, length, &utf8, &size);
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  characters = in->allocator->malloc_fn(
+      in->allocator->ctx, (size + 1) * sizeof *characters);
+  while (characters && i < size) {
+    const uint8_t first = (uint8_t)utf8[i++];
+    uint32_t value = first;
+    unsigned more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : first >= 0xC0;
+    if (more) {
+      value = first & (0x3Fu >> more);
+      for (; more && i < size; more--) {
+        value = (value << 6) | ((uint8_t)utf8[i++] & 0x3F);
+      }
+    }
+    characters[(*count)++] = value;
+  }
+  in->allocator->free_fn(in->allocator->ctx, utf8);
+  *out = characters;
+  return characters ? GPDFSCENE_OK : GPDFSCENE_ERR_OOM;
+}
+
 /* `BMC` and `BDC`: a sequence opens, hiding or not. */
 static void open_mark(Interpreter * in, bool hides) {
   if (in->marks_too_deep || in->mark_count == MOST_MARKS) {
@@ -1724,6 +1766,19 @@ static void close_mark(Interpreter * in) {
   }
   else if (in->mark_count) {
     in->hidden -= in->marks[--in->mark_count];
+    if (in->actual[in->mark_count]) {
+      in->allocator->free_fn(
+          in->allocator->ctx, in->actual[in->mark_count]);
+      in->actual[in->mark_count] = NULL;
+    }
+  }
+}
+
+/* Close what the content left open. */
+static void destroy_marks(Interpreter * in) {
+  in->marks_too_deep = 0;
+  while (in->mark_count) {
+    close_mark(in);
   }
 }
 
@@ -1767,7 +1822,11 @@ static GPDFSCENE_Result read_properties(
     read = gpdf_doc_dictionary_get(in->doc, value, "ActualText", &text);
   }
   if (read == GPDF_OK && gpdf_object_type(text) == GPDF_OBJECT_STRING) {
-    in->actual[open - 1] = text;
+    GPDFSCENE_Result made = replacement(
+        in, text, &in->actual[open - 1], &in->actual_count[open - 1]);
+    if (made != GPDFSCENE_OK) {
+      return made;
+    }
   }
   return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
 }
@@ -2343,44 +2402,6 @@ static GPDFSCENE_Result draw_glyph(Interpreter * in,
 
 /* `Tj` and `TJ`: show the strings of `array`, or `string` alone, moving by the
  * font's widths and the numbers between them (9.4.3 and 9.4.4). */
-/* The characters of a sequence's replacement text. */
-static GPDFSCENE_Result replacement(Interpreter * in,
-    const GPDF_Object * object, uint32_t ** out, size_t * count) {
-  const uint8_t * bytes = NULL;
-  size_t length = 0;
-  char * utf8 = NULL;
-  size_t size = 0;
-  size_t i = 0;
-  uint32_t * characters;
-  GPDF_Result read;
-
-  *out = NULL;
-  *count = 0;
-  if (gpdf_object_string(object, &bytes, &length) != GPDF_OK) {
-    return GPDFSCENE_OK;
-  }
-  read = gpdf_text_decode(in->allocator, bytes, length, &utf8, &size);
-  if (read != GPDF_OK) {
-    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
-  }
-  characters = in->allocator->malloc_fn(
-      in->allocator->ctx, (size + 1) * sizeof *characters);
-  while (characters && i < size) {
-    const uint8_t first = (uint8_t)utf8[i++];
-    uint32_t value = first;
-    unsigned more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : first >= 0xC0;
-    if (more) {
-      value = first & (0x3Fu >> more);
-      for (; more && i < size; more--) {
-        value = (value << 6) | ((uint8_t)utf8[i++] & 0x3F);
-      }
-    }
-    characters[(*count)++] = value;
-  }
-  in->allocator->free_fn(in->allocator->ctx, utf8);
-  *out = characters;
-  return characters ? GPDFSCENE_OK : GPDFSCENE_ERR_OOM;
-}
 
 /* Give the collector the glyph of `code`, whose box begins `at` along the
  * writing direction, is `width` wide, and for vertical writing `down` long. */
@@ -2393,7 +2414,6 @@ static GPDFSCENE_Result collect_glyph(Interpreter * in,
   const Matrix m = multiply(
       multiply(multiply(in->text, state->ctm), in->page), in->outer);
   uint32_t characters[GPDFSCENE_MOST_CHARACTERS];
-  uint32_t * whole = NULL;
   const uint32_t * said = characters;
   const uint32_t unknown = 0xFFFD;
   GPDFSCENE_Text_Glyph glyph;
@@ -2451,8 +2471,8 @@ static GPDFSCENE_Result collect_glyph(Interpreter * in,
     count = 0;
     if (!in->replaced[i]) {
       in->replaced[i] = true;
-      result = replacement(in, in->actual[i], &whole, &count);
-      said = whole;
+      said = in->actual[i];
+      count = in->actual_count[i];
     }
   }
   else {
@@ -2464,9 +2484,6 @@ static GPDFSCENE_Result collect_glyph(Interpreter * in,
   }
   if (result == GPDFSCENE_OK) {
     result = gpdfscene_text_add(in->collect, &glyph, said, count);
-  }
-  if (whole) {
-    in->allocator->free_fn(in->allocator->ctx, whole);
   }
   return result;
 }
@@ -3503,7 +3520,7 @@ static GPDFSCENE_Result record_form(
     }
     in->depth = depth;
     while (in->mark_count > mark_count) {
-      in->hidden -= in->marks[--in->mark_count];
+      close_mark(in);
     }
     in->list = list;
     in->resources = resources;
@@ -4612,6 +4629,7 @@ static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     destroy_forms(in);
     gpdfscene_colors_destroy(in->colors);
     destroy_fonts(in);
+    destroy_marks(in);
   }
   if (report) {
     *report = in->report;
