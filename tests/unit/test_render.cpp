@@ -25,6 +25,8 @@
  */
 
 #include <ghoti.io/pdf-scene/render.h>
+#include <ghoti.io/color/color.h>
+#include <ghoti.io/color/icc.h>
 #include <ghoti.io/pdf/layer.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/shape-cpu/shape-cpu.h>
@@ -102,14 +104,19 @@ struct Loaded {
     gpdf_source_destroy(source);
   }
 
-  GPDFSCENE_Result render(const GPDF_Allocator * allocator = nullptr) {
-    return gpdfscene_render_page(doc, 0, store, list, allocator, &report);
+  GPDFSCENE_Result render(const GPDF_Allocator * allocator = nullptr,
+      const string & cmyk = "") {
+    GPDFSCENE_Render_Options options = {};
+    options.allocator = allocator;
+    options.cmyk_profile = cmyk.empty() ? nullptr : cmyk.data();
+    options.cmyk_profile_size = cmyk.size();
+    return gpdfscene_render_page(doc, 0, store, list, &options, &report);
   }
 
   /** Render, close the list and draw it, one pixel to a point. */
-  void draw() {
+  void draw(const string & cmyk = "") {
     double w = 0, h = 0;
-    ASSERT_EQ(render(), GPDFSCENE_OK);
+    ASSERT_EQ(render(nullptr, cmyk), GPDFSCENE_OK);
     ASSERT_EQ(gshscene_list_close(list), GSHSCENE_OK);
     ASSERT_EQ(gpdfscene_page_size(doc, 0, &w, &h), GPDFSCENE_OK);
     width = static_cast<int>(w);
@@ -921,6 +928,316 @@ TEST(Render, EveryAllocationForAFormMayFail) {
     }
   }
   EXPECT_TRUE(done);
+}
+
+/* A page whose resources name the color spaces given. */
+string spaced(const string & content, const string & spaces,
+    const std::vector<string> & more = {}, const string & catalog = "") {
+  return objects_file(
+      content, "/Resources <</ColorSpace <<" + spaces + ">>>>", more, catalog);
+}
+
+/* The color of the whole page, filled with `operators`. */
+string filled(const string & operators, const string & spaces = "",
+    const std::vector<string> & more = {}) {
+  Loaded l(spaced(operators + " 0 0 20 10 re f", spaces, more));
+  l.draw();
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_COLOR), 0u) << operators;
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 0u) << operators;
+  return l.at(5, 5);
+}
+
+/* Within two steps of `rrggbb`: the arithmetic of the color library. */
+void near(const string & got, const string & want) {
+  for (int i = 0; i < 3; i++) {
+    const int a = std::stoi(got.substr(2 * i, 2), nullptr, 16);
+    const int b = std::stoi(want.substr(2 * i, 2), nullptr, 16);
+    EXPECT_LE(std::abs(a - b), 2) << got << " for " << want;
+  }
+}
+
+const char * const D65 = "/WhitePoint [0.9505 1 1.089]";
+
+TEST(Color, CalibratedSpacesGoThroughTheirWhite) {
+  const string gray = string("/G [/CalGray <<") + D65 + ">>]";
+  near(filled("/G cs 1 sc", gray), "ffffff");
+  /* Half the light is 188 in sRGB's curve. */
+  near(filled("/G cs 0.5 sc", gray), "bcbcbc");
+  near(filled("/G cs 0.5 sc",
+           string("/G [/CalGray <<") + D65 + " /Gamma 2>>]"),
+      "898989");
+  /* sRGB's own primaries, with no curve. */
+  const string rgb = string("/R [/CalRGB <<") + D65 +
+      " /Matrix [0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 "
+      "0.1805 0.0722 0.9505]>>]";
+  near(filled("/R cs 1 0 0 sc", rgb), "ff0000");
+  near(filled("/R cs 0 0.5 0 sc", rgb), "00bc00");
+  near(filled("/R cs", string("/R [/CalRGB <<") + D65 + ">>]"), "000000");
+}
+
+TEST(Color, LabStartsBlackAndKeepsItsRanges) {
+  const string lab = string("/L [/Lab <<") + D65 + " /Range [-90 90 -90 90]>>]";
+  near(filled("/L cs", lab), "000000");
+  near(filled("/L cs 100 0 0 sc", lab), "ffffff");
+  near(filled("/L cs 53.24 80.09 67.2 sc", lab), "ff0000");
+  /* L past 100 and a past the range are brought in. */
+  near(filled("/L cs 400 0 0 sc", lab), "ffffff");
+}
+
+TEST(Color, AnIndexedColorIsLookedUpInItsBase) {
+  const string indexed = "/I [/Indexed /DeviceRGB 1 <ff0000 0000ff>]";
+  EXPECT_EQ(filled("/I cs", indexed), RED);
+  EXPECT_EQ(filled("/I cs 1 sc", indexed), BLUE);
+  EXPECT_EQ(filled("/I cs 9 sc", indexed), BLUE);
+  EXPECT_EQ(filled("/I cs", "/I [/Indexed /DeviceRGB 0 <804020>]"),
+      "804020ff");
+  /* From a stream, and short: the rest is zero. */
+  const string bytes = "<</Length 3>>\nstream\n\xff\x01\x01\nendstream";
+  EXPECT_EQ(filled("/I cs 1 sc", "/I [/Indexed /DeviceRGB 1 5 0 R]", {bytes}),
+      BLACK);
+}
+
+TEST(Color, TintsGoThroughTheAlternate) {
+  /* Tint t is (1, 1 - t, 1 - t). */
+  const string spot = "/S [/Separation /Spot /DeviceRGB "
+                      "<</FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] "
+                      "/N 1>>]";
+  EXPECT_EQ(filled("/S cs", spot), RED);
+  EXPECT_EQ(filled("/S cs 0 sc", spot), "ffffffff");
+  const string two = "/N [/DeviceN [/a /b] /DeviceRGB 5 0 R]";
+  const string program = "{ 0 }";
+  const string function = "<</FunctionType 4 /Domain [0 1 0 1] "
+                          "/Range [0 1 0 1 0 1] /Length " +
+      std::to_string(program.size()) + ">>\nstream\n" + program +
+      "\nendstream";
+  EXPECT_EQ(filled("/N cs 1 0 sc", two, {function}), RED);
+  EXPECT_EQ(filled("/A cs 0.25 sc", "/A [/Separation /All /DeviceRGB 5 0 R]",
+                {function}),
+      "bfbfbfff");
+}
+
+TEST(Color, TheNoneColorantMarksNothing) {
+  Loaded l(spaced("1 0 0 rg 0 0 20 10 re f /S cs 1 sc 0 0 20 10 re f "
+                  "/N CS 0 0 m 20 10 l S",
+      "/S [/Separation /None /DeviceGray 5 0 R] "
+      "/N [/DeviceN [/None /None] /DeviceGray 5 0 R]",
+      {"null"}));
+  l.draw();
+  EXPECT_EQ(l.at(10, 5), RED);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Color, ADefaultSpaceStandsForTheDeviceOne) {
+  /* DefaultRGB swaps red and blue, stated as CalRGB. */
+  const string spaces = string("/DefaultRGB [/CalRGB <<") + D65 +
+      " /Matrix [0.1805 0.0722 0.9505 0.3576 0.7152 0.1192 "
+      "0.4124 0.2126 0.0193]>>]";
+  near(filled("1 0 0 rg", spaces), "0000ff");
+  near(filled("/DeviceRGB cs 1 0 0 sc", spaces), "0000ff");
+  near(filled("/I cs", spaces + " /I [/Indexed /DeviceRGB 0 <ff0000>]"),
+      "0000ff");
+  Loaded cmyk(spaced("0 0 0 1 k 0 0 20 10 re f",
+      string("/DefaultCMYK [/DeviceN [/c /m /y /k] /DeviceGray "
+             "<</FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1] "
+             "/Length 3>>]")));
+  ASSERT_EQ(cmyk.render(), GPDFSCENE_OK);
+}
+
+/* An RGB matrix profile of `color`'s writing, as a stream object. */
+string profile_object(GCOL_Primaries primaries, const string & entries) {
+  GCOL_Color_Info info;
+  gcol_color_info_default(&info);
+  EXPECT_TRUE(gcol_color_info_set_gamut(&info, primaries));
+  info.transfer = GCOL_TRANSFER_LINEAR;
+  void * bytes = nullptr;
+  size_t size = 0;
+  EXPECT_EQ(gcol_icc_write(nullptr, &info, 0, &bytes, &size), GCOL_OK);
+  const string data(static_cast<const char *>(bytes), size);
+  gcol_icc_bytes_free(nullptr, bytes);
+  return "<<" + entries + " /Length " + std::to_string(data.size()) +
+      ">>\nstream\n" + data + "\nendstream";
+}
+
+TEST(Color, AProfileIsConvertedThrough) {
+  const string space = "/P [/ICCBased 5 0 R]";
+  near(filled("/P cs 0.5 0 0 sc", space,
+           {profile_object(GCOL_PRIMARIES_SRGB, "/N 3")}),
+      "bc0000");
+}
+
+TEST(Color, ABadProfileFallsBackAndSaysSo) {
+  struct Case {
+    const char * entries;
+    const char * want;
+  };
+  for (const Case & c : {Case{"/N 3", "800000ff"},
+           Case{"/N 3 /Alternate /DeviceRGB", "800000ff"},
+           Case{"/N 4", "ff7f7fff"}}) {
+    const string profile = string("<<") + c.entries +
+        " /Length 4>>\nstream\nbad!\nendstream";
+    Loaded l(spaced("/P cs " +
+            string(c.want[2] == '0' ? "0.5 0 0" : "0 0.5 0.5 0") +
+            " sc 0 0 20 10 re f",
+        "/P [/ICCBased 5 0 R]", {profile}));
+    l.draw();
+    near(l.at(5, 5), string(c.want).substr(0, 6));
+    EXPECT_GE(l.count(GPDFSCENE_APPROXIMATED_PROFILE), 1u);
+    EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+  }
+}
+
+/* A CMYK profile whose every color is the same middle gray: an `mft1` table
+ * of two points a side into L*a*b*. */
+string flat_cmyk_profile() {
+  string tag = "mft1";
+  tag += string(4, '\0');
+  tag += string("\x04\x03\x02\x00", 4);
+  for (int i = 0; i < 9; i++) {
+    tag += i % 4 ? string(4, '\0') : string("\x00\x01\x00\x00", 4);
+  }
+  for (int channel = 0; channel < 4; channel++) {
+    for (int i = 0; i < 256; i++) {
+      tag += static_cast<char>(i);
+    }
+  }
+  for (int i = 0; i < 16; i++) {
+    tag += "\x80\x80\x80";
+  }
+  for (int channel = 0; channel < 3; channel++) {
+    for (int i = 0; i < 256; i++) {
+      tag += static_cast<char>(i);
+    }
+  }
+  auto word = [](uint32_t v) {
+    return string({static_cast<char>(v >> 24), static_cast<char>(v >> 16),
+        static_cast<char>(v >> 8), static_cast<char>(v)});
+  };
+  const uint32_t size = 128 + 4 + 12 + static_cast<uint32_t>(tag.size());
+  string header = word(size) + string(4, '\0') + word(0x02400000) + "prtr" +
+      "CMYK" + "Lab " + string(12, '\0') + "acsp";
+  header += string(68 - header.size(), '\0');
+  header += word(0x0000F6D6) + word(0x00010000) + word(0x0000D32D);
+  header += string(128 - header.size(), '\0');
+  return header + word(1) + "A2B0" + word(144) +
+      word(static_cast<uint32_t>(tag.size())) + tag;
+}
+
+string profile_stream(const string & data) {
+  return "<</N 4 /Length " + std::to_string(data.size()) + ">>\nstream\n" +
+      data + "\nendstream";
+}
+
+TEST(Color, CmykIsConvertedByTheFirstOfWhatIsStated) {
+  const string content = "0 0 0 1 k 0 0 20 10 re f";
+  Loaded plain(file(content));
+  plain.draw();
+  EXPECT_EQ(plain.at(5, 5), BLACK);
+  EXPECT_EQ(plain.report.cmyk, GPDFSCENE_CMYK_FORMULA);
+
+  Loaded caller(file(content));
+  caller.draw(flat_cmyk_profile());
+  EXPECT_NE(caller.at(5, 5), BLACK);
+  EXPECT_EQ(caller.report.cmyk, GPDFSCENE_CMYK_CALLER_PROFILE);
+  EXPECT_EQ(caller.count(GPDFSCENE_APPROXIMATED_CMYK), 0u);
+
+  /* The document's own comes before the caller's. */
+  Loaded intent(spaced(content, "", {profile_stream(flat_cmyk_profile())},
+      "/OutputIntents [<</S /GTS_PDFX /DestOutputProfile 5 0 R>>]"));
+  intent.draw();
+  EXPECT_EQ(intent.report.cmyk, GPDFSCENE_CMYK_OUTPUT_INTENT);
+  EXPECT_EQ(intent.at(5, 5), caller.at(5, 5));
+
+  Loaded based(spaced("/P cs 0 0 0 1 sc 0 0 20 10 re f",
+      "/P [/ICCBased 5 0 R]", {profile_stream(flat_cmyk_profile())}));
+  based.draw();
+  EXPECT_EQ(based.at(5, 5), caller.at(5, 5));
+  EXPECT_EQ(based.report.cmyk, 0u);
+}
+
+TEST(Color, WhatIsNotACmykProfileIsRefused) {
+  Loaded l(file("0 0 1 1 re f"));
+  EXPECT_EQ(l.render(nullptr, "not a profile"), GPDFSCENE_ERR_INVALID);
+}
+
+TEST(Color, ASpaceThatCannotBeReadIsNotPainted) {
+  for (const char * space :
+      {"/X [/CalGray <<>>]", "/X [/Lab <</WhitePoint [0 1 1]>>]",
+          "/X [/Indexed /Pattern 0 <00>]", "/X [/Indexed /DeviceRGB 900 <00>]",
+          "/X [/Separation /s /DeviceRGB 7]", "/X [/ICCBased <</N 2>>]",
+          "/X [/Pattern]", "/X /X", "/X [/Nothing 1]"}) {
+    Loaded l(spaced("/X cs 0 0 20 10 re f", space));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK) << space;
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_COLOR), 1u) << space;
+  }
+}
+
+TEST(Color, AFormIsRecordedAgainForAnotherColorInTheSameSpace) {
+  Loaded l(objects_file("/I cs /F Do 1 sc 1 0 0 1 10 0 cm /F Do",
+      "/Resources <</XObject <</F 5 0 R>> "
+      "/ColorSpace <</I [/Indexed /DeviceRGB 1 <ff0000 0000ff>]>>>>",
+      {form_object("0 0 5 5 re f")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 7), RED);
+  EXPECT_EQ(l.at(12, 7), BLUE);
+}
+
+TEST(Color, EveryAllocationForASpaceMayFail) {
+  struct Failing {
+    long left;
+    static void * take(void * ctx, size_t n) {
+      return static_cast<Failing *>(ctx)->left-- > 0 ? malloc(n ? n : 1)
+                                                     : nullptr;
+    }
+    static void * zero(void * ctx, size_t a, size_t b) {
+      return static_cast<Failing *>(ctx)->left-- > 0
+          ? calloc(a ? a : 1, b ? b : 1)
+          : nullptr;
+    }
+    static void * again(void * ctx, void * p, size_t n) {
+      return static_cast<Failing *>(ctx)->left-- > 0 ? realloc(p, n ? n : 1)
+                                                     : nullptr;
+    }
+    static void give(void *, void * p) {
+      free(p);
+    }
+  };
+  const string spaces = string("/L [/Lab <<") + D65 +
+      ">>] /I [/Indexed /DeviceRGB 0 <ff0000>] /P [/ICCBased 5 0 R] "
+      "/S [/Separation /s /DeviceRGB <</FunctionType 2 /Domain [0 1] "
+      "/C0 [1 1 1] /C1 [1 0 0] /N 1>>]";
+  bool done = false;
+  for (long limit = 0; !done && limit < 100000; limit++) {
+    Loaded l(spaced("/L cs 0 0 1 1 re f /I cs 0 0 1 1 re f /P cs 0 0 1 1 re f "
+                    "/S cs 0 0 1 1 re f 0 0 0 1 k 0 0 1 1 re f",
+        spaces, {profile_object(GCOL_PRIMARIES_SRGB, "/N 3")}));
+    Failing failing = {limit};
+    GPDF_Allocator a = {&failing, Failing::take, Failing::zero,
+        Failing::again, Failing::give};
+    const GPDFSCENE_Result result = l.render(&a, flat_cmyk_profile());
+    if (result == GPDFSCENE_OK) {
+      done = true;
+    }
+    else {
+      ASSERT_EQ(result, GPDFSCENE_ERR_OOM) << "at " << limit;
+    }
+  }
+  EXPECT_TRUE(done);
+}
+
+TEST(Color, ATransferFunctionIsReported) {
+  struct Case {
+    const char * state;
+    uint32_t count;
+  };
+  for (const Case & c : {Case{"/TR /Identity", 0}, Case{"/TR2 /Default", 0},
+           Case{"/TR2 /Identity", 0}, Case{"/TR /Default", 1},
+           Case{"/TR2 [null null null null]", 1},
+           Case{"/TR <</FunctionType 2>>", 1}}) {
+    Loaded l(objects_file("/S gs",
+        "/Resources <</ExtGState <</S <<" + string(c.state) + ">>>>>>", {}));
+    ASSERT_EQ(l.render(), GPDFSCENE_OK) << c.state;
+    EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_GRAPHICS_STATE), c.count) << c.state;
+  }
 }
 
 int main(int argc, char ** argv) {

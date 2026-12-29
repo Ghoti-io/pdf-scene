@@ -46,6 +46,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "../color/color.h"
 #include "operators.h"
 
 /* The two libraries number the codes they share alike, which is checked here.
@@ -79,14 +80,9 @@ SAME_CODE(ERR_INTERNAL);
 #define MOST_MARKS 256
 /* The forms of a page are found by their object numbers. */
 #define FORM_BUCKETS 256
-/* The most components a color of a device space has. */
-#define MOST_COMPONENTS 4
-
-typedef enum { SPACE_GRAY, SPACE_RGB, SPACE_CMYK, SPACE_UNKNOWN } Space;
-
 typedef struct Color {
-  Space space;
-  double c[MOST_COMPONENTS];
+  const gpdfscene_Space * space; /* NULL for one that is not drawn. */
+  double c[GPDFSCENE_MOST_COMPONENTS];
 } Color;
 
 /* A matrix as the format writes it: x' = a x + c y + e, y' = b x + d y + f. */
@@ -118,6 +114,7 @@ typedef struct State {
   double dash_offset;
   size_t clips; /* Clips pushed since the `q` that began this state. */
   uint32_t text_mode; /* `Tr`; from 4 up, text adds to the clip. */
+  int intent;         /* `ri`, as `color` numbers them. */
 } State;
 
 /* What a form drawn under one inherited state came to. */
@@ -147,6 +144,7 @@ struct gpdfscene_Interpreter {
   GSHSCENE_List * list;
   GPDFSCENE_Page_Report report;
   Matrix page; /* User space at the start to the page as shown. */
+  gpdfscene_Colors * colors;
 
   State states[MOST_STATES];
   size_t depth;    /* The state in use. */
@@ -432,47 +430,53 @@ static GPDFSCENE_Result close_subpath(Interpreter * in) {
 
 /* ---- Painting ----------------------------------------------------------- */
 
-/* The paint of a color; false for one in a space not known. */
-static bool paint_of(
-    Interpreter * in, const Color * color, GSHSCENE_Paint * paint) {
-  double rgb[3];
+/* The paint of a color.  `*paints` is false where there is nothing to paint
+ * with: a space not drawn, which is counted, or one that marks nothing. */
+static GPDFSCENE_Result paint_of(Interpreter * in, const Color * color,
+    GSHSCENE_Paint * paint, bool * paints) {
+  gpdfscene_Paint_Kind kind = GPDFSCENE_PAINT_UNKNOWN;
+  gpdfscene_Color_Use use = {0, false};
+  double rgb[3] = {0, 0, 0};
+  GPDFSCENE_Result result = GPDFSCENE_OK;
   size_t i;
   memset(paint, 0, sizeof *paint);
   paint->kind = GSHSCENE_PAINT_SOLID;
-  switch (color->space) {
-  case SPACE_GRAY:
-    rgb[0] = rgb[1] = rgb[2] = color->c[0];
-    break;
-  case SPACE_RGB:
-    rgb[0] = color->c[0];
-    rgb[1] = color->c[1];
-    rgb[2] = color->c[2];
-    break;
-  case SPACE_CMYK:
-    /* ISO 32000-1 10.3.5. */
-    for (i = 0; i < 3; i++) {
-      double sum = color->c[i] + color->c[3];
-      rgb[i] = sum < 1 ? 1 - sum : 0;
-    }
-    note(in, GPDFSCENE_APPROXIMATED_CMYK);
-    break;
-  default:
+  *paints = false;
+  if (color->space) {
+    result = gpdfscene_colors_convert(in->colors, color->space, in->resources,
+        color->c, in->states[in->depth].intent, rgb, &kind, &use);
+  }
+  if (result != GPDFSCENE_OK || kind == GPDFSCENE_PAINT_NOTHING) {
+    return result;
+  }
+  if (kind != GPDFSCENE_PAINT_COLOR) {
     note(in, GPDFSCENE_SKIPPED_COLOR);
-    return false;
+    return GPDFSCENE_OK;
+  }
+  in->report.cmyk |= use.cmyk;
+  if (use.cmyk & GPDFSCENE_CMYK_FORMULA) {
+    note(in, GPDFSCENE_APPROXIMATED_CMYK);
+  }
+  if (use.profile_bad) {
+    note(in, GPDFSCENE_APPROXIMATED_PROFILE);
   }
   for (i = 0; i < 3; i++) {
-    paint->rgba[i] = rgb[i];
+    paint->rgba[i] = rgb[i] > 0 ? (rgb[i] < 1 ? rgb[i] : 1) : 0;
   }
   paint->rgba[3] = 1;
-  return true;
+  *paints = true;
+  return GPDFSCENE_OK;
 }
 
 static GPDFSCENE_Result fill_path(Interpreter * in,
     const GSHSCENE_Resource * path, const GSHGEOM_Map * map,
     GSHGEOM_Fill_Rule rule) {
   GSHSCENE_Paint paint;
-  if (!paint_of(in, &in->states[in->depth].fill, &paint)) {
-    return GPDFSCENE_OK;
+  bool paints = false;
+  GPDFSCENE_Result result =
+      paint_of(in, &in->states[in->depth].fill, &paint, &paints);
+  if (result != GPDFSCENE_OK || !paints) {
+    return result;
   }
   return from_scene(
       in, gshscene_list_fill(in->list, path, map, rule, &paint, 0, 0.0));
@@ -486,9 +490,11 @@ static GPDFSCENE_Result stroke_path(Interpreter * in,
   GSHSCENE_Paint paint;
   GSHGEOM_Map placed = *map;
   GPDFSCENE_Result result;
+  bool paints = false;
 
-  if (!paint_of(in, &state->stroke, &paint)) {
-    return GPDFSCENE_OK;
+  result = paint_of(in, &state->stroke, &paint, &paints);
+  if (result != GPDFSCENE_OK || !paints) {
+    return result;
   }
   gshscene_stroke_style_init(&style);
   style.join = state->join;
@@ -528,8 +534,10 @@ static GPDFSCENE_Result fill_thin(Interpreter * in, const GSHGEOM_Map * map) {
   GSHSCENE_Stroke_Style style;
   GSHSCENE_Paint paint;
   GPDFSCENE_Result result;
-  if (!paint_of(in, &in->states[in->depth].fill, &paint)) {
-    return GPDFSCENE_OK;
+  bool paints = false;
+  result = paint_of(in, &in->states[in->depth].fill, &paint, &paints);
+  if (result != GPDFSCENE_OK || !paints) {
+    return result;
   }
   gshscene_stroke_style_init(&style);
   style.width = 1;
@@ -722,6 +730,14 @@ static void set_miter(Interpreter * in, double limit) {
       limit < 1 ? 1 : (limit > 65536 ? 65536 : limit);
 }
 
+/* `ri` and `/RI`: the intents by name (8.6.5.8); any other is the default. */
+static void set_intent(Interpreter * in, const GPDF_Object * name) {
+  in->states[in->depth].intent = is_name(name, "Perceptual") ? 0
+      : is_name(name, "Saturation")                          ? 2
+      : is_name(name, "AbsoluteColorimetric")                ? 3
+                                                             : 1;
+}
+
 /* The resource `name` of a category, or NULL. */
 static GPDF_Result resource_of(Interpreter * in, const char * category,
     const GPDF_Object * name, const GPDF_Object ** out) {
@@ -749,8 +765,9 @@ static GPDF_Result state_value(Interpreter * in, const GPDF_Object * state,
 static GPDFSCENE_Result apply_state(
     Interpreter * in, const GPDF_Object * name) {
   static const char * const keys[] = {
-      "LW", "LC", "LJ", "ML", "D", "CA", "ca", "BM", "SMask"};
-  enum { LW, LC, LJ, ML, D, CA, ca, BM, SMASK, KEYS };
+      "LW", "LC", "LJ", "ML", "D", "CA", "ca", "BM", "SMask", "RI",
+      "TR", "TR2"};
+  enum { LW, LC, LJ, ML, D, CA, ca, BM, SMASK, RI, TR, TR2, KEYS };
   const GPDF_Object * state = NULL;
   const GPDF_Object * value[KEYS] = {0};
   GPDF_Result read = resource_of(in, "ExtGState", name, &state);
@@ -780,6 +797,9 @@ static GPDFSCENE_Result apply_state(
   if (gpdf_object_number(value[ML], &x) == GPDF_OK) {
     set_miter(in, x);
   }
+  if (gpdf_object_type(value[RI]) == GPDF_OBJECT_NAME) {
+    set_intent(in, value[RI]);
+  }
   if (gpdf_array_count(value[D]) == 2 &&
       gpdf_object_number(gpdf_array_get(value[D], 1), &x) == GPDF_OK) {
     const GPDF_Object * lengths = NULL;
@@ -802,6 +822,12 @@ static GPDFSCENE_Result apply_state(
   }
   if (gpdf_object_type(value[SMASK]) == GPDF_OBJECT_DICTIONARY) {
     transparent = true;
+  }
+  /* A transfer function changes what every color after it comes out as. */
+  for (i = TR; i <= TR2; i++) {
+    GPDF_ObjectType type = gpdf_object_type(value[i]);
+    transparent |= type != GPDF_OBJECT_NULL && !is_name(value[i], "Identity") &&
+        !(i == TR2 && is_name(value[i], "Default"));
   }
   if (transparent) {
     note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
@@ -1013,39 +1039,27 @@ static GPDFSCENE_Result left_unplaced(Interpreter * in) {
 
 /* ---- Color -------------------------------------------------------------- */
 
-static size_t components(Space space) {
-  return space == SPACE_GRAY ? 1 : space == SPACE_RGB ? 3 : 4;
-}
-
-/* A space starts at black (8.6.8). */
-static void set_space(Color * color, Space space) {
-  memset(color, 0, sizeof *color);
-  color->space = space;
-  if (space == SPACE_CMYK) {
-    color->c[3] = 1;
-  }
-}
-
+/* `g`, `rg`, `k` and the rest: a device space and its components. */
 static void set_color(
-    Color * color, Space space, const GPDF_Operation * op) {
+    Color * color, size_t components, const GPDF_Operation * op) {
   size_t i;
-  color->space = space;
-  for (i = 0; i < components(space); i++) {
-    double value = number(op, i);
-    color->c[i] = value > 0 ? (value < 1 ? value : 1) : 0;
+  color->space = gpdfscene_device_space(components);
+  for (i = 0; i < components; i++) {
+    color->c[i] = number(op, i);
   }
+  gpdfscene_space_clamp(color->space, color->c);
 }
 
-/* `sc` and `scn`: components of the space in force.  An unknown space's are
- * not read. */
+/* `sc` and `scn`: components of the space in force.  A space that is not
+ * drawn keeps none. */
 static void set_components(
     Interpreter * in, Color * color, const GPDF_Operation * op) {
   size_t need;
   size_t i;
-  if (color->space == SPACE_UNKNOWN) {
+  if (!color->space) {
     return;
   }
-  need = components(color->space);
+  need = gpdfscene_space_components(color->space);
   if (op->count != need) {
     note(in, GPDFSCENE_SKIPPED_DAMAGE);
     return;
@@ -1057,23 +1071,30 @@ static void set_components(
       return;
     }
   }
-  set_color(color, color->space, op);
+  for (i = 0; i < need; i++) {
+    color->c[i] = number(op, i);
+  }
+  gpdfscene_space_clamp(color->space, color->c);
 }
 
-/* `cs` and `CS`: the device spaces by name; every other is not yet known. */
-static void set_named_space(Color * color, const GPDF_Object * name) {
-  set_space(color,
-      is_name(name, "DeviceGray")      ? SPACE_GRAY
-          : is_name(name, "DeviceRGB") ? SPACE_RGB
-          : is_name(name, "DeviceCMYK") ? SPACE_CMYK
-                                        : SPACE_UNKNOWN);
+/* `cs` and `CS`: a space starts at its initial color (8.6.8). */
+static GPDFSCENE_Result set_named_space(
+    Interpreter * in, Color * color, const GPDF_Object * name) {
+  GPDFSCENE_Result result;
+  memset(color, 0, sizeof *color);
+  result = gpdfscene_colors_space(
+      in->colors, name, in->resources, &color->space);
+  if (result == GPDFSCENE_OK && color->space) {
+    gpdfscene_space_initial(color->space, color->c);
+  }
+  return result;
 }
 
 /* ---- Operators ---------------------------------------------------------- */
 
 typedef enum {
   OP_SAVE, OP_RESTORE, OP_CONCAT, OP_WIDTH, OP_CAP, OP_JOIN, OP_MITER, OP_DASH,
-  OP_IGNORED, OP_GS, OP_MOVE, OP_LINE, OP_CUBIC, OP_CUBIC_V, OP_CUBIC_Y,
+  OP_IGNORED, OP_INTENT, OP_GS, OP_MOVE, OP_LINE, OP_CUBIC, OP_CUBIC_V, OP_CUBIC_Y,
   OP_CLOSE, OP_RECTANGLE, OP_STROKE, OP_CLOSE_STROKE, OP_FILL, OP_FILL_EVEN,
   OP_FILL_STROKE, OP_FILL_STROKE_EVEN, OP_CLOSE_FILL_STROKE,
   OP_CLOSE_FILL_STROKE_EVEN, OP_END, OP_CLIP, OP_CLIP_EVEN, OP_GRAY_FILL,
@@ -1099,10 +1120,10 @@ static const struct {
     {{"j", "n", "Applied."}, OP_JOIN},
     {{"M", "n", "Applied."}, OP_MITER},
     {{"d", "an", "Applied."}, OP_DASH},
-    {{"ri", "N", "Ignored: it chooses how a color is converted."}, OP_IGNORED},
+    {{"ri", "N", "Applied to colors converted through a profile."}, OP_INTENT},
     {{"i", "n", "Ignored: a tolerance for flattening."}, OP_IGNORED},
     {{"gs", "N", "Line width, cap, join, miter limit and dashes applied; "
-                 "transparency reported."}, OP_GS},
+                 "transparency and transfer functions reported."}, OP_GS},
     {{"m", "nn", "Drawn."}, OP_MOVE},
     {{"l", "nn", "Drawn."}, OP_LINE},
     {{"c", "nnnnnn", "Drawn."}, OP_CUBIC},
@@ -1126,16 +1147,16 @@ static const struct {
     {{"G", "n", "Applied."}, OP_GRAY_STROKE},
     {{"rg", "nnn", "Applied."}, OP_RGB_FILL},
     {{"RG", "nnn", "Applied."}, OP_RGB_STROKE},
-    {{"k", "nnnn", "Applied, by the simple formula."}, OP_CMYK_FILL},
-    {{"K", "nnnn", "Applied, by the simple formula."}, OP_CMYK_STROKE},
-    {{"cs", "N", "The device spaces; painting in any other is reported."},
+    {{"k", "nnnn", "Applied; converted by a profile or the simple formula."}, OP_CMYK_FILL},
+    {{"K", "nnnn", "Applied; converted by a profile or the simple formula."}, OP_CMYK_STROKE},
+    {{"cs", "N", "Applied; painting in a pattern space is reported."},
         OP_SPACE_FILL},
-    {{"CS", "N", "The device spaces; painting in any other is reported."},
+    {{"CS", "N", "Applied; painting in a pattern space is reported."},
         OP_SPACE_STROKE},
-    {{"sc", "*", "Applied in a device space."}, OP_COLOR_FILL},
-    {{"SC", "*", "Applied in a device space."}, OP_COLOR_STROKE},
-    {{"scn", "*", "Applied in a device space."}, OP_COLOR_FILL},
-    {{"SCN", "*", "Applied in a device space."}, OP_COLOR_STROKE},
+    {{"sc", "*", "Applied in the space in force."}, OP_COLOR_FILL},
+    {{"SC", "*", "Applied in the space in force."}, OP_COLOR_STROKE},
+    {{"scn", "*", "Applied in the space in force."}, OP_COLOR_FILL},
+    {{"SCN", "*", "Applied in the space in force."}, OP_COLOR_STROKE},
     {{"BT", "", "Begins a text object. Text is not drawn."}, OP_BEGIN_TEXT},
     {{"ET", "", "After text shown in a clipping mode, nothing more is drawn until "
                  "`Q`: its outlines are not known."},
@@ -1264,6 +1285,9 @@ static GPDFSCENE_Result perform(
     break;
   case OP_IGNORED:
     break;
+  case OP_INTENT:
+    set_intent(in, op->operands[0]);
+    break;
   case OP_GS:
     result = apply_state(in, op->operands[0]);
     break;
@@ -1346,28 +1370,28 @@ static GPDFSCENE_Result perform(
     in->clip_rule = GSHGEOM_FILL_EVEN_ODD;
     break;
   case OP_GRAY_FILL:
-    set_color(&state->fill, SPACE_GRAY, op);
+    set_color(&state->fill, 1, op);
     break;
   case OP_GRAY_STROKE:
-    set_color(&state->stroke, SPACE_GRAY, op);
+    set_color(&state->stroke, 1, op);
     break;
   case OP_RGB_FILL:
-    set_color(&state->fill, SPACE_RGB, op);
+    set_color(&state->fill, 3, op);
     break;
   case OP_RGB_STROKE:
-    set_color(&state->stroke, SPACE_RGB, op);
+    set_color(&state->stroke, 3, op);
     break;
   case OP_CMYK_FILL:
-    set_color(&state->fill, SPACE_CMYK, op);
+    set_color(&state->fill, 4, op);
     break;
   case OP_CMYK_STROKE:
-    set_color(&state->stroke, SPACE_CMYK, op);
+    set_color(&state->stroke, 4, op);
     break;
   case OP_SPACE_FILL:
-    set_named_space(&state->fill, op->operands[0]);
+    result = set_named_space(in, &state->fill, op->operands[0]);
     break;
   case OP_SPACE_STROKE:
-    set_named_space(&state->stroke, op->operands[0]);
+    result = set_named_space(in, &state->stroke, op->operands[0]);
     break;
   case OP_COLOR_FILL:
     set_components(in, &state->fill, op);
@@ -1561,8 +1585,10 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
 }
 
 static bool same_color(const Color * a, const Color * b) {
-  return a->space == b->space && a->c[0] == b->c[0] && a->c[1] == b->c[1] &&
-      a->c[2] == b->c[2] && a->c[3] == b->c[3];
+  return a->space == b->space &&
+      (!a->space ||
+          memcmp(a->c, b->c,
+              gpdfscene_space_components(a->space) * sizeof a->c[0]) == 0);
 }
 
 /* Whether two states draw a form alike: all but the matrix and the clips. */
@@ -1572,6 +1598,7 @@ static bool same_inherited(const State * a, const State * b) {
       a->miter_limit == b->miter_limit && a->cap == b->cap &&
       a->join == b->join && a->dash_offset == b->dash_offset &&
       a->dash_count == b->dash_count && a->text_mode == b->text_mode &&
+      a->intent == b->intent &&
       memcmp(a->dashes, b->dashes, a->dash_count * sizeof a->dashes[0]) == 0;
 }
 
@@ -1902,7 +1929,9 @@ static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
 
 GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     GSHSCENE_Store * store, GSHSCENE_List * list,
-    const GPDF_Allocator * allocator, GPDFSCENE_Page_Report * report) {
+    const GPDFSCENE_Render_Options * options,
+    GPDFSCENE_Page_Report * report) {
+  const GPDF_Allocator * allocator = options ? options->allocator : NULL;
   GPDF_Page found;
   GPDF_Decoded data;
   GPDF_Content * content = NULL;
@@ -1947,13 +1976,20 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     in->page = page_matrix(&found, &width, &height);
     in->clip_rule = -1;
     state->ctm = (Matrix){1, 0, 0, 1, 0, 0};
-    set_space(&state->fill, SPACE_GRAY);
-    set_space(&state->stroke, SPACE_GRAY);
+    state->fill.space = gpdfscene_device_space(1);
+    state->stroke.space = gpdfscene_device_space(1);
+    state->intent = 1;
     state->width = 1;
     state->miter_limit = 10;
-    result = draw(in, content, width, height);
+    result = gpdfscene_colors_create(doc, allocator,
+        options ? options->cmyk_profile : NULL,
+        options ? options->cmyk_profile_size : 0, &in->colors);
+    if (result == GPDFSCENE_OK) {
+      result = draw(in, content, width, height);
+    }
     drop_path(in);
     destroy_forms(in);
+    gpdfscene_colors_destroy(in->colors);
   }
   if (report) {
     *report = in->report;
@@ -1967,7 +2003,8 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
 const char * gpdfscene_feature_string(GPDFSCENE_Feature feature) {
   static const char * const names[GPDFSCENE_FEATURE_COUNT] = {"text",
       "xobject", "inline image", "shading", "color space", "transparency",
-      "optional content", "unknown operator", "damage", "approximated CMYK"};
+      "optional content", "unknown operator", "damage", "approximated CMYK",
+      "approximated profile"};
   return (unsigned)feature < GPDFSCENE_FEATURE_COUNT ? names[feature]
                                                      : "unknown";
 }
@@ -1978,7 +2015,8 @@ bool gpdfscene_report_complete(const GPDFSCENE_Page_Report * report) {
     return false;
   }
   for (i = 0; i < GPDFSCENE_FEATURE_COUNT; i++) {
-    if (i != GPDFSCENE_APPROXIMATED_CMYK && report->count[i]) {
+    if (i != GPDFSCENE_APPROXIMATED_CMYK &&
+        i != GPDFSCENE_APPROXIMATED_PROFILE && report->count[i]) {
       return false;
     }
   }

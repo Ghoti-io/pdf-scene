@@ -51,20 +51,42 @@ typedef enum {
   GPDFSCENE_SKIPPED_IMAGE,       ///< An inline image.
   GPDFSCENE_SKIPPED_SHADING,     ///< The `sh` operator.
   GPDFSCENE_SKIPPED_COLOR,       ///< Painting in a color space not yet known.
-  GPDFSCENE_SKIPPED_GRAPHICS_STATE, ///< Transparency set by `gs`: the drawing is opaque.
+  GPDFSCENE_SKIPPED_GRAPHICS_STATE, ///< Transparency or a transfer function set by `gs`, not applied.
   GPDFSCENE_SKIPPED_OPTIONAL,    ///< Optional content whose state cannot be told: drawn.
   GPDFSCENE_SKIPPED_OPERATOR,    ///< An operator the format does not define.
   GPDFSCENE_SKIPPED_DAMAGE,      ///< An operator that could not be carried out.
   /** DeviceCMYK, drawn by the standard's simple formula and not by a profile.
-   * The one entry that leaves nothing out. */
+   * Leaves nothing out. */
   GPDFSCENE_APPROXIMATED_CMYK,
+  /** A color profile that could not be used, stood in for by its alternate or
+   * the device space.  Leaves nothing out. */
+  GPDFSCENE_APPROXIMATED_PROFILE,
   GPDFSCENE_FEATURE_COUNT ///< Number of entries; not itself one.
 } GPDFSCENE_Feature;
 
 /** @brief How often each thing was met on a page. */
 typedef struct GPDFSCENE_Page_Report {
   uint32_t count[GPDFSCENE_FEATURE_COUNT]; ///< By ::GPDFSCENE_Feature.
+  unsigned cmyk; ///< How DeviceCMYK was converted: bits of GPDFSCENE_CMYK_*.
 } GPDFSCENE_Page_Report;
+
+/** A `DefaultCMYK` space of the content's resources. */
+#define GPDFSCENE_CMYK_DEFAULT_SPACE 1u
+/** The profile of the document's output intent. */
+#define GPDFSCENE_CMYK_OUTPUT_INTENT 2u
+/** The caller's profile. */
+#define GPDFSCENE_CMYK_CALLER_PROFILE 4u
+/** The arithmetic of ISO 32000-1 10.3.5. */
+#define GPDFSCENE_CMYK_FORMULA 8u
+
+/** @brief How a page is drawn.  Zeroed is the default. */
+typedef struct GPDFSCENE_Render_Options {
+  const GPDF_Allocator * allocator; ///< For what drawing needs; NULL for the default.
+  /** An ICC profile for DeviceCMYK where the document states none; NULL for
+   * the simple formula. */
+  const void * cmyk_profile;
+  size_t cmyk_profile_size; ///< Its length.
+} GPDFSCENE_Render_Options;
 
 /**
  * @brief A short name for a feature, such as "text".
@@ -104,7 +126,7 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_page_size(
  * @param page The page, counted from 0.
  * @param store The store `list` was created with.
  * @param list Receives the page's drawing.
- * @param allocator For what is needed while drawing; NULL for the default.
+ * @param options How to draw, or NULL.
  * @param report What was left out, zeroed first; may be NULL.
  * @return ::GPDFSCENE_OK, also when something was left out;
  *         ::GPDFSCENE_ERR_INVALID for a NULL argument or a page past the last;
@@ -114,7 +136,8 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_page_size(
  */
 GPDFSCENE_API GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc,
     size_t page, GSHSCENE_Store * store, GSHSCENE_List * list,
-    const GPDF_Allocator * allocator, GPDFSCENE_Page_Report * report);
+    const GPDFSCENE_Render_Options * options,
+    GPDFSCENE_Page_Report * report);
 
 #ifdef __cplusplus
 }

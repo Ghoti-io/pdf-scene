@@ -493,5 +493,95 @@
   "tests": [
    "testRender"
   ]
+ },
+ {
+  "id": "color-calgray-no-gamma",
+  "file": "color/color.c",
+  "find": "double a = gmath_pow(v[0], space->gamma[0]);",
+  "replace": "double a = v[0];",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-calrgb-matrix-rows",
+  "file": "color/color.c",
+  "find": "xyz[1] += space->matrix[3 * i + 1] * a;",
+  "replace": "xyz[1] += space->matrix[3 + i] * a;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-index-not-scaled",
+  "file": "color/color.c",
+  "find": "(double)space->lookup[index * base->components + i] / 255.0 *\n              (high - low);",
+  "replace": "(double)space->lookup[index * base->components + i] /\n              (high - low);",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-none-paints",
+  "file": "color/color.c",
+  "find": "*kind = GPDFSCENE_PAINT_NOTHING;",
+  "replace": "*kind = GPDFSCENE_PAINT_COLOR;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-default-ignored",
+  "file": "color/color.c",
+  "find": "if (remapped && remapped != space && remapped->kind > KIND_CMYK &&",
+  "replace": "if (!remapped && remapped != space && remapped->kind > KIND_CMYK &&",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-intent-profile-ignored",
+  "file": "color/color.c",
+  "find": "profile = colors->intent ? colors->intent : colors->caller;",
+  "replace": "profile = colors->caller;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-bad-profile-silent",
+  "file": "color/color.c",
+  "find": "(*out)->bad_profile = true;",
+  "replace": "(*out)->bad_profile = false;",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-all-not-inverted",
+  "file": "color/color.c",
+  "find": "rgb[0] = rgb[1] = rgb[2] = 1 - v[0];",
+  "replace": "rgb[0] = rgb[1] = rgb[2] = v[0];",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-form-values-not-compared",
+  "file": "render/render.c",
+  "find": "gpdfscene_space_components(a->space) * sizeof a->c[0]) == 0);",
+  "replace": "0) == 0);",
+  "tests": [
+   "testRender"
+  ]
+ },
+ {
+  "id": "color-transfer-silent",
+  "file": "render/render.c",
+  "find": "transparent |= type != GPDF_OBJECT_NULL && !is_name(value[i], \"Identity\") &&",
+  "replace": "transparent |= type == GPDF_OBJECT_NULL && !is_name(value[i], \"Identity\") &&",
+  "tests": [
+   "testRender"
+  ]
  }
 ]

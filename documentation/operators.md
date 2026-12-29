@@ -14,9 +14,9 @@ the source.
 | `j` | Applied. |
 | `M` | Applied. |
 | `d` | Applied. |
-| `ri` | Ignored: it chooses how a color is converted. |
+| `ri` | Applied to colors converted through a profile. |
 | `i` | Ignored: a tolerance for flattening. |
-| `gs` | Line width, cap, join, miter limit and dashes applied; transparency reported. |
+| `gs` | Line width, cap, join, miter limit and dashes applied; transparency and transfer functions reported. |
 | `m` | Drawn. |
 | `l` | Drawn. |
 | `c` | Drawn. |
@@ -40,14 +40,14 @@ the source.
 | `G` | Applied. |
 | `rg` | Applied. |
 | `RG` | Applied. |
-| `k` | Applied, by the simple formula. |
-| `K` | Applied, by the simple formula. |
-| `cs` | The device spaces; painting in any other is reported. |
-| `CS` | The device spaces; painting in any other is reported. |
-| `sc` | Applied in a device space. |
-| `SC` | Applied in a device space. |
-| `scn` | Applied in a device space. |
-| `SCN` | Applied in a device space. |
+| `k` | Applied; converted by a profile or the simple formula. |
+| `K` | Applied; converted by a profile or the simple formula. |
+| `cs` | Applied; painting in a pattern space is reported. |
+| `CS` | Applied; painting in a pattern space is reported. |
+| `sc` | Applied in the space in force. |
+| `SC` | Applied in the space in force. |
+| `scn` | Applied in the space in force. |
+| `SCN` | Applied in the space in force. |
 | `BT` | Begins a text object. Text is not drawn. |
 | `ET` | After text shown in a clipping mode, nothing more is drawn until `Q`: its outlines are not known. |
 | `Tc` | Text state, which only text uses: ignored. |

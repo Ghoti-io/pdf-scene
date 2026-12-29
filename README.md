@@ -1,9 +1,9 @@
 # Ghoti.io PDF Scene
 
 **This library handles only part of a page so far.** Reading, it draws paths:
-lines, curves, fills, strokes and clipping, in gray, RGB and CMYK, forms,
-and layers that are on or off; text, images, shadings and other color spaces
-are left out, and counted for the caller. Writing, it turns paths, strokes, clips, solid colors and groups
+lines, curves, fills, strokes and clipping, in every color space but patterns,
+forms, and layers that are on or off; text, images and shadings are left out,
+and counted for the caller. Writing, it turns paths, strokes, clips, solid colors and groups
 into PDF; text, gradients, images and patterns are refused, and reported.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF

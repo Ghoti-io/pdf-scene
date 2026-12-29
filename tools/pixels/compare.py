@@ -18,6 +18,7 @@ import sys
 import pypdfium2
 
 CLOSE = 64          # Of 255, in any one channel.
+SWATCH = 6          # The same, on the pages that compare color spaces.
 SHARE = 0.002       # Of a page's pixels.
 
 
@@ -30,7 +31,7 @@ def read_ppm(path):
     return width, height, pixels
 
 
-def unmatched(a, b, width, height):
+def unmatched(a, b, width, height, close=CLOSE):
     """The pixels of `a` that nothing near in `b` is close to."""
     count = 0
     stride = 3 * width
@@ -49,8 +50,8 @@ def unmatched(a, b, width, height):
                     if not 0 <= x + dx < width:
                         continue
                     o = (y + dy) * stride + 3 * (x + dx)
-                    if (abs(r - b[o]) <= CLOSE and abs(g - b[o + 1]) <= CLOSE
-                            and abs(bl - b[o + 2]) <= CLOSE):
+                    if (abs(r - b[o]) <= close and abs(g - b[o + 1]) <= close
+                            and abs(bl - b[o + 2]) <= close):
                         found = True
                         break
                 if found:
@@ -111,8 +112,11 @@ def main():
                              for y in range(rows))
                 b = b"".join(other[3 * w * y:3 * (w * y + columns)]
                              for y in range(rows))
-                worst = max(unmatched(a, b, columns, rows),
-                            unmatched(b, a, columns, rows))
+                # The swatch pages are flat squares, where a color differs
+                # or does not.
+                close = SWATCH if key[0].startswith("color-") else CLOSE
+                worst = max(unmatched(a, b, columns, rows, close),
+                            unmatched(b, a, columns, rows, close))
                 share = worst / (rows * columns)
             if share <= SHARE:
                 same += 1

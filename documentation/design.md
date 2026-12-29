@@ -47,9 +47,9 @@ The list is left open, so a caller may add to it.
 
 What cannot be drawn is counted by kind in the report and the drawing goes
 on: a page with text still has its lines and fills. A page is *drawn* for the
-score only when every count is zero. CMYK is converted by the arithmetic of
-ISO 32000-1 10.3.5, which is not how a calibrated reader shows it, and is
-counted as approximated.
+score only when every count is zero. CMYK with no profile is converted by
+arithmetic that is not how a calibrated reader shows it, and is counted as
+approximated.
 
 A form XObject is drawn under its `/Matrix`, clipped to its `/BBox`, with
 the state in force where it is drawn and with its own resources, or the
@@ -119,6 +119,27 @@ approximated as every sink does, and it includes nothing of the reading half
 The tests read the written files back with this library where it can read what
 is in them, and `make write-check` compares them in three other renderers, one
 pixel of tolerance at edges. The differences left are how each smooths an edge.
+
+## Color
+
+Colors reach the list as sRGB doubles, converted through
+[Color](https://github.com/Ghoti-io/color).
+
+- CalGray, CalRGB and Lab are converted from XYZ or L\*a\*b\* under their white
+  point. An ICC profile is converted through, under the intent `ri` states. A
+  profile that cannot be used falls back on its `Alternate`, then on the device
+  space of as many components, and the report says so.
+- Indexed, Separation and DeviceN go through their base or alternate space,
+  and a tint function is evaluated as [below](#functions). The `All` colorant
+  is shown as that much less than white; `None` marks nothing.
+- A `DefaultGray`, `DefaultRGB` or `DefaultCMYK` of the resources stands for
+  its device space.
+- DeviceCMYK is converted by the first of these: a `DefaultCMYK` space; the
+  CMYK profile of the document's output intent; the profile the caller gives
+  in `GPDFSCENE_Render_Options`; the arithmetic of ISO 32000-1 10.3.5. The
+  report's `cmyk` says which.
+- Pattern spaces are not painted yet. Overprint is not simulated, and transfer
+  functions are reported and not applied.
 
 ## Functions
 
