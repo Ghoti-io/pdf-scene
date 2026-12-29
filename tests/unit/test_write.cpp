@@ -27,6 +27,8 @@
  * to compare with other renderers.
  */
 
+#include <ghoti.io/shape-scene/image_paint.h>
+#include <ghoti.io/shape-scene/image.h>
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf-scene/write.h>
 #include <ghoti.io/pdf/page.h>
@@ -800,6 +802,176 @@ TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
   ASSERT_EQ(gshscene_list_close(bad.list), GSHSCENE_OK);
   write(bad.list, &refused);
   EXPECT_EQ(refused, 3u);
+}
+
+GIMG_Pixel_Format rgb_format() {
+  GIMG_Pixel_Format format = GIMG_PIXEL_RGBA8;
+  format.channel_model = GIMG_CHANNEL_RGB;
+  format.channel_count = 3;
+  format.bits_per_channel[3] = 0;
+  format.alpha_form = GIMG_ALPHA_NONE;
+  return format;
+}
+
+/* An image of `width` by `height` whose samples `at` gives, of `channels`. */
+const GSHSCENE_Resource * image_of(Scene & s, uint32_t width, uint32_t height,
+    GIMG_Pixel_Format format, uint32_t channels, uint32_t bits,
+    const std::function<uint32_t(uint32_t, uint32_t, uint32_t)> & at,
+    uint32_t flags = 0) {
+  GIMG_Raster * raster = nullptr;
+  EXPECT_EQ(gimg_raster_create(width, height, &format, GIMG_RASTER_OWNED,
+                nullptr, 0, &raster),
+      GIMG_OK);
+  unsigned char * pixels =
+      static_cast<unsigned char *>(gimg_raster_pixels(raster));
+  const size_t stride = gimg_raster_stride_bytes(raster);
+  for (uint32_t y = 0; y < height; y++) {
+    for (uint32_t x = 0; x < width; x++) {
+      for (uint32_t c = 0; c < channels; c++) {
+        const size_t i = size_t(x) * channels + c;
+        if (bits == 32) {
+          const uint32_t value = at(x, y, c);
+          memcpy(pixels + y * stride + 4 * i, &value, sizeof value);
+        }
+        else if (bits == 8) {
+          pixels[y * stride + i] = static_cast<unsigned char>(at(x, y, c));
+        }
+        else {
+          const uint16_t value = static_cast<uint16_t>(at(x, y, c));
+          memcpy(pixels + y * stride + 2 * i, &value, sizeof value);
+        }
+      }
+    }
+  }
+  GSHSCENE_Image_Params params = {};
+  params.flags = flags;
+  const GSHSCENE_Resource * r = nullptr;
+  EXPECT_EQ(gshscene_store_intern_image(s.store, raster, &params, &r),
+      GSHSCENE_OK);
+  s.held.push_back(r);
+  gimg_raster_destroy(raster);
+  return r;
+}
+
+/* Paint with `image`, each texel `size` wide, its corner at `(x, y)`. */
+GSHSCENE_Paint pictured(Scene & s, const GSHSCENE_Resource * image, double x,
+    double y, double size,
+    const std::function<void(GSHSCENE_Image_Paint &)> & set = nullptr) {
+  GSHSCENE_Image_Paint placed;
+  gshscene_image_paint_init(&placed);
+  placed.image = image;
+  placed.magnify = GSHSCENE_IMAGE_FILTER_NEAREST;
+  placed.minify = GSHSCENE_IMAGE_FILTER_AREA;
+  const double linear[4] = {size, 0, 0, size};
+  const double move[2] = {x, y};
+  EXPECT_EQ(gshgeom_map_from_matrix(2, linear, move, &placed.map), GSHGEOM_OK);
+  if (set) {
+    set(placed);
+  }
+  const GSHSCENE_Resource * r = nullptr;
+  EXPECT_EQ(gshscene_store_intern_image_paint(s.store, &placed, &r),
+      GSHSCENE_OK);
+  s.held.push_back(r);
+  GSHSCENE_Paint paint = {};
+  paint.kind = GSHSCENE_PAINT_IMAGE;
+  paint.resource = r;
+  paint.rgba[3] = 1;
+  return paint;
+}
+
+TEST(Write, ImagePaintsAreImages) {
+  Scene s;
+  const auto checks = [](uint32_t x, uint32_t y, uint32_t c) {
+    return c == 0 ? x * 80 : c == 1 ? y * 120 : c == 2 ? 200u : 0u;
+  };
+  const GSHSCENE_Resource * rgb =
+      image_of(s, 4, 3, rgb_format(), 3, 8, checks);
+  const GSHSCENE_Resource * rgba8 = image_of(s, 3, 3, GIMG_PIXEL_RGBA8, 4, 8,
+      [](uint32_t x, uint32_t y, uint32_t c) {
+        return c == 3 ? (x + y) * 60 : c == 0 ? 255u : y * 100;
+      });
+  const GSHSCENE_Resource * gray = image_of(s, 3, 2, GIMG_PIXEL_GRAY16, 1, 16,
+      [](uint32_t x, uint32_t y, uint32_t) { return x * 25000 + y * 10000; });
+  const GSHSCENE_Resource * stencil = image_of(s, 5, 3, GIMG_PIXEL_GRAY8, 1, 8,
+      [](uint32_t x, uint32_t y, uint32_t) { return (x + y) % 2 * 255; },
+      GSHSCENE_IMAGE_ALPHA_ONLY);
+  const GSHSCENE_Resource * faded = image_of(s, 4, 2, GIMG_PIXEL_GRAY8, 1, 8,
+      [](uint32_t x, uint32_t, uint32_t) { return x * 85; },
+      GSHSCENE_IMAGE_ALPHA_ONLY);
+
+  s.fill(s.box(2, 2, 16, 12), pictured(s, rgb, 2, 2, 4));
+  s.fill(s.box(20, 2, 12, 12), pictured(s, rgba8, 20, 2, 4));
+  s.fill(s.box(34, 2, 12, 8), pictured(s, gray, 34, 2, 4));
+  GSHSCENE_Paint green = rgba(0, 0.5, 0);
+  s.fill(s.box(2, 18, 20, 12),
+      pictured(s, stencil, 2, 18, 4,
+          [&](GSHSCENE_Image_Paint & p) { p.tint = &green; }));
+  GSHSCENE_Paint blue = rgba(0, 0, 1);
+  s.fill(s.box(26, 18, 16, 8),
+      pictured(s, faded, 26, 18, 4,
+          [&](GSHSCENE_Image_Paint & p) { p.tint = &blue; }));
+  /* A window of the first, and a half as opaque. */
+  GSHSCENE_Paint part = pictured(s, rgb, 2, 34, 4, [](GSHSCENE_Image_Paint & p) {
+    p.window[0] = 1;
+    p.window[1] = 1;
+    p.window[2] = 3;
+    p.window[3] = 3;
+  });
+  s.fill(s.box(6, 38, 8, 8), part);
+  GSHSCENE_Paint half = pictured(s, rgb, 20, 34, 4);
+  half.rgba[3] = 0.5;
+  s.fill(s.box(20, 34, 16, 12), half);
+  /* Colors stored under their alpha, floats, and twelve bits. */
+  GIMG_Pixel_Format under = GIMG_PIXEL_RGBA8;
+  under.alpha_form = GIMG_ALPHA_PREMULTIPLIED;
+  const GSHSCENE_Resource * stored = image_of(s, 2, 2, under, 4, 8,
+      [](uint32_t x, uint32_t, uint32_t c) {
+        return c == 3 ? 128u : c == x ? 128u : 0u;
+      });
+  s.fill(s.box(38, 34, 8, 8), pictured(s, stored, 38, 34, 4));
+  GIMG_Pixel_Format twelve = GIMG_PIXEL_GRAY16;
+  twelve.bits_per_channel[0] = 12;
+  const GSHSCENE_Resource * odd = image_of(s, 3, 1, twelve, 1, 16,
+      [](uint32_t x, uint32_t, uint32_t) { return x * 2000; });
+  s.fill(s.box(34, 12, 12, 4), pictured(s, odd, 34, 12, 4));
+  GIMG_Pixel_Format real = rgb_format();
+  real.channel_type = GIMG_CHANNEL_FLOAT;
+  for (int i = 0; i < 3; i++) {
+    real.bits_per_channel[i] = 32;
+  }
+  const GSHSCENE_Resource * fine = image_of(s, 2, 1, real, 3, 32,
+      [](uint32_t x, uint32_t, uint32_t c) {
+        return c == x ? 0x3f800000u : 0x3e800000u;
+      });
+  s.fill(s.box(38, 44, 8, 4), pictured(s, fine, 38, 44, 4));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_TRUE(has(pdf, "/ImageMask true"));
+  EXPECT_TRUE(has(pdf, "/SMask"));
+  /* The window's unit square, and colors taken out from under their alpha. */
+  EXPECT_TRUE(has(pdf, "2 0 0 -2 1 3 cm"));
+  const char red_green[] = "\xff\0\0\0\xff\0\xff\0\0\0\xff\0";
+  EXPECT_TRUE(has(pdf, string(red_green, sizeof red_green - 1)));
+  dump("images", pdf, draw(s.list));
+}
+
+TEST(Write, AnImageContinuedPastItsEdgeIsNotWritten) {
+  Scene s;
+  const GSHSCENE_Resource * one = image_of(s, 2, 2, GIMG_PIXEL_GRAY8, 1, 8,
+      [](uint32_t x, uint32_t, uint32_t) { return x * 255; });
+  /* Padded past the image; then the same, left unpainted there. */
+  s.fill(s.box(0, 0, 20, 8), pictured(s, one, 0, 0, 4));
+  s.fill(s.box(0, 10, 20, 8),
+      pictured(s, one, 0, 10, 4, [](GSHSCENE_Image_Paint & p) {
+        p.extend_x = p.extend_y = GSHSCENE_IMAGE_EXTEND_NONE;
+      }));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 1u);
+  EXPECT_EQ(times(pdf, "/Subtype /Image"), 1u);
 }
 
 TEST(Write, WhatIsNotWrittenIsReported) {

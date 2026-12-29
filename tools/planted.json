@@ -2050,5 +2050,41 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "write-image-edge-ignored",
+    "file": "write/sink.c",
+    "find": "!on_image(path, &image.map, image.window))) {",
+    "replace": "false)) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-window-ignored",
+    "file": "write/sink.c",
+    "find": "const double move[2] = {image.window[0], image.window[3]};",
+    "replace": "const double move[2] = {0, image.window[3]};",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-soft-mask-dropped",
+    "file": "write/image.c",
+    "find": "    shape.mask = &mask_ref;\n",
+    "replace": "    (void)mask_ref;\n",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-premultiplied-kept",
+    "file": "write/image.c",
+    "find": "value = a <= 0 ? 0 : value >= a ? 1 : value / a;",
+    "replace": "value = a <= 0 ? 0 : value;",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]

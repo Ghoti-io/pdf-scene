@@ -117,6 +117,14 @@ GSHSCENE_Result gpdfw_font_use(Gpdfw_Document * document, Gpdfw_Font * font,
 /* `/Span <</ActualText ...>> BDC`, to be closed with `EMC`. */
 void gpdfw_actual_text(Gpdfw_Buffer * buffer, const GSHSCENE_Run_Text * text);
 /* Write the objects of every font that has changed. */
+/* The window of an image as an image XObject.  `tint`, the color an alpha-only
+ * image is painted in, is NULL for any other.  `stencil` is set for one that
+ * takes its color from the content, `masked` for one with a soft mask. */
+GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
+    const GPDF_Allocator * allocator, const GSHSCENE_Resource * image,
+    const uint32_t window[4], bool interpolate, const double * tint,
+    GPDF_Ref * out, bool * stencil, bool * masked);
+
 GSHSCENE_Result gpdfw_fonts_finish(Gpdfw_Document * document);
 /**
  * The font and code that stand for the characters of `text` from `*at` up to

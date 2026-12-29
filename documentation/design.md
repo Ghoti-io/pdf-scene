@@ -125,6 +125,13 @@ stops opaque and its colors interpolated in sRGB. The shading's line is cut to
 run from the first stop to the last. A gradient that says anything else is
 refused.
 
+An image paint is written as an image: the samples of its window, at 8 bits or
+else 16, its alpha as a soft mask. An alpha-only image of
+two values is a stencil in the tint's color; any other is the tint under a soft
+mask. An image XObject does not continue past its edges, so a paint that pads,
+repeats or reflects is refused where the outline leaves the image. So are
+strokes and colors that are not sRGB.
+
 Glyphs from a font are written as text. The writer collects the glyphs each
 program draws, across lists and pages, and when the document is asked for
 embeds one subset of it that keeps glyph ids, with its widths and a `ToUnicode`
