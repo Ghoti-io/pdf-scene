@@ -419,7 +419,8 @@ static GPDFSCENE_Result load_bytes(GSHSCENE_Store * store, const void * bytes,
   made = gfnt_blob_create_memory(
       bytes, length, GFNT_BLOB_COPY, NULL, NULL, &blob, &error);
   if (made == GFNT_OK) {
-    made = gfnt_face_load(blob, index, NULL, NULL, &face, &error);
+    /* A file's own fonts are often a little wrong, and readers draw them. */
+    made = gfnt_face_load_damaged(blob, index, NULL, NULL, &face, &error);
   }
   if (made == GFNT_OK) {
     /* Subsetting tools write glyphs out of order, and readers draw them. */
