@@ -1,0 +1,1 @@
+{ dup 0.5 lt { 2 mul } { 1 exch sub } ifelse dup 3 1 roll exch 0 div }

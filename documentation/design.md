@@ -55,7 +55,28 @@ A filled subpath that encloses no area is drawn as a line one device pixel
 wide, not anti-aliased (8.5.3.3 and 10.6.4). Rules in tables are often drawn
 this way. A stroke of width 0 is one device pixel too.
 
+## Functions
+
+The four function types of ISO 32000-1 7.10 are in `function.h`, for the
+color spaces and shadings still to come. All arithmetic is the math library's,
+in double precision, so a function gives the same bits on every host.
+
+- A calculator is compiled when it is loaded, its blocks becoming jumps that
+  only go forward, so it ends. Its program is held to 8192 words, its braces to
+  32 deep and its stack to 100 values. An operator given the wrong types, a
+  division by zero or a `cvi` out of range leaves it without a value, which is
+  reported.
+- A stitched function gives a bound to the part above it, as the
+  specification's half-open intervals say. Ghostscript gives it to the part
+  below.
+- A sampled function of order 3 is interpolated linearly, since the
+  specification does not say which cubic spline it means, and
+  `gpdfscene_function_approximated()` says so.
+
 ## Testing
+
+`make functions` evaluates 400 generated functions, and `make functions-check`
+compares them with Ghostscript.
 
 A score over a pinned set of sample files counts how many of their pages are
 drawn. A refused page stays in the denominator. The files are fetched by

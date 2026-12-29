@@ -517,6 +517,22 @@ pixels-check: ## Compare what `make pixels` drew with PDFium
 
 PYTHON ?= python3
 
+FUNCTIONS_DIR := build/functions
+FUNCTIONS_EVALUATE := $(APP_DIR)/functions/evaluate$(EXE_EXTENSION)
+
+$(FUNCTIONS_EVALUATE): tools/functions/evaluate.c $(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INCLUDE) -o $@ $< $(LDFLAGS) $(SELF_LIBRARY) $(DEP_LIBS)
+
+functions: $(FUNCTIONS_EVALUATE) ## Evaluate random functions, for functions-check
+	@rm -rf $(FUNCTIONS_DIR) && mkdir -p $(FUNCTIONS_DIR)
+	@$(PYTHON) tools/functions/make.py $(FUNCTIONS_DIR)
+	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(FUNCTIONS_EVALUATE) $(FUNCTIONS_DIR)/functions.pdf $(FUNCTIONS_DIR)/points > $(FUNCTIONS_DIR)/ours
+
+functions-check: ## Compare what `make functions` computed with Ghostscript
+	$(ORACLE_ENGINE) run --rm --init --network=none $(ORACLE_RUN_FLAGS) -v "$(CURDIR):$(CURDIR):z" \
+		-w "$(CURDIR)" $(PIXELS_IMAGE) python3 -I tools/functions/compare.py $(FUNCTIONS_DIR)
+
 check-gates: ## Prove each gate fails on its planted violation and passes its control
 	@CC='$(CC)' GATE_PROJECT='$(PROJECT)' GATE_ALLOWED='$(EDGES_ALLOWED)' GATE_LIBM_EXEMPT='$(LIBM_EXEMPT)' tools/check-gates.sh
 

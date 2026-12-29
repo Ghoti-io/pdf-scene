@@ -26,6 +26,10 @@ The library has not had its first release, so all of this can still change.
   [`core.h`](include/ghoti.io/pdf-scene/core.h).
 - Result codes and their text: `gpdfscene_result_string()` in
   [`core.h`](include/ghoti.io/pdf-scene/core.h).
+- PDF functions, `gpdfscene_function_load()` and
+  `gpdfscene_function_evaluate()` in
+  [`function.h`](include/ghoti.io/pdf-scene/function.h): all four types, with
+  the calculator checked and bounded.
 - Drawing a page, `gpdfscene_render_page()` in
   [`render.h`](include/ghoti.io/pdf-scene/render.h). It appends to a
   [Shape Scene](https://github.com/Ghoti-io/shape-scene) display list and

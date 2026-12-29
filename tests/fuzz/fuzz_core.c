@@ -37,6 +37,8 @@
 static int saw_unopened;
 static int saw_no_page;
 static int saw_page;
+static int saw_value;
+static int saw_no_value;
 
 int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 int gpdfscene_fuzz_unreached(void);
@@ -116,7 +118,70 @@ static void content(const uint8_t * data, size_t size) {
   free(file);
 }
 
+/* Load object 2 of a file held in memory as a function, and call it. */
+static void called(const char * data, size_t size) {
+  GPDF_Source * source = NULL;
+  GPDF_Doc * doc = NULL;
+  const GPDF_Object * object = NULL;
+  GPDFSCENE_Function * function = NULL;
+  if (gpdf_source_create_memory(NULL, data, size, &source) != GPDF_OK) {
+    return;
+  }
+  if (gpdf_doc_load(NULL, source, NULL, &doc) == GPDF_OK &&
+      gpdf_doc_resolve(doc, (GPDF_Ref){2, 0}, &object) == GPDF_OK &&
+      gpdfscene_function_load(doc, object, NULL, &function) == GPDFSCENE_OK) {
+    static const double points[] = {-1, 0, 0.3, 1, 1000};
+    double in[GPDFSCENE_FUNCTION_VALUES];
+    double out[GPDFSCENE_FUNCTION_VALUES];
+    for (size_t p = 0; p < sizeof points / sizeof *points; p++) {
+      for (size_t i = 0; i < gpdfscene_function_inputs(function); i++) {
+        in[i] = points[p];
+      }
+      GPDFSCENE_Result result =
+          gpdfscene_function_evaluate(function, in, out);
+      if (result == GPDFSCENE_OK) {
+        saw_value = 1;
+      }
+      else if (result == GPDFSCENE_ERR_CORRUPT) {
+        saw_no_value = 1;
+      }
+      else {
+        abort();
+      }
+    }
+  }
+  gpdfscene_function_free(function);
+  gpdf_doc_free(doc);
+  gpdf_source_destroy(source);
+}
+
+/* The bytes as object 2, and as the program of a calculator. */
+static void function_of(const uint8_t * data, size_t size) {
+  size_t capacity = size + 1024;
+  char * file = malloc(capacity);
+  if (!file) {
+    return;
+  }
+  for (int program = 0; program < 2; program++) {
+    size_t length = (size_t)snprintf(file, capacity,
+        "%%PDF-1.7\n1 0 obj <</Type /Catalog>> endobj\n2 0 obj ");
+    if (program) {
+      length += (size_t)snprintf(file + length, capacity - length,
+          "<</FunctionType 4 /Domain [0 1] /Range [0 1 0 1] /Length %zu>>"
+          "\nstream\n",
+          size);
+    }
+    memcpy(file + length, data, size);
+    length += size;
+    length += (size_t)snprintf(file + length, capacity - length,
+        "%s endobj\n", program ? "\nendstream" : "");
+    called(file, length);
+  }
+  free(file);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
+  function_of(data, size);
   drawn(data, size);
   content(data, size);
   return 0;
@@ -124,5 +189,6 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
 
 /* The number of outcomes the inputs so far never reached. */
 int gpdfscene_fuzz_unreached(void) {
-  return !saw_unopened + !saw_no_page + !saw_page;
+  return !saw_unopened + !saw_no_page + !saw_page + !saw_value +
+      !saw_no_value;
 }

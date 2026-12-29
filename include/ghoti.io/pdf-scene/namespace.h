@@ -38,6 +38,7 @@
 
 /* Public types. */
 #define GPDFSCENE_Feature GHOTIIO_PDF_SCENE(GPDFSCENE_Feature)
+#define GPDFSCENE_Function GHOTIIO_PDF_SCENE(GPDFSCENE_Function)
 #define GPDFSCENE_Page_Report GHOTIIO_PDF_SCENE(GPDFSCENE_Page_Report)
 #define GPDFSCENE_Result GHOTIIO_PDF_SCENE(GPDFSCENE_Result)
 
@@ -46,6 +47,12 @@
 #define gpdfscene_report_complete GHOTIIO_PDF_SCENE(gpdfscene_report_complete)
 #define gpdfscene_page_size GHOTIIO_PDF_SCENE(gpdfscene_page_size)
 #define gpdfscene_operator_at GHOTIIO_PDF_SCENE(gpdfscene_operator_at)
+#define gpdfscene_function_approximated GHOTIIO_PDF_SCENE(gpdfscene_function_approximated)
+#define gpdfscene_function_evaluate GHOTIIO_PDF_SCENE(gpdfscene_function_evaluate)
+#define gpdfscene_function_free GHOTIIO_PDF_SCENE(gpdfscene_function_free)
+#define gpdfscene_function_inputs GHOTIIO_PDF_SCENE(gpdfscene_function_inputs)
+#define gpdfscene_function_load GHOTIIO_PDF_SCENE(gpdfscene_function_load)
+#define gpdfscene_function_outputs GHOTIIO_PDF_SCENE(gpdfscene_function_outputs)
 #define gpdfscene_render_page GHOTIIO_PDF_SCENE(gpdfscene_render_page)
 #define gpdfscene_result_string GHOTIIO_PDF_SCENE(gpdfscene_result_string)
 #define gpdfscene_version_number GHOTIIO_PDF_SCENE(gpdfscene_version_number)

@@ -30,6 +30,7 @@
 #include <ghoti.io/pdf-scene/macros.h>
 
 #include <ghoti.io/pdf-scene/core.h>
+#include <ghoti.io/pdf-scene/function.h>
 #include <ghoti.io/pdf-scene/libver.h>
 #include <ghoti.io/pdf-scene/render.h>
 
