@@ -587,7 +587,7 @@
   {
     "id": "text-scale-twice",
     "file": "render/render.c",
-    "find": "code.x / 1000 * size * state->scale) /\n            state->scale;",
+    "find": "code.x / 1000 * size * state->scale) /\n            (state->scale * run_fit);",
     "replace": "code.x / 1000 * size * state->scale);",
     "tests": [
       "testRender"
@@ -1757,8 +1757,8 @@
   {
     "id": "collection-map-not-read",
     "file": "text/font.c",
-    "find": "if (result == GPDFSCENE_OK && font->cmap && !font->to_unicode) {",
-    "replace": "if (result == GPDFSCENE_OK && !font->cmap && !font->to_unicode) {",
+    "find": "result = read_collection(doc, allocator, object, pack, font);",
+    "replace": "",
     "tests": [
       "testRender"
     ]
@@ -1768,6 +1768,33 @@
     "file": "text/cmap.c",
     "find": "    at = end + 1;\n",
     "replace": "    at = end + 1;\n    while (held) {\n      pop(heap, &held);\n    }\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "composite-not-stood-in",
+    "file": "text/font.c",
+    "find": "if (result == GPDFSCENE_OK && !font->face && find_font &&\n",
+    "replace": "if (result == GPDFSCENE_OK && font->face && find_font &&\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "stand-in-missing-glyph-silent",
+    "file": "text/font.c",
+    "find": "    out->missing = !out->glyph;\n",
+    "replace": "\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "stand-in-not-fitted",
+    "file": "text/font.c",
+    "find": "    code->fit = by < 0.25 ? 0.25 : by > 4 ? 4 : by;\n",
+    "replace": "\n",
     "tests": [
       "testRender"
     ]

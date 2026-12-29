@@ -50,6 +50,8 @@ typedef struct gpdfscene_Code {
   bool spaced;    /**< Word space applies: the single byte 32. */
   uint32_t code;  /**< The code as the string has it. */
   uint32_t cid;   /**< A composite font's: the code's CID. */
+  double fit;     /**< How much wider than its own to draw the glyph. */
+  bool missing;   /**< The font stood in has no glyph for the code. */
 } gpdfscene_Code;
 
 /**

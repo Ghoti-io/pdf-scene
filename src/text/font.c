@@ -78,6 +78,12 @@ struct gpdfscene_Font {
   uint8_t * gids; /* `/CIDToGIDMap`, two bytes to a CID, or NULL. */
   size_t gid_count;
   bool cid_keyed;
+  char ordering[8]; /* Its Adobe character collection's, or empty. */
+  uint16_t upem;    /* Of the program. */
+  /* A composite font stood in for: glyphs are found by character. */
+  bool by_character;
+  bool has_unicode;
+  GFNT_CmapSubtable unicode;
 
   bool substituted;
   char name[GPDFSCENE_FONT_NAME_SIZE]; /* Of the font stood in for. */
@@ -460,6 +466,7 @@ static GPDFSCENE_Result load_bytes(GSHSCENE_Store * store, const void * bytes,
   made = gfnt_scene_intern_face(scene, store, NULL, &font->face, &error);
   font->program = face;
   font->scene = scene;
+  (void)gfnt_face_units_per_em(face, &font->upem, &error);
   if (made == GFNT_OK && !encoding) {
     /* A composite font: its glyphs are found as its text is shown. */
     (void)gfnt_face_is_cid_keyed(face, &font->cid_keyed, &error);
@@ -508,20 +515,15 @@ static GPDFSCENE_Result load_program(GPDF_Doc * doc, GSHSCENE_Store * store,
   return result;
 }
 
-/* Ask the caller for a font to stand in for the one of `object`, and load
- * what it gives.  A simple font's codes name glyphs, which the stand-in is
- * searched for by name and by character. */
-static GPDFSCENE_Result substitute(GPDF_Doc * doc, GSHSCENE_Store * store,
-    const GPDF_Object * object, const GPDF_Object * descriptor,
-    Encoding * encoding, bool symbolic, bool widths_stated,
-    GPDFSCENE_Find_Font find_font, void * user, gpdfscene_Font * font) {
+/* What to ask the caller for, to stand in for the font of `object`. */
+static GPDFSCENE_Result request_of(GPDF_Doc * doc, const GPDF_Object * object,
+    const GPDF_Object * descriptor, gpdfscene_Font * font,
+    GPDFSCENE_Font_Request * request) {
   static const char * const numbers[] = {"Flags", "FontWeight", "ItalicAngle"};
   const GPDF_Object * value = NULL;
   const uint8_t * bytes = NULL;
   size_t length = 0;
   double stated[3] = {0, 0, 0};
-  GPDFSCENE_Font_Request request;
-  GPDFSCENE_Font_Program program = {NULL, 0, 0};
   size_t i;
   GPDFSCENE_Result result = entry(doc, object, "BaseFont", &value);
 
@@ -544,16 +546,32 @@ static GPDFSCENE_Result substitute(GPDF_Doc * doc, GSHSCENE_Store * store,
     result = entry(doc, descriptor, numbers[i], &value);
     (void)gpdf_object_number(value, &stated[i]);
   }
+  memset(request, 0, sizeof *request);
+  request->name = font->name;
+  request->flags = stated[0] >= 0 && stated[0] < 4294967296.0
+      ? (uint32_t)stated[0]
+      : 0;
+  request->weight = stated[1];
+  request->italic_angle = stated[2];
+  request->collection = font->ordering;
+  return result;
+}
+
+/* Ask the caller for a font to stand in for the one of `object`, and load
+ * what it gives.  A simple font's codes name glyphs, which the stand-in is
+ * searched for by name and by character. */
+static GPDFSCENE_Result substitute(GPDF_Doc * doc, GSHSCENE_Store * store,
+    const GPDF_Object * object, const GPDF_Object * descriptor,
+    Encoding * encoding, bool symbolic, bool widths_stated,
+    GPDFSCENE_Find_Font find_font, void * user, gpdfscene_Font * font) {
+  GPDFSCENE_Font_Request request;
+  GPDFSCENE_Font_Program program = {NULL, 0, 0};
+  GPDFSCENE_Result result =
+      request_of(doc, object, descriptor, font, &request);
+
   if (result != GPDFSCENE_OK) {
     return result;
   }
-  memset(&request, 0, sizeof request);
-  request.name = font->name;
-  request.flags = stated[0] >= 0 && stated[0] < 4294967296.0
-      ? (uint32_t)stated[0]
-      : 0;
-  request.weight = stated[1];
-  request.italic_angle = stated[2];
   if (!find_font(user, &request, &program) || !program.data || !program.size) {
     return GPDFSCENE_OK;
   }
@@ -565,6 +583,39 @@ static GPDFSCENE_Result substitute(GPDF_Doc * doc, GSHSCENE_Store * store,
   result = load_bytes(store, program.data, program.size, program.index,
       encoding, symbolic, false, widths_stated, font);
   font->substituted = font->face != NULL;
+  return result;
+}
+
+/* The same for a composite font.  Its codes are CIDs, which mean nothing in
+ * another font, so its glyphs are found by the codes' characters. */
+static GPDFSCENE_Result substitute_composite(GPDF_Doc * doc,
+    GSHSCENE_Store * store, const GPDF_Object * object,
+    const GPDF_Object * descriptor, GPDFSCENE_Find_Font find_font,
+    void * user, gpdfscene_Font * font) {
+  GPDFSCENE_Font_Request request;
+  GPDFSCENE_Font_Program program = {NULL, 0, 0};
+  GFNT_Error error;
+  GPDFSCENE_Result result =
+      request_of(doc, object, descriptor, font, &request);
+
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (!find_font(user, &request, &program) || !program.data || !program.size) {
+    return GPDFSCENE_OK;
+  }
+  result = load_bytes(store, program.data, program.size, program.index, NULL,
+      false, false, true, font);
+  if (result == GPDFSCENE_OK && font->face) {
+    font->substituted = font->by_character = true;
+    font->cid_keyed = false;
+    font->has_unicode = gfnt_face_cmap_best(
+                            font->program, &font->unicode, &error) == GFNT_OK &&
+        (font->unicode.platform_id == 0 ||
+            (font->unicode.platform_id == 3 &&
+                (font->unicode.encoding_id == 1 ||
+                    font->unicode.encoding_id == 10)));
+  }
   return result;
 }
 
@@ -710,9 +761,60 @@ static const Metrics * metrics_of(const Table * table, uint32_t cid) {
                                                   : NULL;
 }
 
-static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
+/* The map of the collection the descendant font's `/CIDSystemInfo` names,
+ * where it is one of Adobe's. */
+static GPDFSCENE_Result read_collection(GPDF_Doc * doc,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     const gpdfscene_Pack * pack, gpdfscene_Font * font) {
+  static const char * const orderings[] = {
+      "CNS1", "GB1", "Japan1", "Korea1", "KR"};
+  const GPDF_Object * value = NULL;
+  const GPDF_Object * child = NULL;
+  const GPDF_Object * registry = NULL;
+  const GPDF_Object * ordering = NULL;
+  const uint8_t * bytes = NULL;
+  size_t length = 0;
+  size_t i;
+  GPDFSCENE_Result result = entry(doc, object, "DescendantFonts", &value);
+
+  if (result == GPDFSCENE_OK) {
+    result = item(doc, value, 0, &child);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, child, "CIDSystemInfo", &value);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, value, "Registry", &registry);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, value, "Ordering", &ordering);
+  }
+  if (result != GPDFSCENE_OK ||
+      gpdf_object_string(registry, &bytes, &length) != GPDF_OK ||
+      length != 5 || memcmp(bytes, "Adobe", 5) != 0 ||
+      gpdf_object_string(ordering, &bytes, &length) != GPDF_OK) {
+    return result;
+  }
+  for (i = 0; i < sizeof orderings / sizeof *orderings; i++) {
+    if (length == strlen(orderings[i]) &&
+        memcmp(bytes, orderings[i], length) == 0) {
+      char name[32];
+      memcpy(font->ordering, orderings[i], length + 1);
+      if (font->to_unicode) {
+        return GPDFSCENE_OK;
+      }
+      snprintf(name, sizeof name, "Adobe-%s-UCS2", orderings[i]);
+      return gpdfscene_collection_load(
+          allocator, pack, name, &font->collection);
+    }
+  }
+  return GPDFSCENE_OK;
+}
+
+static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
+    const GPDF_Allocator * allocator, const GPDF_Object * object,
+    const gpdfscene_Pack * pack, GPDFSCENE_Find_Font find_font,
+    void * find_font_user, gpdfscene_Font * font) {
   static const char * const keys[] = {"FontFile2", "FontFile3", "FontFile"};
   const GPDF_Object * value = NULL;
   const GPDF_Object * descendants = NULL;
@@ -803,53 +905,15 @@ static GPDFSCENE_Result load_composite(GPDF_Doc * doc, GSHSCENE_Store * store,
     result = load_program(
         doc, store, program, NULL, false, false, true, font);
   }
+  if (result == GPDFSCENE_OK) {
+    result = read_collection(doc, allocator, object, pack, font);
+  }
+  if (result == GPDFSCENE_OK && !font->face && find_font &&
+      (font->to_unicode || font->collection)) {
+    result = substitute_composite(doc, store, object, descriptor, find_font,
+        find_font_user, font);
+  }
   return result;
-}
-
-/* The map of the collection the descendant font's `/CIDSystemInfo` names,
- * where it is one of Adobe's. */
-static GPDFSCENE_Result read_collection(GPDF_Doc * doc,
-    const GPDF_Allocator * allocator, const GPDF_Object * object,
-    const gpdfscene_Pack * pack, gpdfscene_Font * font) {
-  static const char * const orderings[] = {
-      "CNS1", "GB1", "Japan1", "Korea1", "KR"};
-  const GPDF_Object * value = NULL;
-  const GPDF_Object * child = NULL;
-  const GPDF_Object * registry = NULL;
-  const GPDF_Object * ordering = NULL;
-  const uint8_t * bytes = NULL;
-  size_t length = 0;
-  size_t i;
-  GPDFSCENE_Result result = entry(doc, object, "DescendantFonts", &value);
-
-  if (result == GPDFSCENE_OK) {
-    result = item(doc, value, 0, &child);
-  }
-  if (result == GPDFSCENE_OK) {
-    result = entry(doc, child, "CIDSystemInfo", &value);
-  }
-  if (result == GPDFSCENE_OK) {
-    result = entry(doc, value, "Registry", &registry);
-  }
-  if (result == GPDFSCENE_OK) {
-    result = entry(doc, value, "Ordering", &ordering);
-  }
-  if (result != GPDFSCENE_OK ||
-      gpdf_object_string(registry, &bytes, &length) != GPDF_OK ||
-      length != 5 || memcmp(bytes, "Adobe", 5) != 0 ||
-      gpdf_object_string(ordering, &bytes, &length) != GPDF_OK) {
-    return result;
-  }
-  for (i = 0; i < sizeof orderings / sizeof *orderings; i++) {
-    if (length == strlen(orderings[i]) &&
-        memcmp(bytes, orderings[i], length) == 0) {
-      char name[32];
-      snprintf(name, sizeof name, "Adobe-%s-UCS2", orderings[i]);
-      return gpdfscene_collection_load(
-          allocator, pack, name, &font->collection);
-    }
-  }
-  return GPDFSCENE_OK;
 }
 
 /* `/ToUnicode`, where it is a stream that maps something. */
@@ -1024,6 +1088,28 @@ bool gpdfscene_font_vertical(const gpdfscene_Font * font) {
   return font->cmap && gpdfscene_cmap_vertical(font->cmap);
 }
 
+/* A font stood in for has its own widths, and the document's place the
+ * glyphs: draw each as wide as the document says (9.2.4). */
+static void fit(const gpdfscene_Font * font, gpdfscene_Code * code) {
+  GFNT_Error error;
+  int32_t advance = 0;
+  double own;
+  double by;
+
+  if (!font->substituted || !font->upem || !code->glyph ||
+      gfnt_face_glyph_advance(
+          font->program, code->glyph, NULL, &advance, &error) != GFNT_OK ||
+      advance <= 0 || !(code->advance > 0)) {
+    return;
+  }
+  own = (double)advance * 1000.0 / font->upem;
+  by = code->advance / own;
+  /* A hundredth is rounding in the widths, not another shape. */
+  if (by < 0.99 || by > 1.01) {
+    code->fit = by < 0.25 ? 0.25 : by > 4 ? 4 : by;
+  }
+}
+
 void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     size_t length, size_t * at, gpdfscene_Code * out) {
   unsigned size = 1;
@@ -1031,6 +1117,7 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
   const Metrics * m;
 
   memset(out, 0, sizeof *out);
+  out->fit = 1;
   if (font->names) {
     const uint8_t code = bytes[(*at)++];
     out->glyph = out->code = code;
@@ -1044,6 +1131,7 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     out->glyph = font->glyph[code];
     out->advance = font->width[code];
     out->spaced = code == ' ';
+    fit(font, out);
     return;
   }
   {
@@ -1055,7 +1143,19 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
       out->code = (out->code << 8) | bytes[b];
     }
   }
-  if (font->cid_keyed) {
+  if (font->by_character) {
+    uint32_t characters[GPDFSCENE_MOST_CHARACTERS];
+    GPDFSCENE_Text_Source source;
+    GFNT_Error error;
+    if (!font->has_unicode ||
+        !gpdfscene_font_characters(font, out, characters, &source) ||
+        gfnt_cmap_lookup(font->program, &font->unicode, characters[0],
+            &out->glyph, &error) != GFNT_OK) {
+      out->glyph = 0;
+    }
+    out->missing = !out->glyph;
+  }
+  else if (font->cid_keyed) {
     GFNT_Error error;
     if (gfnt_face_glyph_for_cid(font->program, cid, &out->glyph, &error) !=
         GFNT_OK) {
@@ -1078,6 +1178,9 @@ void gpdfscene_font_next(const gpdfscene_Font * font, const uint8_t * bytes,
     out->advance = m ? m->value[0] : font->v_w;
     out->x = -(m ? m->value[1] : across / 2);
     out->y = -(m ? m->value[2] : font->v_y);
+  }
+  else {
+    fit(font, out);
   }
 }
 
@@ -1196,10 +1299,8 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     result = entry(doc, object, "Subtype", &subtype);
   }
   if (result == GPDFSCENE_OK && is_name(subtype, "Type0")) {
-    result = load_composite(doc, store, allocator, object, &pack, font);
-    if (result == GPDFSCENE_OK && font->cmap && !font->to_unicode) {
-      result = read_collection(doc, allocator, object, &pack, font);
-    }
+    result = load_composite(doc, store, allocator, object, &pack, find_font,
+        find_font_user, font);
   }
   else if (result == GPDFSCENE_OK && is_name(subtype, "Type3")) {
     result = load_type3(doc, allocator, object, font);

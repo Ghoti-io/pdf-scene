@@ -306,6 +306,17 @@ Without them such a font's text is left out and reported.  `make check-cmaps`
 needs the sources (`tools/cmaps/fetch.sh`), makes the data again, and compares
 every code of every map with a second reading of the source.
 
+## Fonts that are not embedded
+
+The caller's `find_font` is asked for each.  A simple font's codes name glyphs,
+which the stand-in is searched for.  A composite font's codes are CIDs, which
+mean nothing in another font, so it is asked for only where the characters are
+known (`/ToUnicode`, or the collection's map in `cmaps.bin`), and the glyphs are
+found by character; one the stand-in lacks is reported.  Vertical forms of a
+character are not looked for.  Each stand-in glyph is widened or narrowed to
+the width the document states, within a quarter and four times.
+`examples/system_fonts.c` is a finder over the fonts installed on a system.
+
 ## Annotations
 
 With the `annotations` option, each annotation's normal appearance is drawn

@@ -108,6 +108,10 @@ typedef struct GPDFSCENE_Font_Request {
   uint32_t flags;      ///< The descriptor's `/Flags` (ISO 32000-1 9.8.2), or 0.
   double weight;       ///< `/FontWeight`, or 0 where none is stated.
   double italic_angle; ///< `/ItalicAngle`, or 0.
+  /** For a composite font of one of Adobe's character collections, which:
+   * "CNS1", "GB1", "Japan1", "Korea1" or "KR", for choosing a font of that
+   * script; otherwise empty. */
+  const char * collection;
 } GPDFSCENE_Font_Request;
 
 /** @brief A font file to draw in the place of one. */
@@ -134,8 +138,10 @@ typedef struct GPDFSCENE_Render_Options {
    * the simple formula. */
   const void * cmyk_profile;
   size_t cmyk_profile_size; ///< Its length.
-  /** Asked for each simple font that has no program that can be read; NULL to
-   * leave such text out.  This library reads no files and holds no fonts. */
+  /** Asked for each font that has no program that can be read: a simple one,
+   * or a composite one whose characters are known, from a `/ToUnicode` or its
+   * collection (`cmap_data`).  NULL leaves such text out.  This library reads
+   * no files and holds no fonts. */
   GPDFSCENE_Find_Font find_font;
   void * find_font_user; ///< Passed to `find_font`.
   /** Draw the appearances of the page's annotations over its content (12.5.5),

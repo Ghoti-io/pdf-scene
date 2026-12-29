@@ -2488,6 +2488,7 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   size_t count = 0;
   size_t room = 0;
   double at = 0;
+  double run_fit = 1; /* What the glyphs gathered are widened by. */
   size_t i;
   GPDFSCENE_Result result = GPDFSCENE_OK;
 
@@ -2539,6 +2540,9 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       gpdfscene_Code code;
       double step;
       gpdfscene_font_next(font, bytes, length, &j, &code);
+      if (code.missing && visible) {
+        note(in, GPDFSCENE_SKIPPED_TEXT);
+      }
       if (procs && visible && size != 0 && state->scale != 0) {
         GPDFSCENE_Text * const collect = in->collect;
         in->collect = NULL;
@@ -2561,10 +2565,24 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       if (outlined) {
         const double along = vertical ? 0 : at;
         const double down = vertical ? at : 0;
+        /* A run has one shape, so another width starts another run. */
+        if (code.fit != run_fit) {
+          if (count) {
+            result = paint_run(in, glyphs, count,
+                (Matrix){
+                    sign * state->scale * run_fit, 0, 0, -sign, 0,
+                    state->rise});
+            count = 0;
+            if (result != GPDFSCENE_OK) {
+              break;
+            }
+          }
+          run_fit = code.fit;
+        }
         memset(&glyphs[count], 0, sizeof glyphs[count]);
         glyphs[count].id = code.glyph;
         glyphs[count].x = sign * (along + code.x / 1000 * size * state->scale) /
-            state->scale;
+            (state->scale * run_fit);
         glyphs[count].y = -sign * (down + code.y / 1000 * size);
         count++;
       }
@@ -2576,7 +2594,8 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
   if (result == GPDFSCENE_OK && count) {
     /* The run's y is down and its size positive. */
     result = paint_run(in, glyphs, count,
-        (Matrix){sign * state->scale, 0, 0, -sign, 0, state->rise});
+        (Matrix){
+            sign * state->scale * run_fit, 0, 0, -sign, 0, state->rise});
   }
   if (glyphs) {
     in->allocator->free_fn(in->allocator->ctx, glyphs);

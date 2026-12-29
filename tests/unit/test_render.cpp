@@ -3545,3 +3545,83 @@ TEST(CMaps, ARangeOverPartOfAnotherLeavesTheRestOfIt) {
   ASSERT_EQ(over.glyphs, 2u);
   EXPECT_EQ(over.said, "12354 " + narrow.said);
 }
+
+namespace {
+
+/* A Japanese font that is not embedded, drawn with `finder`. */
+struct Stood {
+  Loaded l;
+  Finder finder;
+  string collection;
+  Stood(const string & codes, const string & width = "1000",
+      const string & to_unicode = "null")
+      : l(objects_file("BT /F 10 Tf <" + codes + "> Tj ET",
+            "/Resources <</Font <</F 5 0 R>>>>",
+            {"<</Type /Font /Subtype /Type0 /BaseFont /Ryumin"
+             " /Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R]" +
+                    (to_unicode == "null" ? string() : " /ToUnicode 7 0 R") +
+                    ">>",
+                "<</Type /Font /Subtype /CIDFontType0 /DW " + width +
+                    " /CIDSystemInfo <</Registry (Adobe) /Ordering (Japan1)"
+                    " /Supplement 6>>>>",
+                to_unicode})) {
+    /* Hiragana a is glyph 2, half an em wide, a square. */
+    finder.bytes = fonts::truetype({{3, 1, {{0x3042, 2}}}});
+    l.options.cmap_data = cmaps().data();
+    l.options.cmap_data_size = cmaps().size();
+  }
+  void draw() {
+    l.options.find_font = find;
+    l.options.find_font_user = &finder;
+    l.draw();
+  }
+};
+
+} // namespace
+
+TEST(Substitution, ACompositeFontsGlyphsAreFoundByCharacter) {
+  /* The width is the stand-in's own, so that it is not reshaped. */
+  Stood page("82A0", "500");
+  page.draw();
+  EXPECT_EQ(glyph_at(page.l, 0), 2);
+  EXPECT_EQ(page.finder.calls, 1);
+  EXPECT_EQ(page.finder.name, "Ryumin");
+  EXPECT_EQ(page.l.count(GPDFSCENE_SUBSTITUTED_FONT), 1u);
+  EXPECT_TRUE(gpdfscene_report_complete(&page.l.report));
+}
+
+TEST(Substitution, ACharacterTheStandInLacksIsReported) {
+  Stood page("82A2");
+  page.draw();
+  EXPECT_EQ(page.l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+}
+
+TEST(Substitution, ARequestSaysWhichCollection) {
+  static string said;
+  Stood page("82A0");
+  page.l.options.find_font = [](void *, const GPDFSCENE_Font_Request * r,
+                                 GPDFSCENE_Font_Program *) {
+    said = r->collection;
+    return false;
+  };
+  page.l.draw();
+  EXPECT_EQ(said, "Japan1");
+  EXPECT_EQ(page.l.count(GPDFSCENE_SKIPPED_TEXT), 1u);
+}
+
+TEST(Substitution, AStandInsGlyphIsMadeAsWideAsTheDocumentSays) {
+  /* The square is as wide as the glyph's advance of half an em; stated as a
+   * whole em, it is drawn twice as wide. */
+  Stood own("82A0", "500");
+  Stood wide("82A0", "1000");
+  own.draw();
+  wide.draw();
+  size_t own_ink = 0;
+  size_t wide_ink = 0;
+  for (int x = 0; x < 20; x++) {
+    own_ink += own.l.at(x, 7) == BLACK;
+    wide_ink += wide.l.at(x, 7) == BLACK;
+  }
+  EXPECT_GT(own_ink, 0u);
+  EXPECT_EQ(wide_ink, 2 * own_ink);
+}
