@@ -3294,3 +3294,39 @@ TEST(Selection, APointIsTheNearestGapBetweenCharacters) {
   EXPECT_EQ(gpdfscene_layout_offset_at(page.layout, 1.8, 3.8), 2u);
   EXPECT_EQ(gpdfscene_layout_offset_at(page.layout, 100, 5.2), 19u);
 }
+
+TEST(Text, WhatAClipLeavesNothingOfIsMarked) {
+  /* The page is 20 by 10; the clip keeps x below 5, and Q ends it. */
+  Extracted e(text_page("q 0 0 5 10 re W n BT /F 2 Tf 1 2 Td (A) Tj"
+                        " 9 0 Td (B) Tj ET Q BT /F 2 Tf 10 6 Td (C) Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>"));
+  size_t count = 0;
+  const GPDFSCENE_Text_Glyph * glyphs = gpdfscene_text_glyphs(e.text, &count);
+  ASSERT_EQ(count, 3u);
+  EXPECT_FALSE(glyphs[0].clipped);
+  EXPECT_TRUE(glyphs[1].clipped);
+  EXPECT_FALSE(glyphs[2].clipped);
+}
+
+TEST(Text, AGlyphIsNamedByTheProgramsCmapReadBackwards) {
+  /* `A` and U+E000 map to glyph 1, U+E002 alone to glyph 2, and U+E003
+   * and, after it, U+FB01 to glyph 3. */
+  const string program = fonts::truetype(
+      {{3, 1,
+          {{0x41, 1}, {0xE000, 1}, {0xE002, 2}, {0xE003, 3}, {0xFB01, 3}}}});
+  Extracted e(objects_file("BT /F 10 Tf <000100020003> Tj ET",
+      "/Resources <</Font <</F 5 0 R>>>>",
+      {"<</Type /Font /Subtype /Type0 /BaseFont /T /Encoding /Identity-H"
+       " /DescendantFonts [6 0 R]>>",
+          "<</Type /Font /Subtype /CIDFontType2 /FontDescriptor 7 0 R"
+          " /DW 500>>",
+          "<</Type /FontDescriptor /Flags 4 /FontFile2 8 0 R>>",
+          "<</Length " + std::to_string(program.size()) + ">>\nstream\n" +
+              program + "\nendstream"}));
+  size_t count = 0;
+  const GPDFSCENE_Text_Glyph * glyphs = gpdfscene_text_glyphs(e.text, &count);
+  ASSERT_EQ(count, 3u);
+  EXPECT_EQ(e.said(), "A<57346><64257>");
+  EXPECT_EQ(glyphs[0].source, GPDFSCENE_TEXT_FONT_CMAP);
+  EXPECT_EQ(glyphs[2].source, GPDFSCENE_TEXT_FONT_CMAP);
+}

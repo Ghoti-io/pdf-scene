@@ -45,6 +45,7 @@
 #include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/pattern.h>
 #include <ghoti.io/pdf-scene/function.h>
+#include <ghoti.io/math/math.h>
 #include <ghoti.io/shape-scene/report.h>
 #include <ghoti.io/shape-scene/resource.h>
 #include <ghoti.io/shape-scene/stroke.h>
@@ -53,6 +54,7 @@
 #include <ghoti.io/shape-scene/image_paint.h>
 
 #include <stdbool.h>
+#include <math.h>
 #include <string.h>
 
 #include "../color/color.h"
@@ -175,6 +177,9 @@ typedef struct State {
   size_t clips; /* Clips pushed since the `q` that began this state. */
   uint32_t text_mode; /* `Tr`; from 4 up, text adds to the clip. */
   int intent;         /* `ri`, as `color` numbers them. */
+  /* While text is collected: the box, in page space, that the paths clipped
+   * to leave. */
+  double within[4]; /* x0, y0, x1, y1. */
   /* Text state (9.3). */
   const gpdfscene_Font * font; /* NULL until `Tf` names one. */
   double size;
@@ -964,6 +969,33 @@ static GPDFSCENE_Result clip_everything(Interpreter * in) {
   return result;
 }
 
+/* Take the box of the path in hand into what is left to be seen. */
+static void narrow(Interpreter * in) {
+  State * state = &in->states[in->depth];
+  const Matrix m = multiply(multiply(state->ctm, in->page), in->outer);
+  GSHGEOM_Bounds bounds;
+  double box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+  int i;
+
+  if (gshgeom_path_bounds(in->path, &bounds) != GSHGEOM_OK) {
+    return;
+  }
+  for (i = 0; i < 4; i++) {
+    const double px = i & 1 ? bounds.max.x : bounds.min.x;
+    const double py = i & 2 ? bounds.max.y : bounds.min.y;
+    const double x = m.a * px + m.c * py + m.e;
+    const double y = m.b * px + m.d * py + m.f;
+    box[0] = gmath_fmin(box[0], x);
+    box[1] = gmath_fmin(box[1], y);
+    box[2] = gmath_fmax(box[2], x);
+    box[3] = gmath_fmax(box[3], y);
+  }
+  state->within[0] = gmath_fmax(state->within[0], box[0]);
+  state->within[1] = gmath_fmax(state->within[1], box[1]);
+  state->within[2] = gmath_fmin(state->within[2], box[2]);
+  state->within[3] = gmath_fmin(state->within[3], box[3]);
+}
+
 /*
  * End the path: fill it, stroke it, take it into the clip, in that order
  * (8.5.3, 8.5.4).  `rule` is -1 for no fill.
@@ -1010,6 +1042,9 @@ static GPDFSCENE_Result end_path(Interpreter * in, int rule, bool stroke) {
     }
     in->states[in->depth].mask = held;
     result = pop_group(in, opened, result);
+  }
+  if (result == GPDFSCENE_OK && clip >= 0 && in->collect && in->path) {
+    narrow(in);
   }
   if (result == GPDFSCENE_OK && clip >= 0) {
     GSHSCENE_Result pushed = resource
@@ -2164,6 +2199,18 @@ static GPDFSCENE_Result collect_glyph(Interpreter * in,
     const double py = y[i == 1 || i == 2];
     glyph.quad[2 * i] = m.a * px + m.c * py + m.e;
     glyph.quad[2 * i + 1] = m.b * px + m.d * py + m.f;
+  }
+  {
+    double low[2] = {glyph.quad[0], glyph.quad[1]};
+    double high[2] = {glyph.quad[0], glyph.quad[1]};
+    for (i = 1; i < 4; i++) {
+      low[0] = gmath_fmin(low[0], glyph.quad[2 * i]);
+      low[1] = gmath_fmin(low[1], glyph.quad[2 * i + 1]);
+      high[0] = gmath_fmax(high[0], glyph.quad[2 * i]);
+      high[1] = gmath_fmax(high[1], glyph.quad[2 * i + 1]);
+    }
+    glyph.clipped = low[0] >= state->within[2] || high[0] <= state->within[0] ||
+        low[1] >= state->within[3] || high[1] <= state->within[1];
   }
   glyph.size = size;
   glyph.code = code->code;
@@ -4025,6 +4072,8 @@ static void initial_state(State * state) {
   state->fill_alpha = state->stroke_alpha = 1;
   state->width = 1;
   state->miter_limit = 10;
+  state->within[0] = state->within[1] = -INFINITY;
+  state->within[2] = state->within[3] = INFINITY;
 }
 
 /* Clip to the page as shown: the outermost clip of what is drawn. */

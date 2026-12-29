@@ -1690,5 +1690,23 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "text-cmap-private-use-kept",
+    "file": "text/font.c",
+    "find": "if (!own->reverse[at] ||\n          (!private_use",
+    "replace": "if (!own->reverse[at] ||\n          (private_use",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "text-clip-not-narrowed",
+    "file": "render/render.c",
+    "find": "  state->within[2] = gmath_fmin(state->within[2], box[2]);\n",
+    "replace": "",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

@@ -269,9 +269,11 @@ sequence's first glyph; the font's `/ToUnicode`; the name of the code's glyph.
 A glyph nothing names is U+FFFD, and every glyph says which source was used.
 Where neither the dictionary nor the program names a code, the standard
 encoding, or Symbol's or ZapfDingbats' own, does.
-A composite font with no `/ToUnicode` is not named at all, and the program's
-own character map is not read backwards.  Optional content that is off and
-invisible text are read, and say so.
+Where nothing else names a glyph, the embedded program's Unicode `cmap` is
+read backwards; a composite font with neither is not named.  Optional content
+that is off, invisible text and text clipped away are read, and say so; a
+clip is judged by the box of its path, and clips made by text or soft masks are
+not looked at.
 
 `gpdfscene_text_layout()` puts the glyphs into reading order by where they
 are.  Glyphs whose baselines run the same way and whose heights overlap make a

@@ -98,7 +98,16 @@ struct gpdfscene_Font {
   bool symbolic; /* Its program's glyphs are then not the standard ones. */
   double ascent;
   double descent;
+  const GPDF_Allocator * allocator;
+  /* The character of each glyph the program's Unicode `cmap` maps to, made
+   * when first asked for; 0 for none. */
+  uint32_t * reverse;
+  bool reversed;
 };
+
+/* The glyphs and code points a map read backwards covers. */
+#define MOST_REVERSED 65536u
+#define LAST_REVERSED 0x2FFFFu
 
 /* What the font dictionary's `/Encoding` states. */
 typedef struct Encoding {
@@ -834,6 +843,61 @@ static GPDFSCENE_Result keep_names(const GPDF_Allocator * allocator,
   return GPDFSCENE_OK;
 }
 
+/*
+ * The character the program's `cmap` maps to `glyph`: the lowest, one of the
+ * private use area only where there is no other.  A font stood in for has
+ * glyphs of another numbering, and is not asked.
+ */
+static size_t from_program(const gpdfscene_Font * font, uint32_t glyph,
+    uint32_t * out, GPDFSCENE_Text_Source * source) {
+  /* The map is made once; the font is otherwise not changed. */
+  gpdfscene_Font * own = (gpdfscene_Font *)font;
+
+  if (!font->program || font->substituted || !glyph ||
+      glyph >= MOST_REVERSED) {
+    return 0;
+  }
+  if (!own->reversed) {
+    GFNT_CmapSubtable table;
+    GFNT_Error error;
+    uint32_t c;
+
+    own->reversed = true;
+    if (gfnt_face_cmap_best(font->program, &table, &error) != GFNT_OK ||
+        !(table.platform_id == 0 ||
+            (table.platform_id == 3 &&
+                (table.encoding_id == 1 || table.encoding_id == 10)))) {
+      return 0;
+    }
+    own->reverse = font->allocator->calloc_fn(
+        font->allocator->ctx, MOST_REVERSED, sizeof *own->reverse);
+    if (!own->reverse) {
+      return 0; /* The text is then unknown, not wrong. */
+    }
+    for (c = 0x20; c <= LAST_REVERSED; c++) {
+      uint32_t at = 0;
+      const bool private_use = c >= 0xE000 && c <= 0xF8FF;
+      if ((c >= 0xD800 && c <= 0xDFFF) ||
+          gfnt_cmap_lookup(font->program, &table, c, &at, &error) !=
+              GFNT_OK ||
+          !at || at >= MOST_REVERSED) {
+        continue;
+      }
+      if (!own->reverse[at] ||
+          (!private_use && own->reverse[at] >= 0xE000 &&
+              own->reverse[at] <= 0xF8FF)) {
+        own->reverse[at] = c;
+      }
+    }
+  }
+  if (!own->reverse || !own->reverse[glyph]) {
+    return 0;
+  }
+  out[0] = own->reverse[glyph];
+  *source = GPDFSCENE_TEXT_FONT_CMAP;
+  return 1;
+}
+
 size_t gpdfscene_font_characters(const gpdfscene_Font * font,
     const gpdfscene_Code * code, uint32_t * out,
     GPDFSCENE_Text_Source * source) {
@@ -851,7 +915,7 @@ size_t gpdfscene_font_characters(const gpdfscene_Font * font,
     }
   }
   if (font->cmap || code->code > 255) {
-    return 0;
+    return from_program(font, code->glyph, out, source);
   }
   if (font->names) {
     name = font->names[code->code];
@@ -883,8 +947,9 @@ size_t gpdfscene_font_characters(const gpdfscene_Font * font,
   gfnt_glyph_name_free(NULL, made);
   if (count) {
     *source = GPDFSCENE_TEXT_GLYPH_NAME;
+    return count;
   }
-  return count;
+  return from_program(font, code->glyph, out, source);
 }
 
 void gpdfscene_font_reach(
@@ -1057,6 +1122,9 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
   GPDFSCENE_Result result;
 
   *out = NULL;
+  if (font) {
+    font->allocator = allocator;
+  }
   if (!font) {
     return GPDFSCENE_ERR_OOM;
   }
@@ -1154,6 +1222,9 @@ void gpdfscene_font_destroy(
     gfnt_scene_font_destroy(font->scene);
     gpdfscene_cmap_destroy(allocator, font->cmap);
     gpdfscene_tounicode_destroy(allocator, font->to_unicode);
+    if (font->reverse) {
+      allocator->free_fn(allocator->ctx, font->reverse);
+    }
     if (font->encoded) {
       allocator->free_fn(allocator->ctx, font->encoded);
     }

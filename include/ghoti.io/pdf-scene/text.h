@@ -45,6 +45,7 @@ typedef enum {
   GPDFSCENE_TEXT_ACTUAL_TEXT, ///< The `/ActualText` of a marked sequence.
   GPDFSCENE_TEXT_TO_UNICODE,  ///< The font's `/ToUnicode` map.
   GPDFSCENE_TEXT_GLYPH_NAME,  ///< The name of the code's glyph.
+  GPDFSCENE_TEXT_FONT_CMAP,   ///< The embedded program's `cmap`, backwards.
 } GPDFSCENE_Text_Source;
 
 /** One glyph of a page. */
@@ -60,6 +61,9 @@ typedef struct GPDFSCENE_Text_Glyph {
   GPDFSCENE_Text_Source source;
   unsigned mode;  ///< The text rendering mode, 0 to 7.
   bool hidden;    ///< In optional content that is off.
+  /** It lies wholly outside the box of a path that clips it, and so is not
+   * seen.  Clips made by text and soft masks are not looked at. */
+  bool clipped;
 } GPDFSCENE_Text_Glyph;
 
 /** A page's text. */
