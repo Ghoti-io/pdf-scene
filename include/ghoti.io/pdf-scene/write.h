@@ -36,8 +36,7 @@
  * Linear and radial gradients are written as shadings, repeated and reflected
  * ends by copying the color line and translucent stops as soft masks, meshes as
  * shadings, their alphas as soft masks, image paints as images, drawn again
- * where the outline leaves them, patterns that repeat both ways as tiling
- * patterns, and soft masks in the graphics state.  Sweep gradients, which PDF
+ * where the outline leaves them, tiling patterns, and soft masks in the graphics state.  Sweep gradients, which PDF
  * has no shading for, are written as patch meshes, a wedge to a patch.  Other
  * gradients, patterns and masks, hatches and filters are refused, and the render's
  * report says so.

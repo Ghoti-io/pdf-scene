@@ -145,8 +145,10 @@ stretched where it pads, to at most 4096 pieces. A stroke's outline is filled
 the same way, one with a width in device units only where the image does not
 continue. Colors that are not sRGB are refused.
 
-A tiling pattern that repeats both ways inside its cell is written as a PDF
-tiling pattern whose one operator draws the tile, itself a form. An uncolored
+A tiling pattern is written as a PDF tiling pattern whose one operator draws
+the tile, itself a form. PDF repeats both ways, so along a way that does not,
+the next copy is put a million target units off. A tile that is not clipped to
+its cell has for its box all that it draws. An uncolored
 pattern is its tint wherever its tile marks, whatever the tile draws in, so it
 is written as the tint filled over the cell under the tile as an alpha soft
 mask. A tile that holds something that is not written makes its pattern

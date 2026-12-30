@@ -1444,13 +1444,9 @@ TEST(Write, PatternsAreTilingPatterns) {
   dump("patterns", pdf, draw(s.list));
 }
 
-TEST(Write, APatternThatDoesNotTileIsNotWritten) {
+TEST(Write, ATileThatCannotBeWrittenRefusesItsPattern) {
   Scene s;
-  const GSHSCENE_Resource * one = s.picture([](Scene & inner) {
-    inner.fill(inner.box(0, 0, 3, 3), rgba(1, 0, 0));
-  });
-  /* A tile with a gradient no shading says, and a pattern that runs one
-   * way. */
+  /* A tile with a gradient no shading says. */
   const GSHSCENE_Resource * unsaid = s.picture([](Scene & inner) {
     inner.fill(inner.box(0, 0, 3, 3),
         graded(inner, circles(1, 1, 1, 1, 1, 2),
@@ -1458,16 +1454,38 @@ TEST(Write, APatternThatDoesNotTileIsNotWritten) {
     inner.fill(inner.box(3, 0, 3, 3), rgba(0, 0, 0));
   });
   s.fill(s.box(0, 0, 12, 8), tiled(s, unsaid, 6, 6, move(0, 0)));
-  s.fill(s.box(0, 10, 12, 8),
-      tiled(s, one, 6, 6, move(0, 10),
-          [](GSHSCENE_Pattern & p) { p.repeat_y = 0; }));
   s.fill(s.box(20, 0, 12, 8), rgba(0, 1, 0));
   ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
   size_t refused = 0;
   const string pdf = write(s.list, &refused);
-  EXPECT_EQ(refused, 2u);
+  EXPECT_EQ(refused, 1u);
   EXPECT_FALSE(has(pdf, "/PatternType"));
   EXPECT_TRUE(has(pdf, "0 1 0 rg"));
+}
+
+TEST(Write, PatternsThatRunOneWayOrPastTheirCells) {
+  Scene s;
+  const GSHSCENE_Resource * two = s.picture([](Scene & inner) {
+    inner.fill(inner.box(0, 0, 3, 3), rgba(1, 0, 0));
+    inner.fill(inner.box(3, 3, 5, 3), rgba(0, 0, 1));
+  });
+  const auto set = [](int x, int y, int over) {
+    return [=](GSHSCENE_Pattern & p) {
+      p.repeat_x = x;
+      p.repeat_y = y;
+      p.overflow = over;
+    };
+  };
+  s.fill(s.box(1, 1, 20, 18), tiled(s, two, 6, 6, move(3, 3), set(1, 0, 0)));
+  s.fill(s.box(24, 1, 20, 18),
+      tiled(s, two, 6, 6, move(26, 3), set(0, 1, 0)));
+  /* Once, and with what the tile draws past its cell. */
+  s.fill(s.box(1, 22, 20, 16),
+      tiled(s, two, 6, 6, move(3, 24), set(0, 0, 1)));
+  s.fill(s.box(24, 22, 20, 16),
+      tiled(s, two, 6, 8, move(24, 22), set(1, 1, 1)));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_LT(reread(s), 100);
 }
 
 /* Begin a group under a mask of `picture`, placed by `map`. */

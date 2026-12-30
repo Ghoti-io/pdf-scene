@@ -2097,15 +2097,6 @@
     ]
   },
   {
-    "id": "write-pattern-one-way-kept",
-    "file": "write/sink.c",
-    "find": "!pattern.repeat_x || !pattern.repeat_y || pattern.overflow ||",
-    "replace": "!pattern.repeat_x || pattern.overflow ||",
-    "tests": [
-      "testWrite"
-    ]
-  },
-  {
     "id": "write-mask-placement-ignored",
     "file": "write/sink.c",
     "find": "  gpdfw_matrix(content(run), &placed);\n  result = draw_form(run, inner);",
@@ -2470,6 +2461,33 @@
     "file": "write/sink.c",
     "find": "        ? image_of(run, &item->paint, path, margin, rgba, &shade)",
     "replace": "        ? image_of(run, &item->paint, path, 0, rgba, &shade)",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-one-way-repeated-x",
+    "file": "write/sink.c",
+    "find": "      pattern.repeat_x ? pattern.x_step : pattern.w + 1e6 / least,",
+    "replace": "      pattern.x_step,",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-one-way-repeated-y",
+    "file": "write/sink.c",
+    "find": "      pattern.repeat_y ? pattern.y_step : pattern.h + 1e6 / least};",
+    "replace": "      pattern.y_step};",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-overflow-clipped",
+    "file": "write/sink.c",
+    "find": "gshscene_pattern_extent(paint->resource, cell)",
+    "replace": "gshscene_pattern_cell(&pattern, 0, 0, cell)",
     "tests": [
       "testWrite"
     ]

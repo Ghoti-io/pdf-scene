@@ -3487,7 +3487,8 @@ static GSHSCENE_Result picture_form(Gpdfw_Run * run, const GSHSCENE_List * tile,
  * marks and nowhere else, whatever colors the tile draws in.  Gives the
  * operators and their resources. */
 static GSHSCENE_Result tinted(Gpdfw_Run * run,
-    const GSHSCENE_Pattern * pattern, size_t tile, Gpdfw_Buffer * operators,
+    const GSHSCENE_Pattern * pattern, const double cell[4], size_t tile,
+    Gpdfw_Buffer * operators,
     const GPDF_Object ** resources_out) {
   Gpdfw_Document * document = run->document;
   double tint[4];
@@ -3547,10 +3548,10 @@ static GSHSCENE_Result tinted(Gpdfw_Run * run,
     gpdfw_number(operators, tint[i], 6);
   }
   gpdfw_text(operators, "rg\n");
-  gpdfw_number(operators, pattern->x, 6);
-  gpdfw_number(operators, pattern->y, 6);
-  gpdfw_number(operators, pattern->w, 6);
-  gpdfw_number(operators, pattern->h, 6);
+  gpdfw_number(operators, cell[0], 6);
+  gpdfw_number(operators, cell[1], 6);
+  gpdfw_number(operators, cell[2] - cell[0], 6);
+  gpdfw_number(operators, cell[3] - cell[1], 6);
   gpdfw_text(operators, "re f\n");
   return result == GSHSCENE_OK ? operators->failed : result;
 }
@@ -3560,9 +3561,14 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
     Shade * out) {
   GSHSCENE_Pattern pattern;
   if (gshscene_resource_pattern(paint->resource, &pattern) != GSHSCENE_OK ||
-      !pattern.repeat_x || !pattern.repeat_y || pattern.overflow ||
       !(pattern.w > 0) || !(pattern.h > 0) || !(pattern.x_step > 0) ||
       !(pattern.y_step > 0)) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  /* The box of one copy: the cell, or all the tile draws where it is not
+   * clipped to it. */
+  double cell[4];
+  if (gshscene_pattern_extent(paint->resource, cell) != GSHSCENE_OK) {
     return GSHSCENE_ERR_REFUSED;
   }
   const GSHSCENE_List * tile = gshscene_resource_picture(pattern.tile);
@@ -3572,6 +3578,17 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
     return GSHSCENE_ERR_REFUSED;
   }
   const double scaling = stretch(&placed) * top(run)->scaling;
+  /* PDF repeats both ways.  Along a way that does not, the next copy is put
+   * a million target units off, past anything drawn. */
+  const double area =
+      placed.m[0][0] * placed.m[1][1] - placed.m[0][1] * placed.m[1][0];
+  const double least = gmath_fabs(area) / stretch(&placed) * top(run)->scaling;
+  if (!(least > 0)) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const double step[2] = {
+      pattern.repeat_x ? pattern.x_step : pattern.w + 1e6 / least,
+      pattern.repeat_y ? pattern.y_step : pattern.h + 1e6 / least};
   int scale = 0;
   for (double s = 1.0; s < scaling && scale < 32; s *= 4.0) {
     scale++;
@@ -3617,17 +3634,15 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
         gpdf_object_new_integer(document->arena, 1, &values[i]));
   }
   if (result == GSHSCENE_OK) {
-    const double box[4] = {
-        pattern.x, pattern.y, pattern.x + pattern.w, pattern.y + pattern.h};
-    result = real_array(document, box, 4, &values[4]);
+    result = real_array(document, cell, 4, &values[4]);
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(
-        gpdf_object_new_real(document->arena, pattern.x_step, &values[5]));
+        gpdf_object_new_real(document->arena, step[0], &values[5]));
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(
-        gpdf_object_new_real(document->arena, pattern.y_step, &values[6]));
+        gpdf_object_new_real(document->arena, step[1], &values[6]));
   }
   if (result == GSHSCENE_OK) {
     const double matrix[6] = {placed.m[0][0], placed.m[1][0], placed.m[0][1],
@@ -3638,7 +3653,7 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
   operators.allocator = &run->sink->allocator;
   operators.limit = 512;
   if (result == GSHSCENE_OK && pattern.has_tint) {
-    result = tinted(run, &pattern, form, &operators, &values[8]);
+    result = tinted(run, &pattern, cell, form, &operators, &values[8]);
   }
   else if (result == GSHSCENE_OK) {
     char name[16];
@@ -4087,7 +4102,7 @@ static GSHSCENE_Result op_caps(void * impl, const GSHSCENE_Target * target,
       GSHSCENE_CAP_STROKE_EXPAND | GSHSCENE_CAP_GROUP_NON_ISOLATED |
       GSHSCENE_CAP_GROUP_KNOCKOUT | GSHSCENE_CAP_GLYPHS_FROM_FONT |
       GSHSCENE_CAP_STROKE_RUNS | GSHSCENE_CAP_PATTERN |
-      GSHSCENE_CAP_GROUP_SOFT_MASK;
+      GSHSCENE_CAP_GROUP_SOFT_MASK | GSHSCENE_CAP_PATTERN_OVERFLOW;
   out->mask_native = GSHSCENE_MASK_NATIVE_ALPHA |
       GSHSCENE_MASK_NATIVE_LUMINANCE | GSHSCENE_MASK_NATIVE_BACKDROP |
       GSHSCENE_MASK_NATIVE_TRANSFER_EXPONENTIAL |
