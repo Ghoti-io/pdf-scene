@@ -55,8 +55,9 @@ typedef struct GPDFSCENE_Appearance_Options {
 /** @brief What was made. */
 typedef struct GPDFSCENE_Appearance_Report {
   size_t made;     ///< Widgets and annotations given an appearance.
-  /** Widgets left as they were: signatures, composite fonts, and widgets
-   * written inline. */
+  /** Widgets left as they were: signatures, composite fonts other than
+   * `Identity-H` ones that say what their codes stand for, and widgets written
+   * inline. */
   size_t skipped;
   size_t replaced; ///< Characters the font's encoding lacks, written as `?`.
 } GPDFSCENE_Appearance_Report;

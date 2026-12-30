@@ -2799,6 +2799,48 @@ TEST(Appearances, ShapesAreDrawnWithTheirColorsAndBorder) {
   EXPECT_EQ(make(unasked).made, 1u);
 }
 
+TEST(Appearances, ACompositeFontsCodesAreFoundByWhatTheyStandFor) {
+  /* U+0416 is code 3, U+4E2D code 4, the space code 5 and ? code 6. */
+  const string map = "4 beginbfchar <0003> <0416> <0004> <4E2D> "
+                     "<0005> <0020> <0006> <003F> endbfchar";
+  const string cmap = "begincmap 1 begincodespacerange <0000> <FFFF> "
+                      "endcodespacerange " + map + " endcmap";
+  const string fonts =
+      "/DR <</Font <</Helv <</Type /Font /Subtype /Type0 /BaseFont /F "
+      "/Encoding /Identity-H /ToUnicode 6 0 R /DescendantFonts [<</Type /Font "
+      "/Subtype /CIDFontType2 /BaseFont /F /DW 500>>]>>>>>>";
+  auto field = [&](const string & entries) {
+    return file_with("", "",
+        {"<</Type /Annot /Subtype /Widget /T (a) " + entries + ">>",
+            "<</Length " + std::to_string(cmap.size()) + ">>\nstream\n" +
+                cmap + "\nendstream"},
+        "/Annots [5 0 R]", "/AcroForm <</Fields [5 0 R] " + fonts + ">>");
+  };
+  /* "Zh zhong x" as UTF-16: x has no code. */
+  Loaded l(field(TEXT + string("/Q 2 /V <FEFF041600204E2D0078>")));
+  const GPDFSCENE_Appearance_Report report = make(l);
+  EXPECT_EQ(report.made, 1u);
+  EXPECT_EQ(report.replaced, 1u);
+  const string made = appearance_of(l);
+  /* Four codes of half an em at 8, against the right edge of 20. */
+  EXPECT_TRUE(has(made, "3.0000 2.7600 Td <0003000500040006> Tj")) << made;
+  /* Lines break at the text's own ends and at spaces. */
+  Loaded lines(field("/FT /Tx /Ff 4096 /Rect [0 0 20 40] "
+                     "/DA (/Helv 8 Tf 0 g) "
+                     "/V <FEFF0416000A041600204E2D4E2D4E2D>"));
+  make(lines);
+  const string broken = appearance_of(lines);
+  EXPECT_TRUE(has(broken, "<0003> Tj")) << broken;
+  EXPECT_TRUE(has(broken, "<000400040004> Tj")) << broken;
+  Loaded comb(field(TEXT +
+      string("/Ff 16777216 /MaxLen 2 /V <FEFF04164E2D0416>")));
+  make(comb);
+  const string cells = appearance_of(comb);
+  EXPECT_TRUE(has(cells, "<0003> Tj")) << cells;
+  EXPECT_TRUE(has(cells, "10.0000 0.0000 Td <0004> Tj")) << cells;
+  EXPECT_EQ(cells.find("<0003>"), cells.rfind("<0003>")) << cells;
+}
+
 TEST(Appearances, ACompositeFontIsLeft) {
   Loaded composite(field_file(TEXT + string("/V (x)"),
       "/DR <</Font <</Helv <</Type /Font /Subtype /Type0>>>>>>"));

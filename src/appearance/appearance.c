@@ -18,8 +18,10 @@
 #include <ghoti.io/shape-scene/resource.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "../text/cmap.h"
 #include "../text/font.h"
 
 enum {
@@ -265,16 +267,109 @@ static uint32_t utf8_next(const char * text, size_t * at) {
   return value;
 }
 
-/* `text` in WinAnsiEncoding, or in its ASCII part where `ascii`.  Lines end
- * with a newline however the text ends them. */
+/* How a field's font takes text: a byte a character, or for a composite one
+ * two, found through what the font says each code stands for. */
+typedef struct {
+  uint32_t character;
+  uint16_t code;
+} Pair;
+
+typedef struct {
+  unsigned unit; /* Bytes to a code. */
+  Pair * pairs;  /* Of a composite font, by character. */
+  size_t count;
+} Codes;
+
+/* The two bytes that end a line of two-byte codes. */
+enum { LINE_END = 0xFFFF };
+
+static int by_character(const void * a, const void * b) {
+  const Pair * x = a;
+  const Pair * y = b;
+  return x->character != y->character ? (x->character < y->character ? -1 : 1)
+                                      : (int)x->code - (int)y->code;
+}
+
+/* The lowest code of `character`, or -1. */
+static int32_t code_of(const Codes * codes, uint32_t character) {
+  size_t low = 0, high = codes->count;
+  while (low < high) {
+    const size_t middle = low + (high - low) / 2;
+    if (codes->pairs[middle].character < character) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low < codes->count && codes->pairs[low].character == character
+      ? codes->pairs[low].code
+      : -1;
+}
+
+/* Read what every code of a two-byte font stands for. */
+static GPDFSCENE_Result codes_load(
+    Maker * maker, const gpdfscene_Font * font, Codes * codes) {
+  size_t room = 0;
+  for (uint32_t i = 0; i < LINE_END; i++) {
+    const uint8_t bytes[2] = {(uint8_t)(i >> 8), (uint8_t)i};
+    uint32_t said[GPDFSCENE_MOST_CHARACTERS];
+    GPDFSCENE_Text_Source source;
+    gpdfscene_Code code;
+    size_t at = 0;
+    if (!gpdfscene_font_next(font, bytes, 2, &at, &code)) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    if (at != 2 ||
+        gpdfscene_font_characters(font, &code, said, &source) != 1) {
+      continue;
+    }
+    if (codes->count == room) {
+      room = room ? 2 * room : 256;
+      Pair * grown = maker->allocator->realloc_fn(
+          maker->allocator->ctx, codes->pairs, room * sizeof *grown);
+      if (!grown) {
+        return GPDFSCENE_ERR_OOM;
+      }
+      codes->pairs = grown;
+    }
+    codes->pairs[codes->count++] = (Pair){said[0], (uint16_t)i};
+  }
+  if (codes->count) {
+    qsort(codes->pairs, codes->count, sizeof *codes->pairs, by_character);
+  }
+  return GPDFSCENE_OK;
+}
+
+static void add_code(Buffer * out, uint32_t code) {
+  const uint8_t bytes[2] = {(uint8_t)(code >> 8), (uint8_t)code};
+  add_bytes(out, bytes, 2);
+}
+
+/* `text` as the font takes it: by `codes` for a composite one, else in
+ * WinAnsiEncoding, or in its ASCII part where `ascii`.  Lines end alike
+ * however the text ends them. */
 static void encode(Maker * maker, const char * text, bool ascii,
-    bool password, Buffer * out) {
+    bool password, const Codes * codes, Buffer * out) {
   size_t at = 0;
   while (text && text[at] && out->length < MOST_TEXT) {
     uint32_t c = utf8_next(text, &at);
     uint8_t byte = '?';
     int i;
     if (c == '\r' && text[at] == '\n') {
+      continue;
+    }
+    if (codes->unit == 2) {
+      int32_t code = LINE_END;
+      if (c != '\r' && c != '\n') {
+        code = code_of(codes, password ? '*' : c);
+        if (code < 0) {
+          maker->report.replaced++;
+          code = code_of(codes, '?');
+        }
+      }
+      if (code >= 0) {
+        add_code(out, (uint32_t)code);
+      }
       continue;
     }
     if (c == '\r' || c == '\n') {
@@ -314,14 +409,23 @@ static double width_of(
   return width;
 }
 
-static void show(Buffer * out, const char * bytes, size_t length, double x,
-    double y, double * from) {
+static void show(Buffer * out, const Codes * codes, const char * bytes,
+    size_t length, double x, double y, double * from) {
   size_t i;
   num(out, x - from[0]);
   num(out, y - from[1]);
-  add(out, "Td (");
+  add(out, codes->unit == 2 ? "Td <" : "Td (");
   from[0] = x;
   from[1] = y;
+  if (codes->unit == 2) {
+    for (i = 0; i < length; i++) {
+      char hex[3];
+      snprintf(hex, sizeof hex, "%02X", (uint8_t)bytes[i]);
+      add(out, hex);
+    }
+    add(out, "> Tj\n");
+    return;
+  }
   for (i = 0; i < length; i++) {
     if (bytes[i] == '(' || bytes[i] == ')' || bytes[i] == '\\') {
       add(out, "\\");
@@ -331,42 +435,57 @@ static void show(Buffer * out, const char * bytes, size_t length, double x,
   add(out, ") Tj\n");
 }
 
+static bool ends_line(const Codes * codes, const char * at) {
+  return codes->unit == 2
+      ? (uint8_t)at[0] == 0xFF && (uint8_t)at[1] == 0xFF
+      : at[0] == '\n';
+}
+
+static bool is_space(const Codes * codes, const char * at) {
+  if (codes->unit == 1) {
+    return at[0] == ' ';
+  }
+  return ((uint8_t)at[0] << 8 | (uint8_t)at[1]) == code_of(codes, ' ');
+}
+
 /* One line of `text` from `*at`, no wider than `room` thousandths where `wrap`,
- * broken at a space where there is one. */
-static size_t line_of(const gpdfscene_Font * font, const char * text,
-    size_t length, size_t * at, double room, bool wrap) {
+ * broken at a space where there is one.  Counts in bytes. */
+static size_t line_of(const gpdfscene_Font * font, const Codes * codes,
+    const char * text, size_t length, size_t * at, double room, bool wrap) {
+  const size_t unit = codes->unit;
   size_t end = *at;
   size_t space = 0;
   double width = 0;
-  while (end < length && text[end] != '\n') {
-    width += width_of(font, text + end, 1);
+  while (end < length && !ends_line(codes, text + end)) {
+    width += width_of(font, text + end, unit);
     if (wrap && width > room && end > *at) {
-      if (text[end] != ' ' && space) {
+      if (!is_space(codes, text + end) && space) {
         end = space;
       }
       break;
     }
-    if (text[end] == ' ') {
+    if (is_space(codes, text + end)) {
       space = end;
     }
-    end++;
+    end += unit;
   }
   {
     const size_t count = end - *at;
     *at = end;
-    if (*at < length && (text[*at] == '\n' || text[*at] == ' ')) {
-      ++*at;
+    if (*at < length &&
+        (ends_line(codes, text + *at) || is_space(codes, text + *at))) {
+      *at += unit;
     }
     return count;
   }
 }
 
-static size_t lines_of(const gpdfscene_Font * font, const char * text,
-    size_t length, double room) {
+static size_t lines_of(const gpdfscene_Font * font, const Codes * codes,
+    const char * text, size_t length, double room) {
   size_t at = 0;
   size_t count = 0;
   while (at < length) {
-    (void)line_of(font, text, length, &at, room, true);
+    (void)line_of(font, codes, text, length, &at, room, true);
     count++;
   }
   return count;
@@ -375,7 +494,7 @@ static size_t lines_of(const gpdfscene_Font * font, const char * text,
 /* The text of a text field or combo box, inside a box `w` by `h` less
  * `inset`. */
 static void lay_out(const GPDF_Field * field, const gpdfscene_Font * font,
-    const char * text, size_t length, double size, double w, double h,
+    const Codes * codes, const char * text, size_t length, double size, double w, double h,
     double inset, Buffer * out, double * size_out) {
   const bool multiline = field->type == GPDF_FIELD_TEXT &&
       (field->flags & GPDF_FIELD_MULTILINE);
@@ -388,7 +507,8 @@ static void lay_out(const GPDF_Field * field, const gpdfscene_Font * font,
 
   if (size <= 0 && multiline) {
     for (size = 12; size > 4 &&
-         (double)lines_of(font, text, length, room * 1000 / size) * size *
+         (double)lines_of(font, codes, text, length, room * 1000 / size) *
+             size *
                  1.15 >
              h - 2 * inset;
          size--) {
@@ -404,9 +524,11 @@ static void lay_out(const GPDF_Field * field, const gpdfscene_Font * font,
   *size_out = size;
   if (comb) {
     const double cell = w / (double)field->max_length;
-    for (at = 0; at < length && at < field->max_length; at++) {
-      const double one = width_of(font, text + at, 1) * size / 1000;
-      show(out, text + at, 1, cell * (double)at + (cell - one) / 2,
+    const size_t unit = codes->unit;
+    for (at = 0; at < length && at / unit < field->max_length; at += unit) {
+      const double one = width_of(font, text + at, unit) * size / 1000;
+      show(out, codes, text + at, unit,
+          cell * (double)(at / unit) + (cell - one) / 2,
           (h - size) / 2 + size * 0.22, from);
     }
     return;
@@ -417,7 +539,7 @@ static void lay_out(const GPDF_Field * field, const gpdfscene_Font * font,
     do {
       const size_t start = at;
       const size_t count = line_of(
-          font, text, length, &at, room * 1000 / size, multiline);
+          font, codes, text, length, &at, room * 1000 / size, multiline);
       const double wide = width_of(font, text + start, count) * size / 1000;
       double x = inset + 1;
       if (wide > 0 && field->quadding == 1) {
@@ -426,7 +548,7 @@ static void lay_out(const GPDF_Field * field, const gpdfscene_Font * font,
       else if (wide > 0 && field->quadding == 2) {
         x = w - inset - 1 - wide;
       }
-      show(out, text + start, count, x, y, from);
+      show(out, codes, text + start, count, x, y, from);
       y -= size * 1.15;
     } while (multiline && at < length && y > -size);
   }
@@ -772,6 +894,7 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
   const GPDF_Object * encoding;
   const uint8_t * bytes = NULL;
   gpdfscene_Font * font = NULL;
+  Codes codes = {1, NULL, 0};
   const bool list = field->type == GPDF_FIELD_LIST;
   const double inset = look->border;
   double size = 0;
@@ -800,13 +923,19 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
     result = from_pdf(helvetica(maker, &object));
     written = object;
   }
-  /* A composite font's codes are not told from the text here. */
+  /* A composite font's codes are told from the text only where each is two
+   * bytes and the font says what they stand for. */
   encoding = entry(maker, object, "Subtype");
   if (result == GPDFSCENE_OK &&
       gpdf_object_name(encoding, &bytes, &n) == GPDF_OK && n == 5 &&
       !memcmp(bytes, "Type0", 5)) {
-    maker->report.skipped++;
-    goto done;
+    codes.unit = 2;
+    encoding = entry(maker, object, "Encoding");
+    if (!(gpdf_object_name(encoding, &bytes, &n) == GPDF_OK && n == 10 &&
+            !memcmp(bytes, "Identity-H", 10))) {
+      maker->report.skipped++;
+      goto done;
+    }
   }
   encoding = entry(maker, object, "Encoding");
   ascii = !(gpdf_object_name(encoding, &bytes, &n) == GPDF_OK && n == 15 &&
@@ -815,6 +944,13 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
     result = gpdfscene_font_load(maker->doc, maker->store, maker->allocator,
         object, maker->options->find_font, maker->options->find_font_user,
         NULL, 0, NULL, &font);
+  }
+  if (result == GPDFSCENE_OK && codes.unit == 2) {
+    result = codes_load(maker, font, &codes);
+    if (result == GPDFSCENE_OK && !codes.count) {
+      maker->report.skipped++;
+      goto done;
+    }
   }
   if (result != GPDFSCENE_OK) {
     goto done;
@@ -840,8 +976,8 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
         add(&content, "f\n");
       }
       text.length = 0;
-      encode(maker, field->options[i].label, ascii, false, &text);
-      show(&body, text.data, text.length, inset + 2, y + size * 0.3, from);
+      encode(maker, field->options[i].label, ascii, false, &codes, &text);
+      show(&body, &codes, text.data, text.length, inset + 2, y + size * 0.3, from);
     }
   }
   else {
@@ -857,10 +993,10 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
     encode(maker, value, ascii,
         field->type == GPDF_FIELD_TEXT &&
             (field->flags & GPDF_FIELD_PASSWORD),
-        &text);
+        &codes, &text);
     size = da.size;
     if (text.length) {
-      lay_out(field, font, text.data, text.length, da.size, look->w, look->h,
+      lay_out(field, font, &codes, text.data, text.length, da.size, look->w, look->h,
           inset, &body, &size);
     }
   }
@@ -917,6 +1053,7 @@ done:
   maker->allocator->free_fn(maker->allocator->ctx, content.data);
   maker->allocator->free_fn(maker->allocator->ctx, text.data);
   maker->allocator->free_fn(maker->allocator->ctx, body.data);
+  maker->allocator->free_fn(maker->allocator->ctx, codes.pairs);
   return result;
 }
 

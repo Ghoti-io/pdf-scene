@@ -433,8 +433,10 @@ appearance keeps it, unless the caller asks otherwise or the form says
 `WinAnsiEncoding` where the font states that encoding and in ASCII otherwise,
 and what that lacks becomes `?` and is counted.  A push button that has no
 appearance is given its caption; one that has keeps it, since it may be an
-icon.  Composite fonts, signatures and widgets written inline are left and
-counted.
+icon.  A composite font is written where it is `Identity-H` and has a map of
+what its codes stand for (`/ToUnicode`), and a character it has no code for
+becomes `?` as well.  Other composite fonts, signatures and widgets written
+inline are left and counted.
 
 With the `markup` option, highlights, underlines, squiggles, strike-outs,
 squares, circles, lines, polygons, polylines and ink that state no appearance

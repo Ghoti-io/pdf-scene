@@ -2599,5 +2599,32 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "appearance-composite-comb-bytes",
+    "file": "appearance/appearance.c",
+    "find": "    for (at = 0; at < length && at / unit < field->max_length; at += unit) {",
+    "replace": "    for (at = 0; at < length && at < field->max_length; at += unit) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-composite-no-replacement",
+    "file": "appearance/appearance.c",
+    "find": "          code = code_of(codes, '?');\n",
+    "replace": "          code = -1;\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-composite-line-end-unseen",
+    "file": "appearance/appearance.c",
+    "find": "      ? (uint8_t)at[0] == 0xFF && (uint8_t)at[1] == 0xFF",
+    "replace": "      ? (uint8_t)at[0] == 0xFF && (uint8_t)at[1] == 0x00",
+    "tests": [
+      "testRender"
+    ]
   }
 ]
