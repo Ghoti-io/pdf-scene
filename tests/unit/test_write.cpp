@@ -1332,7 +1332,8 @@ TEST(Write, AMaskPdfDoesNotSayTakesItsGroupWithIt) {
 GSHSCENE_Paint meshed(Scene & s, uint32_t kind, const std::vector<double> & at,
     const std::vector<GSHSCENE_Paint> & colors,
     const std::vector<double> & params = {},
-    const std::vector<GSHSCENE_Gradient_Stop> & stops = {}) {
+    const std::vector<GSHSCENE_Gradient_Stop> & stops = {},
+    uint32_t premultiplied = 0) {
   GSHSCENE_Mesh mesh = {};
   mesh.kind = kind;
   mesh.element_count = at.size() / 2 / gshscene_mesh_points(kind);
@@ -1342,6 +1343,7 @@ GSHSCENE_Paint meshed(Scene & s, uint32_t kind, const std::vector<double> & at,
   mesh.stops = stops.empty() ? nullptr : stops.data();
   mesh.stop_count = stops.size();
   mesh.map = identity();
+  mesh.premultiplied = premultiplied;
   const GSHSCENE_Resource * r = nullptr;
   EXPECT_EQ(gshscene_store_intern_mesh(s.store, &mesh, &r), GSHSCENE_OK);
   s.held.push_back(r);
@@ -1401,16 +1403,81 @@ TEST(Write, MeshesAreShadings) {
   dump("meshes", pdf, draw(s.list));
 }
 
-TEST(Write, AMeshWithAColorThatShowsUnderItIsNotWritten) {
+/* The data of the first shading stream whose dictionary names both. */
+string shading_data(const string & pdf, const char * type, const char * space) {
+  for (size_t at = pdf.find("stream\n"); at != string::npos;
+       at = pdf.find("stream\n", at + 1)) {
+    const size_t object = pdf.rfind(" obj\n", at);
+    const string dictionary = pdf.substr(object, at - object);
+    const size_t end = pdf.find("\nendstream", at);
+    if (dictionary.find(type) != string::npos &&
+        dictionary.find(space) != string::npos) {
+      return pdf.substr(at + 7, end - at - 7);
+    }
+  }
+  return "";
+}
+
+TEST(Write, AMeshThatShowsWhatIsUnderItHasASoftMask) {
   Scene s;
-  s.fill(s.box(0, 0, 8, 8),
-      meshed(s, GSHSCENE_MESH_TRIANGLES, {0, 0, 8, 0, 0, 8},
-          {rgba(1, 0, 0), rgba(0, 1, 0, 0.5), rgba(0, 0, 1)}));
+  s.fill(s.box(0, 0, 48, 48), rgba(0.2, 0.2, 0.2));
+  const std::vector<GSHSCENE_Paint> four = {
+      rgba(1, 0, 0), rgba(0, 1, 0, 0.6), rgba(0, 0, 1, 0.2), rgba(1, 1, 0)};
+  s.fill(s.box(2, 2, 20, 20),
+      meshed(s, GSHSCENE_MESH_TRIANGLES, {2, 2, 22, 2, 2, 22},
+          {rgba(1, 0, 0), rgba(0, 1, 0, 0.5), rgba(0, 0, 1, 0)}));
+  const GSHSCENE_Paint patch =
+      meshed(s, GSHSCENE_MESH_COONS, square_patch(24, 2, 20, false), four);
+  s.fill(s.box(24, 2, 20, 20), patch);
+  /* The same one again. */
+  s.fill(s.box(24, 2, 10, 10), patch);
+  GSHSCENE_Gradient_Stop one = {};
+  one.color = rgba(0, 0, 0, 0.1);
+  GSHSCENE_Gradient_Stop two = {};
+  two.offset = 1;
+  two.color = rgba(1, 1, 1);
+  s.fill(s.box(2, 26, 20, 20),
+      meshed(s, GSHSCENE_MESH_TENSOR, square_patch(2, 26, 20, true), {},
+          {0, 0, 1, 1}, {one, two}));
   ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
-  size_t refused = 0;
+  size_t refused = 9;
   const string pdf = write(s.list, &refused);
-  EXPECT_EQ(refused, 1u);
-  EXPECT_FALSE(has(pdf, "/ShadingType"));
+  EXPECT_EQ(refused, 0u);
+  /* Three meshes, each with its mask. */
+  EXPECT_EQ(times(pdf, "/ShadingType 4"), 2u);
+  EXPECT_EQ(times(pdf, "/ShadingType 6"), 2u);
+  EXPECT_EQ(times(pdf, "/ShadingType 7"), 2u);
+  EXPECT_EQ(times(pdf, "/DeviceGray"), 6u);
+  /* Each of the four fills sets its mask, the one drawn again too. */
+  EXPECT_EQ(times(pdf, " gs\n"), 4u);
+  /* The triangle's three alphas each follow its vertex's flag and place, and
+   * the patch's four end its data. */
+  const string triangle = shading_data(pdf, "/ShadingType 4", "/DeviceGray");
+  ASSERT_EQ(triangle.size(), 33u);
+  EXPECT_EQ(triangle.substr(9, 2), string("\xff\xff", 2));
+  EXPECT_EQ(triangle.substr(20, 2), string("\x80\x00", 2));
+  EXPECT_EQ(triangle.substr(31, 2), string("\x00\x00", 2));
+  const string coons = shading_data(pdf, "/ShadingType 6", "/DeviceGray");
+  ASSERT_EQ(coons.size(), 105u);
+  EXPECT_EQ(coons.substr(97), string("\xff\xff\x99\x99\x33\x33\xff\xff", 8));
+  dump("meshes-soft", pdf, draw(s.list));
+}
+
+TEST(Write, AMeshBlendedByAlphaOrNotAtAll) {
+  /* A shading blends colors as they are: premultiplied ones are the same only
+   * where every alpha is. */
+  for (double other : {0.5, 1.0}) {
+    Scene s;
+    const std::vector<GSHSCENE_Paint> colors = {
+        rgba(1, 0, 0, 0.5), rgba(0, 1, 0, other), rgba(0, 0, 1, 0.5)};
+    s.fill(s.box(0, 0, 8, 8),
+        meshed(s, GSHSCENE_MESH_TRIANGLES, {0, 0, 8, 0, 0, 8}, colors, {}, {},
+            1));
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    size_t refused = 9;
+    write(s.list, &refused);
+    EXPECT_EQ(refused, other == 0.5 ? 0u : 1u);
+  }
 }
 
 TEST(Write, WhatIsNotWrittenIsReported) {

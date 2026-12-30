@@ -961,6 +961,7 @@ static bool shading_kept(Gpdfw_Run * run, const GSHSCENE_Resource * paint,
   for (size_t i = 0; i < run->shading_count; i++) {
     if (run->shadings[i].paint == paint) {
       out->index = (uint32_t)i;
+      out->soft = run->shadings[i].soft;
       *result = set_add(run, &top(run)->shadings, out->index);
       return true;
     }
@@ -982,10 +983,65 @@ static unsigned char * put(unsigned char * at, uint64_t value, int bytes) {
   return at;
 }
 
+static GSHSCENE_Result shading_mask(
+    Gpdfw_Run * run, const GPDF_Object * shading, const GPDF_Object ** out);
+
+/* A mesh shading of the elements in `data`, each corner with `channels`
+ * numbers, or with a `line` one parameter into `function`. */
+static GSHSCENE_Result mesh_stream(Gpdfw_Run * run, uint32_t kind,
+    const unsigned char * data, size_t length, const double * low,
+    const double * high, size_t channels, const char * space, bool line,
+    const GPDF_Object * function, const GPDF_Object ** out) {
+  Gpdfw_Document * document = run->document;
+  static const char * const keys[7] = {"ShadingType", "ColorSpace",
+      "BitsPerCoordinate", "BitsPerComponent", "BitsPerFlag", "Decode",
+      "Function"};
+  const GPDF_Object * values[7] = {0};
+  values[6] = function;
+  const int numbers[5] = {kind == GSHSCENE_MESH_TRIANGLES ? 4
+          : kind == GSHSCENE_MESH_COONS ? 6
+                                        : 7,
+      0, 32, 16, 8};
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (int i = 0; result == GSHSCENE_OK && i < 5; i++) {
+    if (i != 1) {
+      result = gpdfw_result(
+          gpdf_object_new_integer(document->arena, numbers[i], &values[i]));
+    }
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, space, &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    const double decode[10] = {
+        low[0], high[0], low[1], high[1], 0, 1, 0, 1, 0, 1};
+    const GPDF_Object * items[10];
+    const size_t count = 4 + 2 * channels;
+    for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
+      result = gpdfw_result(
+          gpdf_object_new_real(document->arena, decode[i], &items[i]));
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(
+          gpdf_object_new_array(document->arena, items, count, &values[5]));
+    }
+  }
+  const GPDF_Object * dictionary = NULL;
+  if (result == GSHSCENE_OK) {
+    result =
+        gpdfw_dictionary(document, keys, values, line ? 7 : 6, &dictionary);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_stream(
+        document->arena, dictionary, data, length, out));
+  }
+  return result;
+}
+
 /* The shading of a mesh paint: its elements, each whole, as a type 4, 6 or 7
  * shading.  ::GSHSCENE_ERR_REFUSED for colors interpolated elsewhere than in
- * sRGB or not opaque, a color line or a parameter outside [0, 1], and a mesh
- * with no element. */
+ * sRGB, alphas that differ and are interpolated premultiplied, a color line or
+ * a parameter outside [0, 1], and a mesh with no element. */
 static GSHSCENE_Result mesh_shading_of(
     Gpdfw_Run * run, const GSHSCENE_Paint * paint, Shade * out) {
   GSHSCENE_Mesh mesh;
@@ -1023,13 +1079,20 @@ static GSHSCENE_Result mesh_shading_of(
   const size_t element = triangles
       ? corners * (1 + 8 + 2 * channels)
       : 1 + 8 * points + 2 * channels * corners;
-  unsigned char * data = a->malloc_fn(a->ctx, element * mesh.element_count);
+  /* The colors' stream, and behind it the alphas', which is no longer. */
+  unsigned char * data =
+      a->calloc_fn(a->ctx, mesh.element_count, 2 * element);
   if (!data) {
     return GSHSCENE_ERR_OOM;
   }
   unsigned char * at = data;
+  unsigned char * const masked = data + element * mesh.element_count;
+  unsigned char * mat = masked;
+  double lowest = 1.0;
+  double highest = 0.0;
   for (size_t e = 0; result == GSHSCENE_OK && e < mesh.element_count; e++) {
     uint32_t shade[4][3];
+    uint32_t alpha[4] = {0};
     for (size_t c = 0; result == GSHSCENE_OK && c < corners; c++) {
       if (line) {
         const double t = mesh.params[e * corners + c];
@@ -1042,8 +1105,10 @@ static GSHSCENE_Result mesh_shading_of(
       else {
         double rgba[4];
         result = paint_rgba(run, &mesh.colors[e * corners + c], rgba);
-        if (result == GSHSCENE_OK && rgba[3] < 1.0) {
-          result = GSHSCENE_ERR_REFUSED;
+        if (result == GSHSCENE_OK) {
+          lowest = rgba[3] < lowest ? rgba[3] : lowest;
+          highest = rgba[3] > highest ? rgba[3] : highest;
+          alpha[c] = (uint32_t)(rgba[3] * 65535 + 0.5);
         }
         for (int k = 0; result == GSHSCENE_OK && k < 3; k++) {
           shade[c][k] = (uint32_t)(rgba[k] * 65535 + 0.5);
@@ -1054,6 +1119,7 @@ static GSHSCENE_Result mesh_shading_of(
       break;
     }
     for (size_t i = 0; i < points; i++) {
+      const unsigned char * const from = at;
       if (triangles || i == 0) {
         *at++ = 0;
       }
@@ -1063,6 +1129,13 @@ static GSHSCENE_Result mesh_shading_of(
             (uint64_t)((v - low[k]) / (high[k] - low[k]) * 4294967295.0 + 0.5),
             4);
       }
+      if (!line) {
+        memcpy(mat, from, (size_t)(at - from));
+        mat += at - from;
+        if (triangles) {
+          mat = put(mat, alpha[i], 2);
+        }
+      }
       if (triangles) {
         for (size_t k = 0; k < channels; k++) {
           at = put(at, shade[i][k], 2);
@@ -1070,6 +1143,9 @@ static GSHSCENE_Result mesh_shading_of(
       }
     }
     for (size_t c = 0; !triangles && c < corners; c++) {
+      if (!line) {
+        mat = put(mat, alpha[c], 2);
+      }
       for (size_t k = 0; k < channels; k++) {
         at = put(at, shade[c][k], 2);
       }
@@ -1078,18 +1154,16 @@ static GSHSCENE_Result mesh_shading_of(
 
   /* The color line, held flat from 0 to its first stop and past its last. */
   double * offsets = NULL;
-  Gpdfw_Document * document = run->document;
-  static const char * const keys[7] = {"ShadingType", "ColorSpace",
-      "BitsPerCoordinate", "BitsPerComponent", "BitsPerFlag", "Decode",
-      "Function"};
-  const GPDF_Object * values[7] = {0};
+  const GPDF_Object * function = NULL;
+  const GPDF_Object * alpha_function = NULL;
   if (result == GSHSCENE_OK && line) {
     const size_t count = mesh.stop_count + 2;
-    offsets = a->malloc_fn(a->ctx, 4 * count * sizeof *offsets);
+    offsets = a->malloc_fn(a->ctx, 5 * count * sizeof *offsets);
     if (!offsets) {
       result = GSHSCENE_ERR_OOM;
     }
     double * colors = offsets ? offsets + count : NULL;
+    double * alphas = offsets ? colors + 3 * count : NULL;
     for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
       const size_t stop = i == 0 ? 0
           : i == count - 1       ? mesh.stop_count - 1
@@ -1099,55 +1173,47 @@ static GSHSCENE_Result mesh_shading_of(
       const double offset = i == 0 ? 0
           : i == count - 1         ? 1
                                    : mesh.stops[stop].offset;
-      if (result == GSHSCENE_OK &&
-          (rgba[3] < 1.0 || !(offset >= 0 && offset <= 1))) {
+      if (result == GSHSCENE_OK && !(offset >= 0 && offset <= 1)) {
         result = GSHSCENE_ERR_REFUSED;
       }
       if (result == GSHSCENE_OK) {
+        lowest = rgba[3] < lowest ? rgba[3] : lowest;
+        highest = rgba[3] > highest ? rgba[3] : highest;
         offsets[i] = offset;
+        alphas[i] = rgba[3];
         memcpy(&colors[3 * i], rgba, 3 * sizeof *rgba);
       }
     }
     if (result == GSHSCENE_OK) {
-      result = color_line(run, offsets, colors, 3, count, &values[6]);
+      result = color_line(run, offsets, colors, 3, count, &function);
+    }
+    if (result == GSHSCENE_OK && lowest < 1.0) {
+      result = color_line(run, offsets, alphas, 1, count, &alpha_function);
     }
   }
-  const int numbers[5] = {triangles ? 4
-          : mesh.kind == GSHSCENE_MESH_COONS ? 6
-                                             : 7,
-      0, 32, 16, 8};
-  for (int i = 0; result == GSHSCENE_OK && i < 5; i++) {
-    if (i != 1) {
-      result = gpdfw_result(
-          gpdf_object_new_integer(document->arena, numbers[i], &values[i]));
-    }
+  const bool translucent = lowest < 1.0;
+  /* A shading blends colors as they are, not weighted by their alphas. */
+  if (result == GSHSCENE_OK && mesh.premultiplied && lowest < highest) {
+    result = GSHSCENE_ERR_REFUSED;
   }
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_name(document, "DeviceRGB", &values[1]);
-  }
-  if (result == GSHSCENE_OK) {
-    const double decode[10] = {
-        low[0], high[0], low[1], high[1], 0, 1, 0, 1, 0, 1};
-    const GPDF_Object * items[10];
-    const size_t count = 4 + 2 * channels;
-    for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
-      result = gpdfw_result(
-          gpdf_object_new_real(document->arena, decode[i], &items[i]));
-    }
-    if (result == GSHSCENE_OK) {
-      result = gpdfw_result(
-          gpdf_object_new_array(document->arena, items, count, &values[5]));
-    }
-  }
-  const GPDF_Object * dictionary = NULL;
   const GPDF_Object * stream = NULL;
   if (result == GSHSCENE_OK) {
-    result =
-        gpdfw_dictionary(document, keys, values, line ? 7 : 6, &dictionary);
+    result = mesh_stream(run, mesh.kind, data, (size_t)(at - data), low, high,
+        channels, "DeviceRGB", line, function, &stream);
   }
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_result(gpdf_object_new_stream(
-        document->arena, dictionary, data, (size_t)(at - data), &stream));
+  /* The alphas are the same mesh in gray, set as a soft mask.  With a color
+   * line the parameters are the same and only the line differs. */
+  const GPDF_Object * soft = NULL;
+  if (result == GSHSCENE_OK && translucent) {
+    const GPDF_Object * gray = NULL;
+    result = line
+        ? mesh_stream(run, mesh.kind, data, (size_t)(at - data), low, high, 1,
+              "DeviceGray", true, alpha_function, &gray)
+        : mesh_stream(run, mesh.kind, masked, (size_t)(mat - masked), low,
+              high, 1, "DeviceGray", false, NULL, &gray);
+    if (result == GSHSCENE_OK) {
+      result = shading_mask(run, gray, &soft);
+    }
   }
   a->free_fn(a->ctx, data);
   if (offsets) {
@@ -1156,7 +1222,12 @@ static GSHSCENE_Result mesh_shading_of(
   if (result != GSHSCENE_OK) {
     return result;
   }
-  return keep_shading(run, paint->resource, stream, out);
+  result = keep_shading(run, paint->resource, stream, out);
+  if (result == GSHSCENE_OK) {
+    run->shadings[out->index].soft = soft;
+    out->soft = soft;
+  }
+  return result;
 }
 
 static bool repeats(uint32_t extend) {

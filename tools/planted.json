@@ -2151,15 +2151,6 @@
     ]
   },
   {
-    "id": "write-mesh-translucent-kept",
-    "file": "write/sink.c",
-    "find": "if (result == GSHSCENE_OK && rgba[3] < 1.0) {\n          result = GSHSCENE_ERR_REFUSED;",
-    "replace": "if (result == GSHSCENE_OK && rgba[3] < 0.0) {\n          result = GSHSCENE_ERR_REFUSED;",
-    "tests": [
-      "testWrite"
-    ]
-  },
-  {
     "id": "write-mesh-line-offsets-lost",
     "file": "write/sink.c",
     "find": ": i == count - 1         ? 1\n                                   : mesh.stops[stop].offset;",
@@ -2272,6 +2263,51 @@
     "file": "write/sink.c",
     "find": "  gradient->p1[0] = gradient->p0[0] - share * dy;\n",
     "replace": "  gradient->p1[0] = gradient->p0[0] + share * dy;\n",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mesh-mask-dropped",
+    "file": "write/sink.c",
+    "find": "    run->shadings[out->index].soft = soft;\n    out->soft = soft;\n  }\n  return result;\n}\n\nstatic bool repeats",
+    "replace": "    out->soft = NULL;\n  }\n  return result;\n}\n\nstatic bool repeats",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mesh-mask-forgotten-on-reuse",
+    "file": "write/sink.c",
+    "find": "      out->soft = run->shadings[i].soft;\n      *result",
+    "replace": "      *result",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mesh-mask-opaque",
+    "file": "write/sink.c",
+    "find": "          mat = put(mat, alpha[i], 2);",
+    "replace": "          mat = put(mat, 65535, 2);",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mesh-patch-mask-colors",
+    "file": "write/sink.c",
+    "find": "        mat = put(mat, alpha[c], 2);",
+    "replace": "        mat = put(mat, alpha[0], 2);",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mesh-premultiplied-blended",
+    "file": "write/sink.c",
+    "find": "  if (result == GSHSCENE_OK && mesh.premultiplied && lowest < highest) {",
+    "replace": "  if (result == GSHSCENE_OK && mesh.premultiplied && lowest > highest) {",
     "tests": [
       "testWrite"
     ]
