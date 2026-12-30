@@ -1343,8 +1343,8 @@
   {
     "id": "appearance-password-shown",
     "file": "appearance/appearance.c",
-    "find": "byte = '*';",
-    "replace": "byte = (uint8_t)c;",
+    "find": "c = '*';",
+    "replace": "c = c;",
     "tests": [
       "testRender"
     ]
@@ -2612,8 +2612,8 @@
   {
     "id": "appearance-composite-no-replacement",
     "file": "appearance/appearance.c",
-    "find": "          code = code_of(codes, '?');\n",
-    "replace": "          code = -1;\n",
+    "find": ": byte_of(codes, '?', ascii);\n",
+    "replace": ": byte_of(codes, '?', ascii);\n        code = codes->unit == 2 ? -1 : code;\n",
     "tests": [
       "testRender"
     ]
@@ -2767,6 +2767,33 @@
     "file": "appearance/appearance.c",
     "find": "width > 1 ? 6 * width : 6;",
     "replace": "6;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-simple-own-codes-unused",
+    "file": "appearance/appearance.c",
+    "find": "int32_t byte = code_of(codes, c);\n  int i;",
+    "replace": "int32_t byte = -1;\n  int i;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-taken-byte-reused",
+    "file": "appearance/appearance.c",
+    "find": "byte >= 0 && !codes->said[byte] ? byte : -1;",
+    "replace": "byte;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-line-end-code-used",
+    "file": "appearance/appearance.c",
+    "find": "if (codes->unit == 1 && (i == '\\n' || i == '\\r')) {",
+    "replace": "if (0) {",
     "tests": [
       "testRender"
     ]

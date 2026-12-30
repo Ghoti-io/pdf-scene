@@ -2908,6 +2908,32 @@ TEST(Appearances, ShapesAreDrawnWithTheirColorsAndBorder) {
   EXPECT_EQ(make(unasked).made, 1u);
 }
 
+TEST(Appearances, ASimpleFontsOwnEncodingSaysWhichByteACharacterIs) {
+  auto field = [&](const string & encoding, const string & value) {
+    const string fonts = "/DR <</Font <</Helv <</Type /Font /Subtype /Type1 "
+                         "/BaseFont /Helvetica " +
+        encoding + ">>>>>>";
+    return field_file(TEXT + ("/V " + value), fonts);
+  };
+  /* "A alpha alpha e-acute" through differences over WinAnsiEncoding. */
+  Loaded l(field("/Encoding <</BaseEncoding /WinAnsiEncoding /Differences "
+                 "[3 /alpha]>>",
+      "<FEFF004103B100E9>"));
+  EXPECT_EQ(make(l).replaced, 0u);
+  EXPECT_TRUE(has(appearance_of(l), "(A\003\351) Tj")) << appearance_of(l);
+  /* A byte the font gives to another character is not used for this one. */
+  Loaded taken(field("/Encoding <</Differences [65 /alpha]>>", "(AB)"));
+  EXPECT_EQ(make(taken).replaced, 1u);
+  EXPECT_TRUE(has(appearance_of(taken), "(?B) Tj")) << appearance_of(taken);
+  /* StandardEncoding's apostrophe is not the typewriter's. */
+  Loaded quoted(field("", "(')"));
+  EXPECT_EQ(make(quoted).replaced, 0u);
+  EXPECT_TRUE(has(appearance_of(quoted), "(\251) Tj")) << appearance_of(quoted);
+  /* A code that would end a line stands for nothing. */
+  Loaded ending(field("/Encoding <</Differences [10 /alpha]>>", "<FEFF03B1>"));
+  EXPECT_EQ(make(ending).replaced, 1u);
+}
+
 TEST(Appearances, ACompositeFontsCodesAreFoundByWhatTheyStandFor) {
   /* U+0416 is code 3, U+4E2D code 4, the space code 5 and ? code 6. */
   const string map = "4 beginbfchar <0003> <0416> <0004> <4E2D> "
@@ -2966,9 +2992,12 @@ TEST(Appearances, AStandardFontStatedWithoutWidthsHasItsOwn) {
       {"/BaseFont /Times-Roman", "15.1120 2.7600 Td"},
       /* Every character is 600. */
       {"/BaseFont /CourierNewPSMT", "15.2000 2.7600 Td"},
-      /* A code's width is that of the character it is given: m is 833. */
+      /* The byte for o is given to m, so o is not written: G and ?. */
       {"/BaseFont /Helvetica /Encoding <</Differences [111 /m]>>",
-          "13.5560 2.7600 Td"},
+          "14.6640 2.7600 Td"},
+      /* A code's width is that of the character it is given: o at 1. */
+      {"/BaseFont /Helvetica /Encoding <</Differences [1 /o 111 /m]>>",
+          "14.6640 2.7600 Td"},
       /* A width the file states is kept. */
       {"/BaseFont /Helvetica /FirstChar 71 /Widths [1000] ",
           "16.0000 2.7600 Td"},

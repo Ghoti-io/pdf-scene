@@ -295,9 +295,10 @@ typedef struct {
 } Pair;
 
 typedef struct {
-  unsigned unit; /* Bytes to a code. */
-  Pair * pairs;  /* Of a composite font, by character. */
+  unsigned unit;   /* Bytes to a code. */
+  Pair * pairs;    /* What the font says its codes stand for, by character. */
   size_t count;
+  bool said[256];  /* Of a simple font: it says what the byte stands for. */
 } Codes;
 
 /* The two bytes that end a line of two-byte codes. */
@@ -326,20 +327,26 @@ static int32_t code_of(const Codes * codes, uint32_t character) {
       : -1;
 }
 
-/* Read what every code of a two-byte font stands for. */
+/* Read what every code of a font stands for. */
 static GPDFSCENE_Result codes_load(
     Maker * maker, const gpdfscene_Font * font, Codes * codes) {
   size_t room = 0;
-  for (uint32_t i = 0; i < LINE_END; i++) {
-    const uint8_t bytes[2] = {(uint8_t)(i >> 8), (uint8_t)i};
+  const uint32_t end = codes->unit == 2 ? LINE_END : 256;
+  for (uint32_t i = 0; i < end; i++) {
+    const uint8_t bytes[2] = {
+        (uint8_t)(codes->unit == 2 ? i >> 8 : i), (uint8_t)i};
     uint32_t said[GPDFSCENE_MOST_CHARACTERS];
     GPDFSCENE_Text_Source source;
     gpdfscene_Code code;
     size_t at = 0;
-    if (!gpdfscene_font_next(font, bytes, 2, &at, &code)) {
+    /* The bytes that end a line are not for characters. */
+    if (codes->unit == 1 && (i == '\n' || i == '\r')) {
+      continue;
+    }
+    if (!gpdfscene_font_next(font, bytes, codes->unit, &at, &code)) {
       return GPDFSCENE_ERR_OOM;
     }
-    if (at != 2 ||
+    if (at != codes->unit ||
         gpdfscene_font_characters(font, &code, said, &source) != 1) {
       continue;
     }
@@ -351,6 +358,9 @@ static GPDFSCENE_Result codes_load(
         return GPDFSCENE_ERR_OOM;
       }
       codes->pairs = grown;
+    }
+    if (codes->unit == 1) {
+      codes->said[i] = true;
     }
     codes->pairs[codes->count++] = (Pair){said[0], (uint16_t)i};
   }
@@ -365,54 +375,62 @@ static void add_code(Buffer * out, uint32_t code) {
   add_bytes(out, bytes, 2);
 }
 
-/* `text` as the font takes it: by `codes` for a composite one, else in
- * WinAnsiEncoding, or in its ASCII part where `ascii`.  Lines end alike
- * however the text ends them. */
+/* The byte of a simple font for `c`: the one the font gives it, else the one
+ * WinAnsiEncoding (or ASCII alone, where `ascii`) gives it, unless the font
+ * says that byte is something else.  -1 where there is none. */
+static int32_t byte_of(const Codes * codes, uint32_t c, bool ascii) {
+  int32_t byte = code_of(codes, c);
+  int i;
+  if (byte >= 0) {
+    return byte;
+  }
+  if ((c >= 32 && c < 127) || (!ascii && c >= 160 && c < 256)) {
+    byte = (int32_t)c;
+  }
+  for (i = 0; !ascii && i < 32; i++) {
+    if (WIN[i] == c) {
+      byte = 128 + i;
+    }
+  }
+  return byte >= 0 && !codes->said[byte] ? byte : -1;
+}
+
+/* `text` as the font takes it.  A composite font takes what `codes` has; a
+ * simple one that, or else WinAnsiEncoding, or its ASCII part where `ascii`.
+ * Lines end alike however the text ends them. */
 static void encode(Maker * maker, const char * text, bool ascii,
     bool password, const Codes * codes, Buffer * out) {
   size_t at = 0;
   while (text && text[at] && out->length < MOST_TEXT) {
     uint32_t c = utf8_next(text, &at);
-    uint8_t byte = '?';
-    int i;
+    const bool ends = c == '\r' || c == '\n';
+    int32_t code;
     if (c == '\r' && text[at] == '\n') {
       continue;
     }
-    if (codes->unit == 2) {
-      int32_t code = LINE_END;
-      if (c != '\r' && c != '\n') {
-        code = code_of(codes, password ? '*' : c);
-        if (code < 0) {
-          maker->report.replaced++;
-          code = code_of(codes, '?');
-        }
+    if (password && !ends) {
+      c = '*';
+    }
+    if (ends) {
+      code = codes->unit == 2 ? LINE_END : '\n';
+    } else {
+      code = codes->unit == 2 ? code_of(codes, c) : byte_of(codes, c, ascii);
+      if (code < 0) {
+        maker->report.replaced++;
+        code = codes->unit == 2 ? code_of(codes, '?')
+                                : byte_of(codes, '?', ascii);
+        code = code < 0 && codes->unit == 1 ? '?' : code;
       }
-      if (code >= 0) {
-        add_code(out, (uint32_t)code);
-      }
+    }
+    if (code < 0) {
       continue;
     }
-    if (c == '\r' || c == '\n') {
-      byte = '\n';
+    if (codes->unit == 2) {
+      add_code(out, (uint32_t)code);
+    } else {
+      const uint8_t byte = (uint8_t)code;
+      add_bytes(out, &byte, 1);
     }
-    else if (password) {
-      byte = '*';
-    }
-    else if (c >= 32 && c < 127) {
-      byte = (uint8_t)c;
-    }
-    else {
-      if (!ascii && c >= 160 && c < 256) {
-        byte = (uint8_t)c;
-      }
-      for (i = 0; !ascii && i < 32; i++) {
-        if (WIN[i] == c) {
-          byte = (uint8_t)(128 + i);
-        }
-      }
-      maker->report.replaced += byte == '?';
-    }
-    add_bytes(out, &byte, 1);
   }
 }
 
@@ -914,7 +932,7 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
   const GPDF_Object * encoding;
   const uint8_t * bytes = NULL;
   gpdfscene_Font * font = NULL;
-  Codes codes = {1, NULL, 0};
+  Codes codes = {.unit = 1};
   const bool list = field->type == GPDF_FIELD_LIST;
   const double inset = look->border;
   double size = 0;
@@ -965,9 +983,9 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
         object, maker->options->find_font, maker->options->find_font_user,
         NULL, 0, NULL, &font);
   }
-  if (result == GPDFSCENE_OK && codes.unit == 2) {
+  if (result == GPDFSCENE_OK) {
     result = codes_load(maker, font, &codes);
-    if (result == GPDFSCENE_OK && !codes.count) {
+    if (result == GPDFSCENE_OK && codes.unit == 2 && !codes.count) {
       maker->report.skipped++;
       goto done;
     }

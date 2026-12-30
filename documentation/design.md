@@ -439,9 +439,12 @@ document, which a caller makes first.
 the widget's `MK` and `BS`, and check boxes and radio buttons are given both
 states, drawn as paths so that no font is asked for.  A widget that has an
 appearance keeps it, unless the caller asks otherwise or the form says
-`NeedAppearances`; a button's states are always kept.  Text is written in
-`WinAnsiEncoding` where the font states that encoding and in ASCII otherwise,
-and what that lacks becomes `?` and is counted.  A push button that has no
+`NeedAppearances`; a button's states are always kept.  A character is written
+as the byte the font gives it (its encoding and differences, or its
+`/ToUnicode`); one the font says nothing about goes as `WinAnsiEncoding` has it
+where the font states that encoding and in ASCII otherwise, unless the font
+gives that byte to another character.  What is left becomes `?` and is
+counted.  A push button that has no
 appearance is given its caption; one that has keeps it, since it may be an
 icon.  A composite font is written where it is `Identity-H` and has a map of
 what its codes stand for (`/ToUnicode`), and a character it has no code for
