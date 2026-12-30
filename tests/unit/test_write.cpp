@@ -37,6 +37,7 @@
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf-scene/write.h>
 #include <ghoti.io/pdf/page.h>
+#include <ghoti.io/pdf/structure.h>
 #include <ghoti.io/shape-cpu/shape-cpu.h>
 #include <ghoti.io/shape-geometry/arc.h>
 #include <ghoti.io/shape-geometry/map.h>
@@ -1139,6 +1140,193 @@ TEST(Write, AFallbacksResolutionIsBounded) {
   /* 100 and 80 points at 150 pixels an inch, rounded up. */
   EXPECT_EQ(asked.requests[0].width, 209u);
   EXPECT_EQ(asked.requests[0].height, 167u);
+}
+
+/* ---- Tagged documents -------------------------------------------------- */
+
+void tagged(GSHSCENE_List * list, uint32_t tag) {
+  ASSERT_EQ(gshscene_list_set_tag(list, gshscene_list_count(list) - 1, tag),
+      GSHSCENE_OK);
+}
+
+/** The marked content of page 0 in the tree's order, as "form:mcid". */
+string structure_of(const string & bytes) {
+  GPDF_Source * source = nullptr;
+  GPDF_Doc * doc = nullptr;
+  GPDF_LoadOptions options = {};
+  options.strict = true;
+  EXPECT_EQ(gpdf_source_create_memory(
+                nullptr, bytes.data(), bytes.size(), &source),
+      GPDF_OK);
+  EXPECT_EQ(gpdf_doc_load(nullptr, source, &options, &doc), GPDF_OK);
+  const GPDF_MarkedContent * items = nullptr;
+  size_t count = 0;
+  EXPECT_EQ(gpdf_doc_page_structure(doc, 0, &items, &count), GPDF_OK);
+  string out;
+  for (size_t i = 0; i < count; i++) {
+    out += (items[i].stream.number ? "form:" : "page:") +
+        std::to_string(items[i].mcid) + " ";
+  }
+  gpdf_doc_free(doc);
+  gpdf_source_destroy(source);
+  return out;
+}
+
+const GPDFSCENE_Element ELEMENTS[] = {
+    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr},
+    {"H1", 0, nullptr, nullptr, nullptr},
+    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr"},
+    {"Figure", 0, nullptr, nullptr, nullptr},
+    {"Span", 2, nullptr, nullptr, nullptr},
+};
+
+/** A tagged document of one page; `result` is what adding it returned. */
+string write_tagged(const GSHSCENE_List * list,
+    GPDFSCENE_Result result = GPDFSCENE_OK) {
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_set_structure(writer, ELEMENTS, 5, "en-US"),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, list, WIDTH, HEIGHT, 0, nullptr),
+      result);
+  string out;
+  EXPECT_EQ(
+      gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+  /* A second save writes the same tree, not another. */
+  string again;
+  EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &again),
+      GPDFSCENE_OK);
+  EXPECT_EQ(again.size(), out.size());
+  gpdfscene_writer_destroy(writer);
+  return out;
+}
+
+size_t occurrences(const string & in, const string & what) {
+  size_t n = 0;
+  for (size_t at = in.find(what); at != string::npos;
+       at = in.find(what, at + 1)) {
+    n++;
+  }
+  return n;
+}
+
+TEST(Write, TaggedContentIsReadInTheElementsOrder) {
+  Scene s;
+  const GSHSCENE_Resource * square = s.box(0, 0, 8, 8);
+  const GSHSCENE_Resource * plain = s.picture([&](Scene & p) {
+    p.fill(p.box(0, 0, 8, 8), rgba(0, 0.6, 0));
+  });
+  const GSHSCENE_Resource * titled = s.picture([&](Scene & p) {
+    p.fill(p.box(0, 0, 8, 8), rgba(0.6, 0, 0.6));
+    tagged(p.list, 2);
+    /* Untagged, so its instance's. */
+    p.fill(p.box(9, 0, 8, 8), rgba(0.6, 0.6, 0));
+  });
+  /* A paragraph around a span, then the heading painted after them. */
+  s.fill(square, rgba(0, 0, 0), move(10, 30));
+  tagged(s.list, 3);
+  s.fill(square, rgba(1, 0, 0), move(20, 30));
+  tagged(s.list, 5);
+  s.fill(square, rgba(0, 0, 0), move(30, 30));
+  tagged(s.list, 3);
+  s.fill(square, rgba(0, 0, 0), move(40, 30));
+  tagged(s.list, 3);
+  s.fill(square, rgba(0, 0, 1), move(10, 10));
+  tagged(s.list, 2);
+  s.fill(square, rgba(0.5, 0.5, 0.5), move(20, 10));
+  s.group(0.5);
+  s.fill(square, rgba(0, 0, 1), move(10, 50));
+  tagged(s.list, 4);
+  s.ungroup();
+  for (const GSHGEOM_Map & at : {move(30, 50), move(50, 50)}) {
+    ASSERT_EQ(
+        gshscene_list_instance(s.list, plain, &at, 0, 0), GSHSCENE_OK);
+    tagged(s.list, 4);
+  }
+  GSHGEOM_Map at = move(70, 50);
+  ASSERT_EQ(gshscene_list_instance(s.list, titled, &at, 0, 0), GSHSCENE_OK);
+  tagged(s.list, 4);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  const string pdf = write_tagged(s.list);
+  /* The heading (its own and the titled picture's), the paragraph around its
+   * span, then the figure: the group's form, the two placements, and what the
+   * titled picture does not tag. */
+  EXPECT_EQ(structure_of(pdf),
+      "page:3 page:6 page:0 page:1 page:2 form:0 page:4 page:5 page:7 ");
+  EXPECT_TRUE(has(pdf, "/Artifact BMC"));
+  EXPECT_TRUE(has(pdf, "/Span <</MCID 1>> BDC"));
+  EXPECT_TRUE(has(pdf, "/MarkInfo <</Marked true>>"));
+  EXPECT_TRUE(has(pdf, "/Lang (en-US)"));
+  EXPECT_TRUE(has(pdf, "/Lang (fr)"));
+  EXPECT_TRUE(has(pdf, "/ActualText (plain)"));
+  EXPECT_TRUE(has(pdf, "/Alt <FEFF004100E9D835DD38>"));
+  EXPECT_TRUE(has(pdf, "/Tabs /S"));
+  EXPECT_EQ(occurrences(pdf, "/StructParents"), 2u);
+  EXPECT_EQ(occurrences(pdf, "/Type /StructElem"), 5u);
+  /* The untagged picture is one form, drawn twice. */
+  EXPECT_EQ(occurrences(pdf, "/X1 Do"), 2u);
+  EXPECT_EQ(unmatched(read_back(pdf), draw(s.list)), 0);
+  EXPECT_EQ(unmatched(draw(s.list), read_back(pdf)), 0);
+}
+
+TEST(Write, NothingIsMarkedWhereNothingWasDrawn) {
+  Scene s;
+  s.fill(s.path([](GSHGEOM_Path *) {}), rgba(0, 0, 0));
+  tagged(s.list, 2);
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  tagged(s.list, 3);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const string pdf = write_tagged(s.list);
+  EXPECT_FALSE(has(pdf, "/H1 <<"));
+  EXPECT_EQ(structure_of(pdf), "page:0 ");
+}
+
+TEST(Write, ATagWithNoElementAddsNoPage) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  tagged(s.list, 2);
+  s.group(1);
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  tagged(s.list, 2);
+  s.ungroup();
+  s.fill(s.box(8, 1, 5, 5), rgba(0, 0, 0));
+  tagged(s.list, 6);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const string pdf = write_tagged(s.list, GPDFSCENE_ERR_INVALID);
+  EXPECT_TRUE(has(pdf, "/Count 0"));
+  EXPECT_FALSE(has(pdf, "/MCR"));
+}
+
+TEST(Write, AStructureThatIsNotOneIsRefused) {
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+  const std::vector<std::vector<GPDFSCENE_Element>> bad = {
+      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr}},
+      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr}},
+      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr}},
+      {{"P", 0, nullptr, nullptr, nullptr}},
+      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80"}},
+  };
+  for (const auto & elements : bad) {
+    EXPECT_EQ(gpdfscene_writer_set_structure(
+                  writer, elements.data(), elements.size(), nullptr),
+        GPDFSCENE_ERR_INVALID);
+  }
+  EXPECT_EQ(gpdfscene_writer_set_structure(writer, ELEMENTS, 0, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_EQ(gpdfscene_writer_set_structure(writer, ELEMENTS, 5, nullptr),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_set_structure(writer, ELEMENTS, 5, nullptr),
+      GPDFSCENE_ERR_INVALID);
+  gpdfscene_writer_destroy(writer);
 }
 
 TEST(Write, SlantedIsolinesMoveTheEndOfTheLine) {

@@ -132,6 +132,29 @@ approximated as every sink does, and it includes nothing of the reading half
   mask, which has no page to take a picture of.
 - The same list gives the same bytes.
 
+### Tagged documents
+
+A writer given a structure (`gpdfscene_writer_set_structure()`) writes a
+tagged document (ISO 32000-1 14.7 and 14.8). The list says which element each
+item is content of, by its tag, and the caller keeps the tree: an array of
+elements, each after its parent. The array's order is the order of reading,
+which painting order need not be, so floats and positioned boxes are read where
+the structure puts them; an element's own content goes before the first of its
+children painted after it.
+
+Each run of fills and strokes of one element is a marked content sequence, and
+what has no tag is an artifact. A sequence ends at every change of clip or
+group. What a group or a picture draws is marked inside its form, which then
+has its own entry in the parent tree; a picture with no tags of its own is
+still written once, and each placement is marked where it is drawn. Tiles and
+masks are not content and are not marked. A group drawn by the fallback is one
+image, content of the first element in it, so the structure inside it is lost.
+
+This is the structure only. It does not make a PDF/UA file: nothing checks that
+the types are standard ones or nested as they may be, that figures have
+alternate text, or that fonts map to Unicode, and links and outlines are not
+written.
+
 The tests read the written files back with this library where it can read what
 is in them, and `make write-check` compares them in three other renderers, one
 pixel of tolerance at edges. The differences left are how each smooths an edge.

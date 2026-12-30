@@ -59,6 +59,7 @@ GSHSCENE_Result gpdfw_document_init(
 
 void gpdfw_document_clear(Gpdfw_Document * document) {
   gpdfw_fonts_clear(document);
+  gpdfw_structure_clear(document);
   gpdf_arena_destroy(document->arena);
   gpdf_doc_free(document->doc);
   if (document->pages) {
@@ -157,7 +158,7 @@ static GSHSCENE_Result write_tree(
 
 GSHSCENE_Result gpdfw_add_page(Gpdfw_Document * document, double width,
     double height, const void * content, size_t length,
-    const GPDF_Object * resources, bool transparency) {
+    const GPDF_Object * resources, bool transparency, int64_t struct_parents) {
   if (document->page_count == document->page_capacity) {
     size_t capacity =
         document->page_capacity ? document->page_capacity * 2 : 8;
@@ -170,8 +171,8 @@ GSHSCENE_Result gpdfw_add_page(Gpdfw_Document * document, double width,
     document->page_capacity = capacity;
   }
 
-  const GPDF_Object * values[6] = {0};
-  static const char * const keys[6] = {
+  const GPDF_Object * values[8] = {0};
+  const char * keys[8] = {
       "Type", "Parent", "MediaBox", "Contents", "Resources", "Group"};
   GPDF_Ref root;
   GSHSCENE_Result result = tree_root(document, &root);
@@ -215,10 +216,20 @@ GSHSCENE_Result gpdfw_add_page(Gpdfw_Document * document, double width,
       result = gpdfw_dictionary(document, group_keys, group, 2, &values[5]);
     }
   }
+  size_t used = transparency ? 6 : 5;
+  if (result == GSHSCENE_OK && struct_parents >= 0) {
+    keys[used] = "StructParents";
+    result = gpdfw_result(gpdf_object_new_integer(
+        document->arena, struct_parents, &values[used++]));
+    if (result == GSHSCENE_OK) {
+      /* The tab order of a tagged page is the structure's. */
+      keys[used] = "Tabs";
+      result = gpdfw_name(document, "S", &values[used++]);
+    }
+  }
   const GPDF_Object * page = NULL;
   if (result == GSHSCENE_OK) {
-    result = gpdfw_dictionary(
-        document, keys, values, transparency ? 6 : 5, &page);
+    result = gpdfw_dictionary(document, keys, values, used, &page);
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(gpdf_doc_add(
@@ -392,15 +403,28 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
   request.flags = flags;
   writer->config->width = width;
   writer->config->height = height;
+  const size_t streams = gpdfw_structure_streams(&writer->document);
   GSHSCENE_Result result = gshscene_sink_render(writer->sink, &request);
+  if (result != GSHSCENE_OK) {
+    gpdfw_structure_truncate(&writer->document, streams);
+  }
   gshscene_report_destroy(own);
   return scene_result(result);
 }
 
 GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer) {
-  return writer && gpdfw_fonts_finish(&writer->document) == GSHSCENE_OK
+  return writer && gpdfw_fonts_finish(&writer->document) == GSHSCENE_OK &&
+          gpdfw_structure_finish(&writer->document) == GSHSCENE_OK
       ? writer->document.doc
       : NULL;
+}
+
+GPDFSCENE_Result gpdfscene_writer_set_structure(GPDFSCENE_Writer * writer,
+    const GPDFSCENE_Element * elements, size_t count, const char * language) {
+  return writer
+      ? scene_result(gpdfw_structure_set(
+            &writer->document, elements, count, language))
+      : GPDFSCENE_ERR_INVALID;
 }
 
 GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
@@ -415,6 +439,9 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   defaults.structure = writer->config->uncompressed ? GPDF_STRUCTURE_TABLE
                                                     : GPDF_STRUCTURE_AUTO;
   GSHSCENE_Result fonts = gpdfw_fonts_finish(&writer->document);
+  if (fonts == GSHSCENE_OK) {
+    fonts = gpdfw_structure_finish(&writer->document);
+  }
   if (fonts != GSHSCENE_OK) {
     return scene_result(fonts);
   }

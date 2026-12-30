@@ -181,6 +181,44 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_add_page(
     GPDFSCENE_Writer * writer, const GSHSCENE_List * list, double width,
     double height, uint32_t flags, GSHSCENE_Report * report);
 
+/** A structure element of a tagged document (ISO 32000-1 14.8.4). */
+typedef struct GPDFSCENE_Element {
+  /** The structure type: `Document`, `H1`, `P`, `Figure`, `Table` and so on;
+   * ASCII letters, digits, `.`, `-` and `_`. */
+  const char * type;
+  /** The index of the parent, an earlier element, or ::GPDFSCENE_NO_PARENT. */
+  size_t parent;
+  const char * alternate;   ///< `/Alt`, UTF-8, or NULL.
+  const char * actual_text; ///< `/ActualText`, UTF-8, or NULL.
+  const char * language;    ///< `/Lang`, or NULL for the document's.
+} GPDFSCENE_Element;
+
+/** The parent of an element at the top of the tree. */
+#define GPDFSCENE_NO_PARENT SIZE_MAX
+
+/**
+ * Make the document a tagged one, before its first page.
+ *
+ * A list item's `tag` (gshscene_list_set_tag()) says which element it is
+ * content of: tag `n` is `elements[n - 1]`, and 0 is an artifact, which no
+ * reader of the structure reads.  An untagged item of an instanced picture is
+ * the instance's.  A tag past `count` makes gpdfscene_writer_add_page()
+ * ::GPDFSCENE_ERR_INVALID.
+ *
+ * The order of the array is the order of reading: an element's children come in
+ * it, whatever order they were painted in.
+ *
+ * @param writer The writer.
+ * @param elements The elements, each after its parent; copied.
+ * @param count At least 1 and at most 2^20.
+ * @param language The document's language (`en-US`), or NULL to set none.
+ * @return ::GPDFSCENE_OK, ::GPDFSCENE_ERR_OOM, or ::GPDFSCENE_ERR_INVALID: a
+ *   second call, a page already added, or an element that is not as said.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_set_structure(
+    GPDFSCENE_Writer * writer, const GPDFSCENE_Element * elements,
+    size_t count, const char * language);
+
 /**
  * The document so far, for what this writer does not do: set its information
  * dictionary, its metadata or its encryption.  The writer owns it, and it is

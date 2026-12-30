@@ -73,6 +73,25 @@ typedef struct Gpdfw_Blank Gpdfw_Blank;
 /** A font index with this set names one of them. */
 #define GPDFW_BLANK_FONT UINT32_C(0x80000000)
 
+/* One marked content sequence: its element, and when it was painted. */
+typedef struct {
+  size_t element;
+  uint64_t sequence;
+} Gpdfw_Mark;
+
+/* The sequences of one content stream, by MCID. */
+typedef struct {
+  Gpdfw_Mark * items;
+  size_t count;
+  size_t capacity;
+} Gpdfw_Marks;
+
+/** A tagged document's elements and marked content. */
+typedef struct Gpdfw_Structure Gpdfw_Structure;
+
+/* The most structure elements a document is given. */
+#define GPDFW_MOST_ELEMENTS (UINT32_C(1) << 20)
+
 /** The growing document and what its pages share. */
 typedef struct {
   const GPDF_Allocator * allocator;
@@ -84,7 +103,29 @@ typedef struct {
   Gpdfw_Font ** fonts;
   size_t font_count;
   Gpdfw_Blank * blank;
+  Gpdfw_Structure * structure; /* NULL for an untagged document. */
 } Gpdfw_Document;
+
+GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
+    const GPDFSCENE_Element * elements, size_t count, const char * language);
+void gpdfw_structure_clear(Gpdfw_Document * document);
+/* How many elements there are; 0 for an untagged document. */
+size_t gpdfw_structure_count(const Gpdfw_Document * document);
+const char * gpdfw_structure_type(
+    const Gpdfw_Document * document, size_t element);
+GSHSCENE_Result gpdfw_marks_add(const GPDF_Allocator * allocator,
+    Gpdfw_Document * document, Gpdfw_Marks * marks, size_t element);
+void gpdfw_marks_free(const GPDF_Allocator * allocator, Gpdfw_Marks * marks);
+/* How many content streams have marks: the next one's key in the parent
+ * tree. */
+size_t gpdfw_structure_streams(const Gpdfw_Document * document);
+/* Take a finished stream's marks: a form's, or with number 0 the page's. */
+GSHSCENE_Result gpdfw_structure_take(Gpdfw_Document * document,
+    Gpdfw_Marks * marks, size_t page, GPDF_Ref form);
+/* Forget the streams past `streams`, of a page that was not added. */
+void gpdfw_structure_truncate(Gpdfw_Document * document, size_t streams);
+/* Write the tree's objects and name it in the catalog. */
+GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document);
 
 GSHSCENE_Result gpdfw_result(GPDF_Result result);
 GSHSCENE_Result gpdfw_document_init(
@@ -101,7 +142,7 @@ GSHSCENE_Result gpdfw_box(Gpdfw_Document * document, double x0, double y0,
 /** Add a page of `width` by `height` points with its content and resources. */
 GSHSCENE_Result gpdfw_add_page(Gpdfw_Document * document, double width,
     double height, const void * content, size_t length,
-    const GPDF_Object * resources, bool transparency);
+    const GPDF_Object * resources, bool transparency, int64_t struct_parents);
 
 /* The font of a face resource and its index among the document's; `*out` is
  * NULL for one that cannot be embedded, whose runs are drawn as paths. */

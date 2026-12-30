@@ -2995,5 +2995,104 @@
   "tests": [
    "testRender"
   ]
+ },
+ {
+  "id": "tags-artifact-unmarked",
+  "file": "write/sink.c",
+  "find": "gpdfw_text(&frame->content, \"/Artifact BMC\\n\");\n  }\n",
+  "replace": "}\n",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-instance-not-inherited",
+  "file": "write/sink.c",
+  "find": "      tag = instance->tag;\n",
+  "replace": "\n",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-empty-sequence-kept",
+  "file": "write/sink.c",
+  "find": "    frame->content.length = frame->mark_start;\n",
+  "replace": "    gpdfw_text(&frame->content, \"EMC\\n\");\n",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-tagged-picture-reused",
+  "file": "write/sink.c",
+  "find": "        item->kind != GSHSCENE_ITEM_GROUP_POP && item->tag) {",
+  "replace": "        item->kind != GSHSCENE_ITEM_GROUP_POP && item->tag && 0) {",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-past-the-elements",
+  "file": "write/sink.c",
+  "find": "  if (tag > count) {\n    return GSHSCENE_ERR_INVALID;",
+  "replace": "  if (tag > count) {\n    return GSHSCENE_OK;",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-child-before-content",
+  "file": "write/structure.c",
+  "find": "        own[at].sequence < first[child]) {",
+  "replace": "        own[at].sequence < first[child] && 0) {",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-children-out-of-order",
+  "file": "write/structure.c",
+  "find": "      next_sibling[i - 1] = *head;\n      *head = i - 1;",
+  "replace": "      next_sibling[i - 1] = GPDFSCENE_NO_PARENT;\n      *head = i - 1;",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-form-without-its-stream",
+  "file": "write/structure.c",
+  "find": "if (result == GSHSCENE_OK && stream->form.number) {",
+  "replace": "if (result == GSHSCENE_OK && stream->form.number && 0) {",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-astral-text-cut",
+  "file": "write/structure.c",
+  "find": "    if (point > 0xffff) {",
+  "replace": "    if (point > 0x10ffff) {",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-surrogates-taken",
+  "file": "write/structure.c",
+  "find": "(point >= 0xd800 && point < 0xe000)) {",
+  "replace": "(point >= 0xd800 && point < 0xd800)) {",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "tags-parent-after-child",
+  "file": "write/structure.c",
+  "find": "            elements[i].parent >= i) ||",
+  "replace": "            elements[i].parent > i + 99) ||",
+  "tests": [
+   "testWrite"
+  ]
  }
 ]

@@ -117,6 +117,14 @@ typedef struct {
   uint32_t composite;
   int isolated;
   int knockout;
+  /* Its marked content, and the sequence open in it: the tag, and the
+   * content's length before and after it was opened. */
+  Gpdfw_Marks marks;
+  int marking;
+  uint32_t marked_tag;
+  size_t mark_start, mark_body;
+  int shared;        /* A picture's form drawn wherever it is placed, */
+  uint32_t draw_tag; /* and what its first placement is content of. */
 } Gpdfw_Frame;
 
 typedef struct Gpdfw_Sink {
@@ -252,7 +260,10 @@ static void frame_free(Gpdfw_Run * run, Gpdfw_Frame * frame) {
   if (frame->fonts.items) {
     a->free_fn(a->ctx, frame->fonts.items);
   }
+  gpdfw_marks_free(a, &frame->marks);
 }
+
+static void mark_close(Gpdfw_Run * run);
 
 /* The names /G0, ..., /X0, ... and /F0, ... with their objects: `kind` 0 for
  * a form, 1 a state, 2 a font. */
@@ -413,6 +424,87 @@ static GSHSCENE_Result use_state(
   return set_add(run, &top(run)->states, (uint32_t)index);
 }
 
+/* ---- Marked content ------------------------------------------------------ */
+
+/* End the sequence open in the frame on top, or take it back if nothing was
+ * drawn in it. */
+static void mark_close(Gpdfw_Run * run) {
+  Gpdfw_Frame * frame = top(run);
+  if (!frame->marking) {
+    return;
+  }
+  if (frame->content.length == frame->mark_body) {
+    frame->content.length = frame->mark_start;
+    if (frame->marked_tag) {
+      frame->marks.count--;
+    }
+  }
+  else {
+    gpdfw_text(&frame->content, "EMC\n");
+  }
+  frame->marking = 0;
+}
+
+/* Have what is drawn next in the frame on top be content of `tag`'s element,
+ * or an artifact's for 0.  A mask, a tile, and a form drawn in several places
+ * hold no marks of their own: what draws them does. */
+static GSHSCENE_Result mark_open(Gpdfw_Run * run, uint32_t tag) {
+  const size_t count = gpdfw_structure_count(run->document);
+  if (!count || run->tile_depth) {
+    return GSHSCENE_OK;
+  }
+  for (size_t i = 0; i < run->frame_count; i++) {
+    if (run->frames[i].shared) {
+      return GSHSCENE_OK;
+    }
+  }
+  if (tag > count) {
+    return GSHSCENE_ERR_INVALID;
+  }
+  Gpdfw_Frame * frame = top(run);
+  if (frame->marking && frame->marked_tag == tag) {
+    return GSHSCENE_OK;
+  }
+  mark_close(run);
+  frame->mark_start = frame->content.length;
+  if (tag) {
+    char number[32];
+    snprintf(number, sizeof number, " <</MCID %zu>> BDC\n",
+        frame->marks.count);
+    GSHSCENE_Result result = gpdfw_marks_add(&run->sink->allocator,
+        run->document, &frame->marks, tag - 1);
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+    gpdfw_text(&frame->content, "/");
+    gpdfw_text(
+        &frame->content, gpdfw_structure_type(run->document, tag - 1));
+    gpdfw_text(&frame->content, number);
+  }
+  else {
+    gpdfw_text(&frame->content, "/Artifact BMC\n");
+  }
+  frame->mark_body = frame->content.length;
+  frame->marked_tag = tag;
+  frame->marking = 1;
+  return GSHSCENE_OK;
+}
+
+/* What `item` is content of: its own tag, or else that of the nearest instance
+ * it is drawn through. */
+static uint32_t tag_of(
+    const Gpdfw_Run * run, const GSHSCENE_Item * item, size_t count) {
+  uint32_t tag = item->tag;
+  for (size_t i = count - 1; !tag && i > 0; i--) {
+    const GSHSCENE_Item * instance = NULL;
+    if (gshscene_list_item(run->walk.lists[i - 1], run->walk.chain[i - 1],
+            &instance) == GSHSCENE_OK) {
+      tag = instance->tag;
+    }
+  }
+  return tag;
+}
+
 /* `/Xn Do` in the frame on top. */
 static GSHSCENE_Result draw_form(Gpdfw_Run * run, size_t index) {
   char text[24];
@@ -458,8 +550,9 @@ static GSHSCENE_Result frame_to_form(Gpdfw_Run * run, size_t * out_index) {
     height = frame->box[3];
   }
 
-  const GPDF_Object * values[5] = {0};
-  static const char * const keys[5] = {
+  mark_close(run);
+  const GPDF_Object * values[6] = {0};
+  const char * keys[6] = {
       "Type", "Subtype", "BBox", "Resources", "Group"};
   GSHSCENE_Result result = gpdfw_name(document, "XObject", &values[0]);
   if (result == GSHSCENE_OK) {
@@ -493,9 +586,14 @@ static GSHSCENE_Result frame_to_form(Gpdfw_Run * run, size_t * out_index) {
   }
   const GPDF_Object * dictionary = NULL;
   const GPDF_Object * stream = NULL;
+  size_t used = frame->is_form ? 4 : 5;
+  if (result == GSHSCENE_OK && frame->marks.count) {
+    keys[used] = "StructParents";
+    result = gpdfw_result(gpdf_object_new_integer(document->arena,
+        (int64_t)gpdfw_structure_streams(document), &values[used++]));
+  }
   if (result == GSHSCENE_OK) {
-    result = gpdfw_dictionary(
-        document, keys, values, frame->is_form ? 4 : 5, &dictionary);
+    result = gpdfw_dictionary(document, keys, values, used, &dictionary);
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(gpdf_object_new_stream(document->arena, dictionary,
@@ -506,6 +604,10 @@ static GSHSCENE_Result frame_to_form(Gpdfw_Run * run, size_t * out_index) {
   if (result == GSHSCENE_OK) {
     result =
         gpdfw_result(gpdf_doc_add(document->doc, stream, &form->ref));
+  }
+  if (result == GSHSCENE_OK && frame->marks.count) {
+    result = gpdfw_structure_take(
+        document, &frame->marks, document->page_count, form->ref);
   }
   if (result != GSHSCENE_OK) {
     return result;
@@ -521,8 +623,12 @@ static GSHSCENE_Result frame_to_form(Gpdfw_Run * run, size_t * out_index) {
 /* Finish a picture's frame and draw it where its instance put it. */
 static GSHSCENE_Result close_picture(Gpdfw_Run * run) {
   GSHGEOM_Map placement = top(run)->placement;
+  const uint32_t tag = top(run)->draw_tag;
   size_t index = 0;
   GSHSCENE_Result result = frame_to_form(run, &index);
+  if (result == GSHSCENE_OK) {
+    result = mark_open(run, tag);
+  }
   if (result != GSHSCENE_OK) {
     return result;
   }
@@ -530,6 +636,7 @@ static GSHSCENE_Result close_picture(Gpdfw_Run * run) {
   gpdfw_matrix(content(run), &placement);
   result = draw_form(run, index);
   gpdfw_text(content(run), "Q\n");
+  mark_close(run);
   return result;
 }
 
@@ -3501,11 +3608,16 @@ static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
 
 /* Whether a picture's content is the same wherever it is placed.  A width in
  * device units is not: a form's matrix would scale it. */
-static int reusable(const GSHSCENE_List * list) {
+static int reusable(const GSHSCENE_List * list, int tagged) {
   size_t count = gshscene_list_count(list);
   for (size_t i = 0; i < count; i++) {
     const GSHSCENE_Item * item = NULL;
     if (gshscene_list_item(list, i, &item) != GSHSCENE_OK) {
+      return 0;
+    }
+    /* Content of its own is marked where it is painted, each time. */
+    if (tagged && item->kind != GSHSCENE_ITEM_CLIP_POP &&
+        item->kind != GSHSCENE_ITEM_GROUP_POP && item->tag) {
       return 0;
     }
     if (item->kind == GSHSCENE_ITEM_STROKE) {
@@ -3517,7 +3629,7 @@ static int reusable(const GSHSCENE_List * list) {
     } else if (item->kind == GSHSCENE_ITEM_INSTANCE) {
       const GSHSCENE_List * picture =
           gshscene_resource_picture(item->resource);
-      if (!picture || !reusable(picture)) {
+      if (!picture || !reusable(picture, tagged)) {
         return 0;
       }
     }
@@ -3528,7 +3640,8 @@ static int reusable(const GSHSCENE_List * list) {
 static GSHSCENE_Result instance_unit(
     Gpdfw_Run * run, const GSHSCENE_Item * item, size_t count) {
   const GSHSCENE_List * picture = gshscene_resource_picture(item->resource);
-  if (!picture || !reusable(picture)) {
+  if (!picture ||
+      !reusable(picture, gpdfw_structure_count(run->document) != 0)) {
     return GSHSCENE_OK; /* The walk goes in, and writes it in place. */
   }
   GSHGEOM_Map placement;
@@ -3546,13 +3659,19 @@ static GSHSCENE_Result instance_unit(
   for (double s = 1.0; s < scaling && scale < 32; s *= 4.0) {
     scale++;
   }
+  const uint32_t tag = tag_of(run, item, count);
   uint64_t key = gshscene_resource_id(item->resource);
   for (size_t i = 0; i < run->form_count; i++) {
     if (run->forms[i].picture == key && run->forms[i].scale == scale) {
+      result = mark_open(run, tag);
+      if (result != GSHSCENE_OK) {
+        return result;
+      }
       gpdfw_text(content(run), "q\n");
       gpdfw_matrix(content(run), &placement);
       result = draw_form(run, i);
       gpdfw_text(content(run), "Q\n");
+      mark_close(run);
       skip_begin(run, item, count);
       return result;
     }
@@ -3567,6 +3686,8 @@ static GSHSCENE_Result instance_unit(
   frame->scale = scale;
   frame->placement = placement;
   frame->scaling = scaling;
+  frame->shared = gpdfw_structure_count(run->document) != 0;
+  frame->draw_tag = tag;
   return GSHSCENE_OK;
 }
 
@@ -3588,6 +3709,32 @@ static bool inverted(const GSHGEOM_Map * map, double linear[4], double move[2]) 
   move[0] = -(linear[0] * map->t[0] + linear[1] * map->t[1]);
   move[1] = -(linear[2] * map->t[0] + linear[3] * map->t[1]);
   return true;
+}
+
+/* The tag of a group, or of the first tagged item in it. */
+static uint32_t group_tag(
+    const Gpdfw_Run * run, const GSHSCENE_Item * item, size_t count) {
+  uint32_t tag = item->tag;
+  const GSHSCENE_List * list = run->walk.lists[count - 1];
+  size_t depth = 1;
+  for (size_t i = run->walk.chain[count - 1] + 1; !tag && depth; i++) {
+    const GSHSCENE_Item * inner = NULL;
+    if (gshscene_list_item(list, i, &inner) != GSHSCENE_OK) {
+      break;
+    }
+    if (inner->kind == GSHSCENE_ITEM_GROUP_PUSH ||
+        inner->kind == GSHSCENE_ITEM_CLIP_PUSH) {
+      depth++;
+    }
+    else if (inner->kind == GSHSCENE_ITEM_GROUP_POP ||
+        inner->kind == GSHSCENE_ITEM_CLIP_POP) {
+      depth--;
+    }
+    else {
+      tag = inner->tag;
+    }
+  }
+  return tag ? tag : tag_of(run, item, count);
 }
 
 /* Have the caller draw a unit this writer refuses, and place its picture.
@@ -3683,6 +3830,10 @@ static GSHSCENE_Result fall_back(Gpdfw_Run * run, const GSHSCENE_Item * item,
         back[2] * left + back[3] * (top_of + h) + away[1]};
     GSHGEOM_Map square;
     result = geometry(gshgeom_map_from_matrix(2, linear, move, &square));
+    /* A group's picture is content of the first element drawn in it. */
+    if (result == GSHSCENE_OK && item->kind == GSHSCENE_ITEM_GROUP_PUSH) {
+      result = mark_open(run, group_tag(run, item, count));
+    }
     if (result == GSHSCENE_OK) {
       gpdfw_text(content(run), "q\n");
       if (item->kind == GSHSCENE_ITEM_GROUP_PUSH &&
@@ -3696,6 +3847,9 @@ static GSHSCENE_Result fall_back(Gpdfw_Run * run, const GSHSCENE_Item * item,
         result = draw_form(run, run->form_count++);
       }
       gpdfw_text(content(run), "Q\n");
+      if (item->kind == GSHSCENE_ITEM_GROUP_PUSH) {
+        mark_close(run);
+      }
     }
   }
   if (result == GSHSCENE_OK) {
@@ -3763,6 +3917,20 @@ static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   if (disposition.entry_class == GSHSCENE_ENTRY_REFUSED) {
     skip_begin(run, item, count);
     return GSHSCENE_OK;
+  }
+  /* A sequence does not cross a change of clip or of group. */
+  if (item->kind == GSHSCENE_ITEM_CLIP_PUSH ||
+      item->kind == GSHSCENE_ITEM_CLIP_POP ||
+      item->kind == GSHSCENE_ITEM_GROUP_PUSH ||
+      item->kind == GSHSCENE_ITEM_GROUP_POP) {
+    mark_close(run);
+  }
+  else if (item->kind == GSHSCENE_ITEM_FILL ||
+      item->kind == GSHSCENE_ITEM_STROKE) {
+    result = mark_open(run, tag_of(run, item, count));
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
   }
   switch (item->kind) {
   case GSHSCENE_ITEM_FILL:
@@ -4370,6 +4538,7 @@ static GSHSCENE_Result finish_page(Gpdfw_Run * run) {
   if (run->frame_count != 1) {
     return GSHSCENE_ERR_INTERNAL;
   }
+  mark_close(run);
   Gpdfw_Frame * page = top(run);
   if (page->content.failed != GSHSCENE_OK) {
     return page->content.failed;
@@ -4410,8 +4579,18 @@ static GSHSCENE_Result finish_page(Gpdfw_Run * run) {
     result = resources(run, page, &used);
   }
   if (result == GSHSCENE_OK) {
-    result = gpdfw_add_page(run->document, width, height, whole.data,
-        whole.length, used, run->transparency != 0);
+    const int64_t parents = page->marks.count
+        ? (int64_t)gpdfw_structure_streams(run->document)
+        : -1;
+    if (parents >= 0) {
+      const GPDF_Ref none = {0, 0};
+      result = gpdfw_structure_take(
+          run->document, &page->marks, run->document->page_count, none);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_add_page(run->document, width, height, whole.data,
+          whole.length, used, run->transparency != 0, parents);
+    }
   }
   gpdfw_free(&whole);
   if (result != GSHSCENE_OK || run->sink->config.document) {
