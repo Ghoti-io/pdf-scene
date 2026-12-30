@@ -30,8 +30,8 @@
  * at the origin.  Paths, strokes, fills and clips in solid colors, groups with
  * their opacity and blend mode, and pictures placed more than once (written as
  * form XObjects) are written as PDF operators.  A stroke PDF cannot state is
- * written as the filled outline of the same region.  Conic arcs become cubics
- * within the tolerance.
+ * written as the filled outline of the same region.  Conic and elliptical arcs become cubics
+ * within the tolerance, and are reported as approximated.
  *
  * Linear and radial gradients are written as shadings, repeated and reflected
  * ends by copying the color line and translucent stops as soft masks, meshes as

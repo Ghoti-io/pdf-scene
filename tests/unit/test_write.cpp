@@ -1089,6 +1089,57 @@ TEST(Write, AnUncoloredPatternIsItsTintWhereItsTileMarks) {
   EXPECT_LT(reread(s), 100);
 }
 
+/* How many items a list's writing reports as curves made cubics. */
+size_t conics(const GSHSCENE_List * list) {
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+  GSHSCENE_Report * report = nullptr;
+  EXPECT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, list, WIDTH, HEIGHT, 0, report),
+      GPDFSCENE_OK);
+  size_t found = 0;
+  for (size_t i = 0; i < gshscene_report_count(report); i++) {
+    GSHSCENE_Report_Entry entry = {};
+    EXPECT_EQ(gshscene_report_entry(report, i, &entry), GSHSCENE_OK);
+    if (entry.reason == GSHSCENE_REASON_CURVE_AS_CUBIC) {
+      EXPECT_EQ(entry.entry_class, GSHSCENE_ENTRY_APPROXIMATED);
+      found++;
+    }
+  }
+  gshscene_report_destroy(report);
+  gpdfscene_writer_destroy(writer);
+  return found;
+}
+
+TEST(Write, AConicWrittenAsCubicsIsReported) {
+  Scene s;
+  const auto conic = [](GSHGEOM_Path * p) {
+    const double w[3] = {1, 0.5, 1};
+    gshgeom_path_move_to(p, P(4, 4));
+    gshgeom_path_rational_quadratic_to(p, P(30, 4), P(30, 30), w);
+  };
+  const auto cubic = [](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(4, 4));
+    gshgeom_path_cubic_to(p, P(20, 4), P(30, 10), P(30, 30));
+  };
+  /* Three items with a conic, filled, stroked and clipping to it, and two
+   * without. */
+  s.fill(s.path(conic), rgba(1, 0, 0));
+  s.stroke(s.path(conic),
+      s.style([](GSHSCENE_Stroke_Style & st) { st.width = 2; }),
+      rgba(0, 1, 0));
+  s.clip(s.path(conic));
+  s.fill(s.path(cubic), rgba(0, 0, 1));
+  s.unclip();
+  s.stroke(s.path(cubic),
+      s.style([](GSHSCENE_Stroke_Style & st) { st.width = 2; }),
+      rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_EQ(conics(s.list), 3u);
+}
+
 TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
   Scene s;
   s.stroke(s.path([](GSHGEOM_Path * p) {

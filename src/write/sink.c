@@ -2524,6 +2524,24 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
     const GSHSCENE_Paint * paint, const GSHGEOM_Map * map, double alpha[4],
     Shade * out);
 
+/* PDF has lines and cubics only: say so of a path with a conic or an
+ * elliptical arc, which was written as cubics within the tolerance. */
+static GSHSCENE_Result report_curves(Gpdfw_Run * run,
+    const GSHGEOM_Path * path, const size_t * chain, size_t count) {
+  const size_t elements = path ? gshgeom_path_element_count(path) : 0;
+  for (size_t i = 0; i < elements; i++) {
+    GSHGEOM_Element element;
+    if (gshgeom_path_element(path, i, &element) == GSHGEOM_OK &&
+        (element.verb == GSHGEOM_VERB_RATIONAL_QUADRATIC ||
+            element.verb == GSHGEOM_VERB_RATIONAL_CUBIC ||
+            element.verb == GSHGEOM_VERB_ARC)) {
+      return gshscene_job_report(run->job, GSHSCENE_ENTRY_APPROXIMATED,
+          GSHSCENE_REASON_CURVE_AS_CUBIC, chain, count);
+    }
+  }
+  return GSHSCENE_OK;
+}
+
 static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count) {
   if (gshscene_paint_notice(
@@ -2597,6 +2615,9 @@ static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     result = fill_path(run, path, &map, item->fill_rule, rgba,
         shaded ? &shade : NULL, &map);
   }
+  if (result == GSHSCENE_OK) {
+    result = report_curves(run, path, chain, count);
+  }
   gshgeom_path_destroy(owned);
   if (result == GSHSCENE_ERR_REFUSED || result == GSHSCENE_ERR_LIMIT) {
     return refuse_here(run, item, chain, count,
@@ -2624,6 +2645,9 @@ static GSHSCENE_Result clip_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     }
     gpdfw_text(content(run),
         item->fill_rule == GSHGEOM_FILL_EVEN_ODD ? "W* n\n" : "W n\n");
+  }
+  if (result == GSHSCENE_OK) {
+    result = report_curves(run, path, chain, count);
   }
   gshgeom_path_destroy(owned);
   if (result == GSHSCENE_ERR_REFUSED || result == GSHSCENE_ERR_LIMIT) {
@@ -2982,6 +3006,9 @@ static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
         ? stroke_outline(run, item, path, &map, rgba,
               shaded ? &shade : NULL, count)
         : stroke_native(run, &style, path, &map, rgba);
+  }
+  if (result == GSHSCENE_OK) {
+    result = report_curves(run, path, chain, count);
   }
   gshgeom_path_destroy(owned);
   if (result == GSHSCENE_ERR_REFUSED || result == GSHSCENE_ERR_LIMIT) {

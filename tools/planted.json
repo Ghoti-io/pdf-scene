@@ -2419,5 +2419,14 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "write-conic-unreported",
+    "file": "write/sink.c",
+    "find": "            element.verb == GSHGEOM_VERB_ARC)) {",
+    "replace": "            element.verb == GSHGEOM_VERB_ARC) && !count) {",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]

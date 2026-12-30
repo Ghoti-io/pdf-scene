@@ -93,9 +93,8 @@ approximated as every sink does, and it includes nothing of the reading half
   one matrix that turns that into PDF's points, y up. Coordinates are written
   through their maps, to six decimals.
 - Lines, cubics and closes are written as they are. Quadratics become cubics
-  exactly; conic arcs and elliptical arcs become cubics within the tolerance.
-  The report does not mark these, because the display list's contract has no
-  reason code for it.
+  exactly; conic arcs and elliptical arcs become cubics within the tolerance,
+  and the report marks each fill, stroke or clip with one as approximated.
 - A stroke is written with PDF's own stroke operators when PDF can state it:
   miter, round and bevel joins, the three caps, dashes, a width in local or
   device units. Anything else (other joins, inside and outside alignment,
