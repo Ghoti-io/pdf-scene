@@ -2153,7 +2153,7 @@
   {
     "id": "write-mesh-line-offsets-lost",
     "file": "write/sink.c",
-    "find": ": i == count - 1         ? 1\n                                   : mesh.stops[stop].offset;",
+    "find": ": i == count - 1         ? 1\n                                   : mesh->stops[stop].offset;",
     "replace": ": i == count - 1         ? 1\n                                   : (double)i / (double)(count - 1);",
     "tests": [
       "testWrite"
@@ -2270,8 +2270,8 @@
   {
     "id": "write-mesh-mask-dropped",
     "file": "write/sink.c",
-    "find": "    run->shadings[out->index].soft = soft;\n    out->soft = soft;\n  }\n  return result;\n}\n\nstatic bool repeats",
-    "replace": "    out->soft = NULL;\n  }\n  return result;\n}\n\nstatic bool repeats",
+    "find": "    run->shadings[out->index].soft = soft;\n    out->soft = soft;\n  }\n  return result;\n}\n\n/* The shading of a mesh paint",
+    "replace": "    out->soft = NULL;\n  }\n  return result;\n}\n\n/* The shading of a mesh paint",
     "tests": [
       "testWrite"
     ]
@@ -2306,8 +2306,71 @@
   {
     "id": "write-mesh-premultiplied-blended",
     "file": "write/sink.c",
-    "find": "  if (result == GSHSCENE_OK && mesh.premultiplied && lowest < highest) {",
-    "replace": "  if (result == GSHSCENE_OK && mesh.premultiplied && lowest > highest) {",
+    "find": "  if (result == GSHSCENE_OK && mesh->premultiplied && lowest < highest) {",
+    "replace": "  if (result == GSHSCENE_OK && mesh->premultiplied && lowest > highest) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-sweep-center-ignored",
+    "file": "write/sink.c",
+    "find": "at[2 * v + k] = center + patch[v];",
+    "replace": "at[2 * v + k] = patch[v];",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-sweep-colors-swapped",
+    "file": "write/sink.c",
+    "find": "      memcpy(&c[8], cb, sizeof cb);",
+    "replace": "      memcpy(&c[8], ca, sizeof ca);",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-sweep-reflect-as-repeat",
+    "file": "write/sink.c",
+    "find": "      sign = turned ? -1 : 1;\n      add = turned ? 2 * first + (k + 1) * period : -k * period;",
+    "replace": "      sign = turned ? 1 : 1;\n      add = -k * period;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-sweep-none-painted",
+    "file": "write/sink.c",
+    "find": "    if (mode == GSHSCENE_EXTEND_NONE) {\n      return false;\n    }\n    if (n > 1 && period > 0 && repeats(mode)) {",
+    "replace": "    if (n > 1 && period > 0 && repeats(mode)) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-sweep-reused-too-small",
+    "file": "write/sink.c",
+    "find": "        run->shadings[i].to >= radius) {",
+    "replace": "        run->shadings[i].to >= 0) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-mask-box-out-of-reach",
+    "file": "write/sink.c",
+    "find": "#define FAR 4.0e6",
+    "replace": "#define FAR 1.0e7",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "render-form-box-unclamped",
+    "file": "render/render.c",
+    "find": "    box[k] = box[k] > 4e6 ? 4e6 : box[k] < -4e6 ? -4e6 : box[k];",
+    "replace": "    box[k] = box[k];",
     "tests": [
       "testWrite"
     ]

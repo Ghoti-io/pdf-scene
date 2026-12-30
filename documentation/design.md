@@ -151,6 +151,12 @@ place, with the backdrop and an exponential or sampled transfer. A mask acting o
 shape, another luminance than PDF's, a stitched transfer and a picture holding
 something unwritten refuse the group.
 
+A sweep gradient is written as Coons patches, each a wedge no wider than a
+twelfth of a turn whose straight sides carry the color of their angle, cut
+where the color line has a stop, repeats or ends. Across a patch the color
+runs evenly with the arc, which is a cubic and so within a small part of the
+angle. An end that draws nothing has no patch.
+
 A mesh paint is written as a type 4, 6 or 7 shading, each element whole, with
 a color at each corner or a function for its color line. Alphas below one are
 the same mesh in gray, set as a soft mask. Alphas that differ and are to be

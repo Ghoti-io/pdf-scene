@@ -37,7 +37,9 @@
  * ends by copying the color line and translucent stops as soft masks, meshes as
  * shadings, their alphas as soft masks, image paints as images where the
  * outline stays on the image, patterns that repeat both ways as tiling
- * patterns, and soft masks in the graphics state.  Other gradients, image
+ * patterns, and soft masks in the graphics state.  Sweep gradients, which PDF
+ * has no shading for, are written as patch meshes, a wedge to a patch.  Other
+ * gradients, image
  * paints, patterns and masks, hatches and filters are refused, and the render's
  * report says so.
  *

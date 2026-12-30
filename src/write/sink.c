@@ -31,6 +31,7 @@
 
 #include "internal.h"
 #include <math.h>
+#include <stdlib.h>
 #include <ghoti.io/shape-scene/image_paint.h>
 #include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/mesh.h>
@@ -54,8 +55,9 @@
 
 #define NAME "pdf"
 
-/* A form's box: further than any page. */
-#define FAR 1.0e7
+/* A form's box: further than any page, and within what a rasterizer's
+ * coordinates reach. */
+#define FAR 4.0e6
 
 /* A graphics state parameter dictionary the page uses. */
 typedef struct {
@@ -969,6 +971,10 @@ static bool shading_kept(Gpdfw_Run * run, const GSHSCENE_Resource * paint,
   return false;
 }
 
+static bool repeats(uint32_t extend) {
+  return extend == GSHSCENE_EXTEND_REPEAT || extend == GSHSCENE_EXTEND_REFLECT;
+}
+
 static bool in_srgb(const GSHSCENE_Color_Space * space) {
   return gshscene_color_space_is_target(space) ||
       (space->primaries == GCOL_PRIMARIES_SRGB &&
@@ -1038,35 +1044,25 @@ static GSHSCENE_Result mesh_stream(Gpdfw_Run * run, uint32_t kind,
   return result;
 }
 
-/* The shading of a mesh paint: its elements, each whole, as a type 4, 6 or 7
- * shading.  ::GSHSCENE_ERR_REFUSED for colors interpolated elsewhere than in
- * sRGB, alphas that differ and are interpolated premultiplied, a color line or
- * a parameter outside [0, 1], and a mesh with no element. */
-static GSHSCENE_Result mesh_shading_of(
-    Gpdfw_Run * run, const GSHSCENE_Paint * paint, Shade * out) {
-  GSHSCENE_Mesh mesh;
-  if (gshscene_resource_mesh(paint->resource, &mesh) != GSHSCENE_OK ||
-      !in_srgb(&mesh.space) || !mesh.element_count) {
-    return GSHSCENE_ERR_REFUSED;
-  }
-  out->map = mesh.map;
+/* A mesh as a type 4, 6 or 7 shading, kept for `resource`.  Its corner colors
+ * are `given`, four numbers each, or where that is NULL the mesh's own. */
+static GSHSCENE_Result mesh_write(Gpdfw_Run * run,
+    const GSHSCENE_Resource * resource, const GSHSCENE_Mesh * mesh,
+    const double * given, Shade * out) {
   GSHSCENE_Result result = GSHSCENE_OK;
-  if (shading_kept(run, paint->resource, out, &result)) {
-    return result;
-  }
   const GPDF_Allocator * a = &run->sink->allocator;
-  const size_t points = gshscene_mesh_points(mesh.kind);
-  const size_t corners = gshscene_mesh_corners(mesh.kind);
-  const bool line = mesh.stop_count != 0;
-  if (line && functions_of(mesh.stop_count + 2) > MOST_FUNCTIONS) {
+  const size_t points = gshscene_mesh_points(mesh->kind);
+  const size_t corners = gshscene_mesh_corners(mesh->kind);
+  const bool line = mesh->stop_count != 0;
+  if (line && functions_of(mesh->stop_count + 2) > MOST_FUNCTIONS) {
     return GSHSCENE_ERR_REFUSED;
   }
   const size_t channels = line ? 1 : 3;
-  double low[2] = {mesh.points[0], mesh.points[1]};
-  double high[2] = {mesh.points[0], mesh.points[1]};
-  for (size_t i = 0; i < 2 * points * mesh.element_count; i++) {
+  double low[2] = {mesh->points[0], mesh->points[1]};
+  double high[2] = {mesh->points[0], mesh->points[1]};
+  for (size_t i = 0; i < 2 * points * mesh->element_count; i++) {
     const int axis_of = (int)(i & 1);
-    const double v = mesh.points[i];
+    const double v = mesh->points[i];
     low[axis_of] = v < low[axis_of] ? v : low[axis_of];
     high[axis_of] = v > high[axis_of] ? v : high[axis_of];
   }
@@ -1075,27 +1071,27 @@ static GSHSCENE_Result mesh_shading_of(
   }
 
   /* A triangle's three vertices each begin with a flag; a patch with one. */
-  const bool triangles = mesh.kind == GSHSCENE_MESH_TRIANGLES;
+  const bool triangles = mesh->kind == GSHSCENE_MESH_TRIANGLES;
   const size_t element = triangles
       ? corners * (1 + 8 + 2 * channels)
       : 1 + 8 * points + 2 * channels * corners;
   /* The colors' stream, and behind it the alphas', which is no longer. */
   unsigned char * data =
-      a->calloc_fn(a->ctx, mesh.element_count, 2 * element);
+      a->calloc_fn(a->ctx, mesh->element_count, 2 * element);
   if (!data) {
     return GSHSCENE_ERR_OOM;
   }
   unsigned char * at = data;
-  unsigned char * const masked = data + element * mesh.element_count;
+  unsigned char * const masked = data + element * mesh->element_count;
   unsigned char * mat = masked;
   double lowest = 1.0;
   double highest = 0.0;
-  for (size_t e = 0; result == GSHSCENE_OK && e < mesh.element_count; e++) {
+  for (size_t e = 0; result == GSHSCENE_OK && e < mesh->element_count; e++) {
     uint32_t shade[4][3];
     uint32_t alpha[4] = {0};
     for (size_t c = 0; result == GSHSCENE_OK && c < corners; c++) {
       if (line) {
-        const double t = mesh.params[e * corners + c];
+        const double t = mesh->params[e * corners + c];
         if (!(t >= 0 && t <= 1)) {
           result = GSHSCENE_ERR_REFUSED;
           break;
@@ -1104,7 +1100,12 @@ static GSHSCENE_Result mesh_shading_of(
       }
       else {
         double rgba[4];
-        result = paint_rgba(run, &mesh.colors[e * corners + c], rgba);
+        if (given) {
+          memcpy(rgba, &given[4 * (e * corners + c)], sizeof rgba);
+        }
+        else {
+          result = paint_rgba(run, &mesh->colors[e * corners + c], rgba);
+        }
         if (result == GSHSCENE_OK) {
           lowest = rgba[3] < lowest ? rgba[3] : lowest;
           highest = rgba[3] > highest ? rgba[3] : highest;
@@ -1124,7 +1125,7 @@ static GSHSCENE_Result mesh_shading_of(
         *at++ = 0;
       }
       for (int k = 0; k < 2; k++) {
-        const double v = mesh.points[2 * (e * points + i) + (size_t)k];
+        const double v = mesh->points[2 * (e * points + i) + (size_t)k];
         at = put(at,
             (uint64_t)((v - low[k]) / (high[k] - low[k]) * 4294967295.0 + 0.5),
             4);
@@ -1157,7 +1158,7 @@ static GSHSCENE_Result mesh_shading_of(
   const GPDF_Object * function = NULL;
   const GPDF_Object * alpha_function = NULL;
   if (result == GSHSCENE_OK && line) {
-    const size_t count = mesh.stop_count + 2;
+    const size_t count = mesh->stop_count + 2;
     offsets = a->malloc_fn(a->ctx, 5 * count * sizeof *offsets);
     if (!offsets) {
       result = GSHSCENE_ERR_OOM;
@@ -1166,13 +1167,13 @@ static GSHSCENE_Result mesh_shading_of(
     double * alphas = offsets ? colors + 3 * count : NULL;
     for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
       const size_t stop = i == 0 ? 0
-          : i == count - 1       ? mesh.stop_count - 1
+          : i == count - 1       ? mesh->stop_count - 1
                                  : i - 1;
       double rgba[4];
-      result = paint_rgba(run, &mesh.stops[stop].color, rgba);
+      result = paint_rgba(run, &mesh->stops[stop].color, rgba);
       const double offset = i == 0 ? 0
           : i == count - 1         ? 1
-                                   : mesh.stops[stop].offset;
+                                   : mesh->stops[stop].offset;
       if (result == GSHSCENE_OK && !(offset >= 0 && offset <= 1)) {
         result = GSHSCENE_ERR_REFUSED;
       }
@@ -1193,12 +1194,12 @@ static GSHSCENE_Result mesh_shading_of(
   }
   const bool translucent = lowest < 1.0;
   /* A shading blends colors as they are, not weighted by their alphas. */
-  if (result == GSHSCENE_OK && mesh.premultiplied && lowest < highest) {
+  if (result == GSHSCENE_OK && mesh->premultiplied && lowest < highest) {
     result = GSHSCENE_ERR_REFUSED;
   }
   const GPDF_Object * stream = NULL;
   if (result == GSHSCENE_OK) {
-    result = mesh_stream(run, mesh.kind, data, (size_t)(at - data), low, high,
+    result = mesh_stream(run, mesh->kind, data, (size_t)(at - data), low, high,
         channels, "DeviceRGB", line, function, &stream);
   }
   /* The alphas are the same mesh in gray, set as a soft mask.  With a color
@@ -1207,9 +1208,9 @@ static GSHSCENE_Result mesh_shading_of(
   if (result == GSHSCENE_OK && translucent) {
     const GPDF_Object * gray = NULL;
     result = line
-        ? mesh_stream(run, mesh.kind, data, (size_t)(at - data), low, high, 1,
+        ? mesh_stream(run, mesh->kind, data, (size_t)(at - data), low, high, 1,
               "DeviceGray", true, alpha_function, &gray)
-        : mesh_stream(run, mesh.kind, masked, (size_t)(mat - masked), low,
+        : mesh_stream(run, mesh->kind, masked, (size_t)(mat - masked), low,
               high, 1, "DeviceGray", false, NULL, &gray);
     if (result == GSHSCENE_OK) {
       result = shading_mask(run, gray, &soft);
@@ -1222,7 +1223,7 @@ static GSHSCENE_Result mesh_shading_of(
   if (result != GSHSCENE_OK) {
     return result;
   }
-  result = keep_shading(run, paint->resource, stream, out);
+  result = keep_shading(run, resource, stream, out);
   if (result == GSHSCENE_OK) {
     run->shadings[out->index].soft = soft;
     out->soft = soft;
@@ -1230,8 +1231,302 @@ static GSHSCENE_Result mesh_shading_of(
   return result;
 }
 
-static bool repeats(uint32_t extend) {
-  return extend == GSHSCENE_EXTEND_REPEAT || extend == GSHSCENE_EXTEND_REFLECT;
+/* The shading of a mesh paint: its elements, each whole, as a type 4, 6 or 7
+ * shading.  ::GSHSCENE_ERR_REFUSED for colors interpolated elsewhere than in
+ * sRGB, alphas that differ and are interpolated premultiplied, a color line or
+ * a parameter outside [0, 1], and a mesh with no element. */
+static GSHSCENE_Result mesh_shading_of(
+    Gpdfw_Run * run, const GSHSCENE_Paint * paint, Shade * out) {
+  GSHSCENE_Mesh mesh;
+  if (gshscene_resource_mesh(paint->resource, &mesh) != GSHSCENE_OK ||
+      !in_srgb(&mesh.space) || !mesh.element_count) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  out->map = mesh.map;
+  GSHSCENE_Result result = GSHSCENE_OK;
+  if (shading_kept(run, paint->resource, out, &result)) {
+    return result;
+  }
+  return mesh_write(run, paint->resource, &mesh, NULL, out);
+}
+
+/* A sweep gradient's color line, in straight sRGB. */
+typedef struct Sweep_Line {
+  const double * offsets;
+  const double * rgba; /* Four to a stop. */
+  size_t count;
+  uint32_t start;
+  uint32_t end;
+} Sweep_Line;
+
+/* The colors at `ta` and `tb` of the stretch of the line that `middle` is in,
+ * over which the color runs evenly.  False where nothing is drawn. */
+static bool sweep_stretch(const Sweep_Line * line, double middle, double ta,
+    double tb, double * ca, double * cb) {
+  const size_t n = line->count;
+  const double first = line->offsets[0];
+  const double last = line->offsets[n - 1];
+  const double period = last - first;
+  const bool below = middle < first;
+  const bool outside = below || middle > last;
+  double sign = 1, add = 0;
+  if (n > 1 && !(period > 0) &&
+      (repeats(line->start) || repeats(line->end))) {
+    return false;
+  }
+  if (outside) {
+    const uint32_t mode = below ? line->start : line->end;
+    if (mode == GSHSCENE_EXTEND_NONE) {
+      return false;
+    }
+    if (n > 1 && period > 0 && repeats(mode)) {
+      const double k = gmath_floor((middle - first) / period);
+      const bool turned = mode == GSHSCENE_EXTEND_REFLECT &&
+          k - 2 * gmath_floor(k / 2) != 0;
+      sign = turned ? -1 : 1;
+      add = turned ? 2 * first + (k + 1) * period : -k * period;
+    }
+    else {
+      /* The end's color: at the first offset, that of the last stop there. */
+      size_t i = below ? 0 : n - 1;
+      while (below && i + 1 < n && line->offsets[i + 1] == first &&
+          period > 0) {
+        i++;
+      }
+      memcpy(ca, &line->rgba[4 * i], 4 * sizeof *ca);
+      memcpy(cb, &line->rgba[4 * i], 4 * sizeof *cb);
+      return true;
+    }
+  }
+  const double u = sign * middle + add;
+  size_t i = 0;
+  while (i + 2 < n && line->offsets[i + 1] <= u) {
+    i++;
+  }
+  const size_t j = n > 1 ? i + 1 : i;
+  const double width = line->offsets[j] - line->offsets[i];
+  for (int end = 0; end < 2; end++) {
+    double part = width > 0
+        ? (sign * (end ? tb : ta) + add - line->offsets[i]) / width
+        : 0;
+    part = part < 0 ? 0 : part > 1 ? 1 : part;
+    double * out = end ? cb : ca;
+    for (int k = 0; k < 4; k++) {
+      out[k] = line->rgba[4 * i + k] +
+          part * (line->rgba[4 * j + k] - line->rgba[4 * i + k]);
+    }
+  }
+  return true;
+}
+
+static int ascending(const void * a, const void * b) {
+  const double x = *(const double *)a, y = *(const double *)b;
+  return (x > y) - (x < y);
+}
+
+/* How far from `center`, in gradient space, anything within `margin` of the
+ * path can be.  False when that cannot be said. */
+static bool sweep_radius(const GSHSCENE_Gradient * gradient,
+    const GSHGEOM_Path * path, double margin, double * out) {
+  const GSHGEOM_Map * map = &gradient->map;
+  const double determinant =
+      map->m[0][0] * map->m[1][1] - map->m[0][1] * map->m[1][0];
+  GSHGEOM_Bounds bounds;
+  if (!path || margin < 0 || determinant == 0 ||
+      gshgeom_path_bounds(path, &bounds) != GSHGEOM_OK) {
+    return false;
+  }
+  double far = 0;
+  for (int corner = 0; corner < 4; corner++) {
+    const double px =
+        (corner & 1 ? bounds.max.x + margin : bounds.min.x - margin) -
+        map->t[0];
+    const double py =
+        (corner & 2 ? bounds.max.y + margin : bounds.min.y - margin) -
+        map->t[1];
+    const double x = (map->m[1][1] * px - map->m[0][1] * py) / determinant -
+        gradient->center[0];
+    const double y = (map->m[0][0] * py - map->m[1][0] * px) / determinant -
+        gradient->center[1];
+    const double distance = gmath_sqrt(x * x + y * y);
+    far = distance > far ? distance : far;
+  }
+  /* Past the farthest corner, so that the arcs do not fall short of it. */
+  *out = far > 0 ? far * 1.05 : 1;
+  return isfinite(*out);
+}
+
+/* The most patches a sweep is written as. */
+#define MOST_PATCHES 4096
+
+/* PDF has no sweep.  One is written as Coons patches, a wedge each, no wider
+ * than a twelfth of a turn, whose two straight sides carry the color of their
+ * angle: across a patch the color runs evenly with the arc. */
+static GSHSCENE_Result sweep_shading_of(Gpdfw_Run * run,
+    const GSHSCENE_Paint * paint, const GSHSCENE_Gradient * gradient,
+    const GSHGEOM_Path * path, double margin, Shade * out) {
+  const size_t count = gradient->stop_count;
+  double radius = 0;
+  if (!in_srgb(&gradient->space) || !count || count > MOST_PATCHES ||
+      !sweep_radius(gradient, path, margin, &radius)) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  out->map = gradient->map;
+  for (size_t i = 0; i < run->shading_count; i++) {
+    if (run->shadings[i].paint == paint->resource &&
+        run->shadings[i].to >= radius) {
+      out->index = (uint32_t)i;
+      out->soft = run->shadings[i].soft;
+      return set_add(run, &top(run)->shadings, out->index);
+    }
+  }
+  const double turn = gradient->angle_unit == GSHGEOM_ANGLE_DEGREES ? 360
+      : gradient->angle_unit == GSHGEOM_ANGLE_GRADIANS            ? 400
+      : gradient->angle_unit == GSHGEOM_ANGLE_TURNS
+      ? 1
+      : 6.283185307179586;
+  const double a0 = gradient->a0 / turn;
+  const double sweep = gradient->a1 / turn - a0;
+  const double first = gradient->stops[0].offset;
+  const double period = gradient->stops[count - 1].offset - first;
+  /* The whole lengths of the line that a turn passes through. */
+  double from = 0, to = 0;
+  if (period > 0 && sweep != 0 &&
+      (repeats(gradient->extend_start) || repeats(gradient->extend_end))) {
+    const double t0 = (-a0 / sweep - first) / period;
+    const double t1 = ((1 - a0) / sweep - first) / period;
+    from = gmath_floor(t0 < t1 ? t0 : t1);
+    to = gmath_floor(t0 < t1 ? t1 : t0);
+  }
+  if (!((to - from + 1) * (double)count <= MOST_PATCHES)) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const size_t lengths = (size_t)(to - from) + 1;
+
+  const GPDF_Allocator * a = &run->sink->allocator;
+  const size_t cuts_most = 2 * lengths * count + 3;
+  /* Each cut begins a patch, and a turn needs twelve more at most. */
+  const size_t patches_most = cuts_most + 12;
+  double * memory = a->malloc_fn(a->ctx,
+      (5 * count + cuts_most + 40 * patches_most) * sizeof *memory);
+  if (!memory) {
+    return GSHSCENE_ERR_OOM;
+  }
+  double * offsets = memory;
+  double * rgba = offsets + count;
+  double * cuts = rgba + 4 * count;
+  double * points = cuts + cuts_most;
+  double * colors = points + 24 * patches_most;
+  GSHSCENE_Result result = GSHSCENE_OK;
+  bool even = true;
+  for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
+    offsets[i] = gradient->stops[i].offset;
+    result = paint_rgba(run, &gradient->stops[i].color, &rgba[4 * i]);
+    even = even && rgba[4 * i + 3] == rgba[3];
+  }
+  if (result == GSHSCENE_OK && gradient->premultiplied && !even) {
+    result = GSHSCENE_ERR_REFUSED;
+  }
+
+  /* The angles, in turns, at which the color stops running evenly. */
+  size_t cut_count = 0;
+  cuts[cut_count++] = 0;
+  cuts[cut_count++] = 1;
+  if (sweep == 0) {
+    if (a0 > 0 && a0 < 1) {
+      cuts[cut_count++] = a0;
+    }
+  }
+  else {
+    for (size_t k = 0; k < lengths; k++) {
+      for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
+        const double along = (from + (double)k) * period;
+        const double both[2] = {
+            offsets[i] + along, first + period - (offsets[i] - first) + along};
+        for (int way = 0; way < 2; way++) {
+          const double angle = a0 + both[way] * sweep;
+          if (angle > 0 && angle < 1) {
+            cuts[cut_count++] = angle;
+          }
+        }
+      }
+    }
+  }
+  qsort(cuts, cut_count, sizeof *cuts, ascending);
+
+  const Sweep_Line line = {
+      offsets, rgba, count, gradient->extend_start, gradient->extend_end};
+  size_t patches = 0;
+  for (size_t i = 0; result == GSHSCENE_OK && i + 1 < cut_count; i++) {
+    const double begin = cuts[i];
+    const double wide = cuts[i + 1] - begin;
+    if (!(wide > 1e-12)) {
+      continue;
+    }
+    const size_t parts = (size_t)gmath_ceil(wide * 12);
+    for (size_t p = 0; p < parts; p++) {
+      const double angle[2] = {begin + wide * (double)p / (double)parts,
+          begin + wide * (double)(p + 1) / (double)parts};
+      const double middle = (angle[0] + angle[1]) / 2;
+      /* With no sweep, all before the angle is below the line and all from
+       * it is above.  (The list holds no such gradient with a repeating end,
+       * which draws nothing.) */
+      const double none =
+          middle < a0 ? first - 1 : first + period + 1;
+      const double t = sweep == 0 ? none : (middle - a0) / sweep;
+      const double ta = sweep == 0 ? none : (angle[0] - a0) / sweep;
+      const double tb = sweep == 0 ? none : (angle[1] - a0) / sweep;
+      double ca[4], cb[4];
+      if (!sweep_stretch(&line, t, ta, tb, ca, cb)) {
+        continue;
+      }
+      double * c = &colors[16 * patches];
+      memcpy(&c[0], ca, sizeof ca);
+      memcpy(&c[4], ca, sizeof ca);
+      memcpy(&c[8], cb, sizeof cb);
+      memcpy(&c[12], cb, sizeof cb);
+      /* The center, out along the first side, round the arc, and back. */
+      const double whole = 6.283185307179586;
+      const double arm =
+          4.0 / 3.0 * gmath_tan((angle[1] - angle[0]) * whole / 4);
+      double end[2][2], along[2][2];
+      for (int side = 0; side < 2; side++) {
+        const double cosine = gmath_cos(angle[side] * whole);
+        const double sine = gmath_sin(angle[side] * whole);
+        end[side][0] = radius * cosine;
+        end[side][1] = radius * sine;
+        along[side][0] = -radius * sine * arm;
+        along[side][1] = radius * cosine * arm;
+      }
+      double * at = &points[24 * patches];
+      for (int k = 0; k < 2; k++) {
+        const double center = gradient->center[k];
+        const double patch[12] = {0, end[0][k] / 3, 2 * end[0][k] / 3,
+            end[0][k], end[0][k] + along[0][k], end[1][k] - along[1][k],
+            end[1][k], 2 * end[1][k] / 3, end[1][k] / 3, 0, 0, 0};
+        for (int v = 0; v < 12; v++) {
+          at[2 * v + k] = center + patch[v];
+        }
+      }
+      patches++;
+    }
+  }
+  if (result == GSHSCENE_OK && !patches) {
+    result = GSHSCENE_ERR_REFUSED;
+  }
+  if (result == GSHSCENE_OK) {
+    GSHSCENE_Mesh mesh = {0};
+    mesh.kind = GSHSCENE_MESH_COONS;
+    mesh.element_count = patches;
+    mesh.points = points;
+    mesh.premultiplied = gradient->premultiplied;
+    result = mesh_write(run, paint->resource, &mesh, colors, out);
+    if (result == GSHSCENE_OK) {
+      run->shadings[out->index].to = radius;
+    }
+  }
+  a->free_fn(a->ctx, memory);
+  return result;
 }
 
 /* Widen `from` and `to` until the gradient's line covers everything within
@@ -1516,7 +1811,7 @@ static bool square_on(GSHSCENE_Gradient * gradient) {
 
 /* The shading of a gradient paint over what is within `margin` of `path`; a
  * negative margin is one not known.  ::GSHSCENE_ERR_REFUSED for one a shading
- * does not say: a sweep, colors interpolated elsewhere
+ * does not say: colors interpolated elsewhere
  * than in sRGB, stops of different alphas interpolated premultiplied, a line
  * of no length, ends that repeat past reach(), and more stops and copies than a
  * reader takes.  Stops that show through
@@ -1530,6 +1825,9 @@ static GSHSCENE_Result shading_of(Gpdfw_Run * run,
   GSHSCENE_Gradient gradient;
   if (gshscene_resource_gradient(paint->resource, &gradient) != GSHSCENE_OK) {
     return GSHSCENE_ERR_REFUSED;
+  }
+  if (gradient.kind == GSHSCENE_GRADIENT_SWEEP) {
+    return sweep_shading_of(run, paint, &gradient, path, margin, out);
   }
   const bool radial = gradient.kind == GSHSCENE_GRADIENT_RADIAL;
   const bool srgb = gradient.space.primaries == GCOL_PRIMARIES_SRGB &&
@@ -2429,7 +2727,7 @@ static GSHSCENE_Result stroke_outline(Gpdfw_Run * run,
   if (result == GSHSCENE_OK && clipped) {
     gpdfw_text(content(run), "q\n");
     if (complement) {
-      gpdfw_text(content(run), "-10000000 -10000000 20000000 20000000 re\n");
+      gpdfw_text(content(run), "-4000000 -4000000 8000000 8000000 re\n");
     }
     result = write_path(run, clip, &identity, 0, NULL);
     gpdfw_text(content(run),
@@ -3343,7 +3641,8 @@ static GSHSCENE_Result op_caps(void * impl, const GSHSCENE_Target * target,
       GSHSCENE_MASK_NATIVE_TRANSFER_EXPONENTIAL |
       GSHSCENE_MASK_NATIVE_TRANSFER_TABLE | GSHSCENE_MASK_NATIVE_COEFF_LUM;
   out->gradient_kinds = (UINT32_C(1) << GSHSCENE_GRADIENT_LINEAR) |
-      (UINT32_C(1) << GSHSCENE_GRADIENT_RADIAL);
+      (UINT32_C(1) << GSHSCENE_GRADIENT_RADIAL) |
+      (UINT32_C(1) << GSHSCENE_GRADIENT_SWEEP);
   out->gradient_extends = (UINT32_C(1) << GSHSCENE_EXTEND_PAD) |
       (UINT32_C(1) << GSHSCENE_EXTEND_REPEAT) |
       (UINT32_C(1) << GSHSCENE_EXTEND_REFLECT) |

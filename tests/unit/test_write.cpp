@@ -792,6 +792,83 @@ TEST(Write, SlantedIsolinesMoveTheEndOfTheLine) {
   dump("slanted", pdf, draw(s.list));
 }
 
+GSHSCENE_Gradient sweeping(double x, double y, double a0, double a1,
+    uint32_t mode = GSHSCENE_EXTEND_PAD,
+    uint32_t unit = GSHGEOM_ANGLE_DEGREES) {
+  GSHSCENE_Gradient g = {};
+  g.kind = GSHSCENE_GRADIENT_SWEEP;
+  g.center[0] = x;
+  g.center[1] = y;
+  g.a0 = a0;
+  g.a1 = a1;
+  g.angle_unit = unit;
+  g.map = identity();
+  g.extend_start = g.extend_end = mode;
+  return g;
+}
+
+TEST(Write, SweepsAreWrittenAsPatches) {
+  const std::vector<std::array<double, 4>> three = {
+      {0, 1, 0, 0}, {0.5, 0, 1, 0}, {0.5, 0, 0, 1}, {1, 1, 1, 0}};
+  Scene s;
+  /* A whole turn, part of one padded, one repeating, one reflecting
+   * backwards, and one with nothing past its ends. */
+  s.fill(s.box(1, 1, 14, 14), graded(s, sweeping(8, 8, 0, 360), three));
+  s.fill(s.box(17, 1, 14, 14), graded(s, sweeping(24, 8, 45, 270), three));
+  s.fill(s.box(33, 1, 14, 14),
+      graded(s,
+          sweeping(40, 8, 20, 120, GSHSCENE_EXTEND_REPEAT), three));
+  s.fill(s.box(1, 17, 14, 14),
+      graded(s,
+          sweeping(8, 24, 200, 100, GSHSCENE_EXTEND_REFLECT), three));
+  s.fill(s.box(17, 17, 14, 14),
+      graded(s, sweeping(24, 24, 45, 270, GSHSCENE_EXTEND_NONE), three));
+  /* No sweep: one color to the angle and the other from it. */
+  s.fill(s.box(33, 17, 14, 14), graded(s, sweeping(40, 24, 90, 90), three));
+  /* A center outside what is filled, in turns, and translucent. */
+  s.fill(s.box(1, 33, 30, 14),
+      graded(s,
+          sweeping(-4, 40, -0.1, 0.1, GSHSCENE_EXTEND_PAD,
+              GSHGEOM_ANGLE_TURNS),
+          {{0, 1, 0, 0}, {1, 0, 0, 1}}, 1.0, 0.5));
+  /* One paint over a little by its center, then over much farther from it:
+   * the second is past what was written for the first. */
+  const GSHSCENE_Paint reused =
+      graded(s, sweeping(32, 34, 0, 360), three);
+  s.fill(s.box(31, 33, 2, 2), reused);
+  s.fill(s.box(36, 33, 11, 14), reused);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  /* Each a mesh, and one a mask; the last paint twice. */
+  EXPECT_EQ(times(pdf, "/ShadingType 6"), 10u);
+  /* The edges of wedges and fills differ a little from one drawing to the
+   * other. */
+  const std::vector<uint8_t> drawn = draw(s.list);
+  const std::vector<uint8_t> read = read_back(pdf);
+  const int differs = unmatched(drawn, read) + unmatched(read, drawn);
+  EXPECT_LT(differs, 300);
+  dump("sweeps", pdf, draw(s.list));
+}
+
+TEST(Write, ASweepWithNothingToSayIsRefused) {
+  Scene s;
+  const std::vector<std::array<double, 4>> two = {
+      {0, 1, 0, 0}, {1, 0, 0, 1}};
+  /* No sweep and a repeating line draws nothing; a sweep so small that the
+   * line would be copied without end is not written. */
+  s.fill(s.box(1, 1, 8, 8),
+      graded(s, sweeping(4, 4, 90, 90, GSHSCENE_EXTEND_REPEAT), two));
+  s.fill(s.box(11, 1, 8, 8),
+      graded(s, sweeping(14, 4, 0, 0.001, GSHSCENE_EXTEND_REPEAT), two));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 0;
+  const string pdf = write(s.list, &refused);
+  EXPECT_FALSE(has(pdf, "/ShadingType"));
+  EXPECT_GE(refused, 1u);
+}
+
 TEST(Write, GradientsThatRepeatAreCopiedAcrossWhatTheyFill) {
   Scene s;
   const std::vector<std::array<double, 4>> three = {
@@ -1478,6 +1555,26 @@ TEST(Write, AMeshBlendedByAlphaOrNotAtAll) {
     write(s.list, &refused);
     EXPECT_EQ(refused, other == 0.5 ? 0u : 1u);
   }
+}
+
+TEST(Write, ASoftMaskWrittenIsOneReadBack) {
+  Scene s;
+  s.fill(s.box(1, 1, 30, 14),
+      graded(s, axis(1, 8, 31, 8), {{0, 1, 0, 0}, {1, 0, 0, 1}}, 1.0, 0.5));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  const std::vector<uint8_t> drawn = draw(s.list), read = read_back(pdf);
+  EXPECT_EQ(unmatched(drawn, read) + unmatched(read, drawn), 0);
+  /* A box as wide as any producer writes, which `sh` fills. */
+  const string big = "-4000000.0 -4000000.0 4000000.0 4000000.0";
+  ASSERT_TRUE(has(pdf, big));
+  string wider = pdf;
+  string other = "-90000000 -90000000 90000000 90000000";
+  other.resize(big.size(), ' ');
+  wider.replace(wider.find(big), big.size(), other);
+  EXPECT_EQ(unmatched(drawn, read_back(wider)), 0);
 }
 
 TEST(Write, WhatIsNotWrittenIsReported) {

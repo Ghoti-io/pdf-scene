@@ -3572,6 +3572,11 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
     }
   }
   form->resources = resources;
+  /* The box is clipped to and `sh` paints over it, so it must stay where a
+   * rasterizer's coordinates reach; no page comes near that. */
+  for (int k = 0; k < 4; k++) {
+    box[k] = box[k] > 4e6 ? 4e6 : box[k] < -4e6 ? -4e6 : box[k];
+  }
   memcpy(form->box, box, sizeof box);
   form->matrix = (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]};
   form->next = *bucket;
