@@ -431,9 +431,18 @@ states, drawn as paths so that no font is asked for.  A widget that has an
 appearance keeps it, unless the caller asks otherwise or the form says
 `NeedAppearances`; a button's states are always kept.  Text is written in
 `WinAnsiEncoding` where the font states that encoding and in ASCII otherwise,
-and what that lacks becomes `?` and is counted.  Composite fonts, push
-buttons, signatures and widgets written inline are left and counted.  Nothing
-is made yet for annotations other than widgets.
+and what that lacks becomes `?` and is counted.  A push button that has no
+appearance is given its caption; one that has keeps it, since it may be an
+icon.  Composite fonts, signatures and widgets written inline are left and
+counted.
+
+With the `markup` option, highlights, underlines, squiggles, strike-outs,
+squares, circles, lines, polygons, polylines and ink that state no appearance
+are given one from `C`, `IC`, `CA`, `BS`, `RD` and their points.  A
+quadrilateral's first two points are taken as its top edge, as readers write
+them, not as the specification orders them.  Of the line endings the two
+arrows are drawn; leader lines, the other endings and cloudy borders are not.
+Notes, free text and stamps are left.
 
 ## Testing
 

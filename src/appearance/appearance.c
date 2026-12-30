@@ -14,6 +14,7 @@
 #include <ghoti.io/pdf/content.h>
 #include <ghoti.io/pdf/edit.h>
 #include <ghoti.io/pdf/form.h>
+#include <ghoti.io/math/math.h>
 #include <ghoti.io/shape-scene/resource.h>
 
 #include <stdio.h>
@@ -995,6 +996,330 @@ static GPDFSCENE_Result make_widget(Maker * maker, const GPDF_Field * field,
   return result;
 }
 
+/* ---- Markup annotations (12.5.6) --------------------------------------- */
+
+/* A point in the form's space: the rectangle's lower left at the origin. */
+typedef struct {
+  double x, y;
+} Point;
+
+static void op(Buffer * out, Point p, const char * operator_name) {
+  num(out, p.x);
+  num(out, p.y);
+  add(out, operator_name);
+}
+
+static void set_color(Buffer * out, const double * value, unsigned count,
+    bool stroke) {
+  for (unsigned i = 0; i < count; i++) {
+    num(out, value[i]);
+  }
+  add(out,
+      count == 1       ? (stroke ? "G\n" : "g\n")
+          : count == 3 ? (stroke ? "RG\n" : "rg\n")
+                       : (stroke ? "K\n" : "k\n"));
+}
+
+/* `from` moved `length` toward `to`. */
+static Point toward(Point from, Point to, double length) {
+  const double dx = to.x - from.x, dy = to.y - from.y;
+  const double far = gmath_sqrt(dx * dx + dy * dy);
+  return far > 0 ? (Point){from.x + dx / far * length,
+                       from.y + dy / far * length}
+                 : from;
+}
+
+/* The four points of a quadrilateral, in order about its middle: files write
+ * them in two orders. */
+static void outline(Buffer * out, const Point p[4]) {
+  const Point middle = {(p[0].x + p[1].x + p[2].x + p[3].x) / 4,
+      (p[0].y + p[1].y + p[2].y + p[3].y) / 4};
+  int order[4] = {0, 1, 2, 3};
+  double angle[4];
+  for (int i = 0; i < 4; i++) {
+    angle[i] = gmath_atan2(p[i].y - middle.y, p[i].x - middle.x);
+  }
+  for (int i = 1; i < 4; i++) {
+    for (int k = i; k > 0 && angle[order[k]] < angle[order[k - 1]]; k--) {
+      const int held = order[k];
+      order[k] = order[k - 1];
+      order[k - 1] = held;
+    }
+  }
+  for (int i = 0; i < 4; i++) {
+    op(out, p[order[i]], i ? "l\n" : "m\n");
+  }
+  add(out, "h f\n");
+}
+
+/* Text markup over each of the quadrilaterals.  Their points are taken as
+ * readers write and draw them: the top edge's two, then the bottom's. */
+static void text_markup(Buffer * out, const GPDF_Annotation * a) {
+  static const double yellow[3] = {1, 1, 0}, black[3] = {0, 0, 0};
+  const bool highlight = a->type == GPDF_ANNOT_HIGHLIGHT;
+  const unsigned count = a->color.count ? a->color.count : 3;
+  const double * value = a->color.count ? a->color.value
+      : highlight                       ? yellow
+                                        : black;
+  set_color(out, value, count, !highlight);
+  for (size_t i = 0; i + 8 <= a->quad_count; i += 8) {
+    Point p[4];
+    for (int k = 0; k < 4; k++) {
+      p[k] = (Point){a->quads[i + 2 * k] - a->rect.left,
+          a->quads[i + 2 * k + 1] - a->rect.bottom};
+    }
+    if (highlight) {
+      outline(out, p);
+      continue;
+    }
+    const double height = gmath_hypot(p[0].x - p[2].x, p[0].y - p[2].y);
+    const double width = height / 16;
+    const bool through = a->type == GPDF_ANNOT_STRIKE_OUT;
+    const double up = through ? height / 2 : width / 2;
+    const Point from = toward(p[2], p[0], up), to = toward(p[3], p[1], up);
+    num(out, width);
+    add(out, "w\n");
+    op(out, from, "m\n");
+    if (a->type == GPDF_ANNOT_SQUIGGLY) {
+      const double tall = height / 12;
+      const double along = gmath_hypot(to.x - from.x, to.y - from.y);
+      const Point high = toward(from, p[0], tall);
+      for (size_t k = 1; tall > 0 && k <= 4096 && k * 2 * tall < along;
+          k++) {
+        Point next = toward(from, to, k * 2 * tall);
+        if (k % 2) {
+          next.x += high.x - from.x;
+          next.y += high.y - from.y;
+        }
+        op(out, next, "l\n");
+      }
+    }
+    op(out, to, "l\nS\n");
+  }
+}
+
+/* A line's ending at `end`, which the line reaches from `before`. */
+static void arrow(Buffer * out, const char * style, Point before, Point end,
+    double width, bool filled) {
+  const bool closed = style && !strcmp(style, "ClosedArrow");
+  if (!closed && !(style && !strcmp(style, "OpenArrow"))) {
+    return;
+  }
+  const double length = width > 1.5 ? 4 * width : 6;
+  const Point back = toward(end, before, length * 0.866);
+  const Point side = {(back.y - end.y) / 0.866 * 0.5,
+      (end.x - back.x) / 0.866 * 0.5};
+  op(out, (Point){back.x + side.x, back.y + side.y}, "m\n");
+  op(out, end, "l\n");
+  op(out, (Point){back.x - side.x, back.y - side.y}, "l\n");
+  add(out, !closed ? "S\n" : filled ? "b\n" : "s\n");
+}
+
+/* The operator that paints a closed shape with what it has. */
+static const char * paint_closed(bool stroke, bool fill) {
+  return stroke && fill ? "b\n" : stroke ? "s\n" : "f\n";
+}
+
+/* A shape: a square, a circle, a line, a polygon, a polyline or ink.  False
+ * for one with nothing to draw. */
+static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a) {
+  const double width = a->border_width;
+  const bool closed = a->type == GPDF_ANNOT_SQUARE ||
+      a->type == GPDF_ANNOT_CIRCLE || a->type == GPDF_ANNOT_POLYGON;
+  const bool stroke = a->color.count && width > 0;
+  const bool fill = a->interior_color.count != 0;
+  const double left = a->rect.left, bottom = a->rect.bottom;
+  if (!stroke && !(fill && closed)) {
+    return false;
+  }
+  if (stroke) {
+    set_color(out, a->color.value, a->color.count, true);
+    num(out, width);
+    add(out, "w\n");
+  }
+  if (fill) {
+    set_color(out, a->interior_color.value, a->interior_color.count, false);
+  }
+  if (a->border_style == 'D') {
+    const GPDF_Object * dash =
+        entry(maker, entry(maker, a->dictionary, "BS"), "D");
+    const size_t parts = gpdf_array_count(dash);
+    add(out, "[");
+    for (size_t i = 0; i < parts && i < 16; i++) {
+      num(out, number_at(maker, dash, i, 3));
+    }
+    add(out, parts ? "] 0 d\n" : "3] 0 d\n");
+  }
+  if (a->type == GPDF_ANNOT_SQUARE ||
+      a->type == GPDF_ANNOT_CIRCLE) {
+    /* `RD` is how far the shape lies inside the rectangle. */
+    const GPDF_Object * differences = entry(maker, a->dictionary, "RD");
+    const double half = stroke ? width / 2 : 0;
+    const double x0 = number_at(maker, differences, 0, 0) + half;
+    const double y0 = number_at(maker, differences, 3, 0) + half;
+    const double w = a->rect.right - left -
+        number_at(maker, differences, 2, 0) - half - x0;
+    const double h = a->rect.top - bottom -
+        number_at(maker, differences, 1, 0) - half - y0;
+    if (!(w > 0 && h > 0)) {
+      return false;
+    }
+    if (a->type == GPDF_ANNOT_SQUARE) {
+      rectangle(out, x0, y0, w, h);
+    } else {
+      const double rx = w / 2, ry = h / 2, x = x0 + rx, y = y0 + ry;
+      const double kx = rx * CURVE / 10000.0, ky = ry * CURVE / 10000.0;
+      const Point p[13] = {{x + rx, y}, {x + rx, y + ky}, {x + kx, y + ry},
+          {x, y + ry}, {x - kx, y + ry}, {x - rx, y + ky}, {x - rx, y},
+          {x - rx, y - ky}, {x - kx, y - ry}, {x, y - ry}, {x + kx, y - ry},
+          {x + rx, y - ky}, {x + rx, y}};
+      op(out, p[0], "m\n");
+      for (int i = 1; i < 13; i += 3) {
+        op(out, p[i], "");
+        op(out, p[i + 1], "");
+        op(out, p[i + 2], "c\n");
+      }
+    }
+    add(out, paint_closed(stroke, fill));
+    return true;
+  }
+  if (a->type == GPDF_ANNOT_INK) {
+    bool any = false;
+    add(out, "1 J 1 j\n");
+    for (size_t i = 0; i < a->ink_count; i++) {
+      for (size_t k = 0; k + 1 < a->ink[i].count; k += 2) {
+        const Point p = {
+            a->ink[i].points[k] - left, a->ink[i].points[k + 1] - bottom};
+        op(out, p, k ? "l\n" : "m\n");
+        if (a->ink[i].count < 4) {
+          op(out, p, "l\n"); /* One point is a dot. */
+        }
+        any = true;
+      }
+      add(out, "S\n");
+    }
+    return any;
+  }
+  const double * points =
+      a->type == GPDF_ANNOT_LINE ? (a->has_line ? a->line : NULL)
+                                      : a->vertices;
+  const size_t count = a->type == GPDF_ANNOT_LINE
+      ? (a->has_line ? 4 : 0)
+      : a->vertex_count;
+  if (count < 4) {
+    return false;
+  }
+  for (size_t k = 0; k + 1 < count; k += 2) {
+    op(out, (Point){points[k] - left, points[k + 1] - bottom},
+        k ? "l\n" : "m\n");
+  }
+  add(out, closed ? paint_closed(stroke, fill) : "S\n");
+  if (!closed) {
+    const size_t last = count & ~(size_t)1;
+    const Point first = {points[0] - left, points[1] - bottom};
+    const Point second = {points[2] - left, points[3] - bottom};
+    const Point end = {points[last - 2] - left, points[last - 1] - bottom};
+    const Point before = {points[last - 4] - left, points[last - 3] - bottom};
+    arrow(out, a->line_endings[0], second, first, width, fill);
+    arrow(out, a->line_endings[1], before, end, width, fill);
+  }
+  return true;
+}
+
+static bool is_text_markup(GPDF_AnnotationType type) {
+  return type == GPDF_ANNOT_HIGHLIGHT ||
+      type == GPDF_ANNOT_UNDERLINE || type == GPDF_ANNOT_SQUIGGLY ||
+      type == GPDF_ANNOT_STRIKE_OUT;
+}
+
+static bool is_shape(GPDF_AnnotationType type) {
+  return type == GPDF_ANNOT_SQUARE || type == GPDF_ANNOT_CIRCLE ||
+      type == GPDF_ANNOT_LINE || type == GPDF_ANNOT_POLYGON ||
+      type == GPDF_ANNOT_POLYLINE || type == GPDF_ANNOT_INK;
+}
+
+/* Give a markup annotation that states no appearance one. */
+static GPDFSCENE_Result make_markup(
+    Maker * maker, const GPDF_Annotation * a) {
+  const bool text = is_text_markup(a->type);
+  if ((!text && !is_shape(a->type)) || a->has_appearance) {
+    return GPDFSCENE_OK;
+  }
+  if (!a->ref.number) {
+    maker->report.skipped++;
+    return GPDFSCENE_OK;
+  }
+  const double w = a->rect.right - a->rect.left;
+  const double h = a->rect.top - a->rect.bottom;
+  const double opacity =
+      a->opacity >= 0 && a->opacity < 1 ? a->opacity : 1;
+  const bool blended = a->type == GPDF_ANNOT_HIGHLIGHT;
+  const GPDF_Object * resources = NULL;
+  Buffer content = {maker->allocator, NULL, 0, 0, false};
+  Buffer state = {maker->allocator, NULL, 0, 0, false};
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  GPDF_Ref form = {0, 0};
+  bool drawn = w > 0 && h > 0;
+  if (drawn && (blended || opacity < 1)) {
+    add(&content, "/G gs\n");
+    add(&state, "<</ExtGState <</G <</ca ");
+    num(&state, opacity);
+    add(&state, "/CA ");
+    num(&state, opacity);
+    add(&state, blended ? "/BM /Multiply>>>>>>" : ">>>>>>");
+    GPDF_Parsed parsed = {0};
+    result = state.bad
+        ? GPDFSCENE_ERR_OOM
+        : from_pdf(gpdf_object_parse(
+              maker->arena, state.data, state.length, NULL, &parsed));
+    resources = parsed.object;
+  }
+  if (drawn && result == GPDFSCENE_OK) {
+    if (text) {
+      drawn = a->quad_count >= 8;
+      text_markup(&content, a);
+    } else {
+      drawn = shape(maker, &content, a);
+    }
+  }
+  if (drawn && result == GPDFSCENE_OK) {
+    result = content.bad
+        ? GPDFSCENE_ERR_OOM
+        : add_form(maker, &content, w, h, 0, resources, &form);
+    const GPDF_Object * reference = NULL;
+    if (result == GPDFSCENE_OK) {
+      result = from_pdf(
+          gpdf_object_new_reference(maker->arena, form, &reference));
+    }
+    if (result == GPDFSCENE_OK) {
+      result = attach(maker, a->ref, reference, NULL);
+    }
+    maker->report.made += result == GPDFSCENE_OK;
+  }
+  maker->allocator->free_fn(maker->allocator->ctx, content.data);
+  maker->allocator->free_fn(maker->allocator->ctx, state.data);
+  return result;
+}
+
+static GPDFSCENE_Result make_markups(Maker * maker) {
+  size_t pages = 0;
+  GPDFSCENE_Result result =
+      from_pdf(gpdf_doc_page_count(maker->doc, &pages));
+  for (size_t i = 0; result == GPDFSCENE_OK && i < pages; i++) {
+    size_t count = 0;
+    result = from_pdf(gpdf_doc_annotation_count(maker->doc, i, &count));
+    for (size_t k = 0; result == GPDFSCENE_OK && k < count; k++) {
+      GPDF_Annotation annotation;
+      result = from_pdf(
+          gpdf_doc_annotation(maker->doc, i, k, &annotation));
+      if (result == GPDFSCENE_OK) {
+        result = make_markup(maker, &annotation);
+      }
+    }
+  }
+  return result;
+}
+
 GPDFSCENE_Result gpdfscene_make_appearances(GPDF_Doc * doc,
     const GPDFSCENE_Appearance_Options * options,
     GPDFSCENE_Appearance_Report * report) {
@@ -1020,7 +1345,7 @@ GPDFSCENE_Result gpdfscene_make_appearances(GPDF_Doc * doc,
   if (result == GPDFSCENE_OK) {
     result = from_pdf(gpdf_doc_field_count(doc, &count));
   }
-  if (result != GPDFSCENE_OK || !count) {
+  if (result != GPDFSCENE_OK || (!count && !maker.options->markup)) {
     return result;
   }
   if (gpdf_arena_create(maker.allocator, &maker.arena) != GPDF_OK ||
@@ -1044,6 +1369,9 @@ GPDFSCENE_Result gpdfscene_make_appearances(GPDF_Doc * doc,
         maker.fonts = form_fonts(&maker);
       }
     }
+  }
+  if (result == GPDFSCENE_OK && maker.options->markup) {
+    result = make_markups(&maker);
   }
   if (report) {
     *report = maker.report;

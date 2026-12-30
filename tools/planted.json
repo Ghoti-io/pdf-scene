@@ -2545,5 +2545,59 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "markup-quad-order-taken",
+    "file": "appearance/appearance.c",
+    "find": "    for (int k = i; k > 0 && angle[order[k]] < angle[order[k - 1]]; k--) {",
+    "replace": "    for (int k = i; k > i && angle[order[k]] < angle[order[k - 1]]; k--) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "markup-strikeout-at-the-foot",
+    "file": "appearance/appearance.c",
+    "find": "    const double up = through ? height / 2 : width / 2;",
+    "replace": "    const double up = width / 2;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "markup-square-uninset",
+    "file": "appearance/appearance.c",
+    "find": "    const double half = stroke ? width / 2 : 0;",
+    "replace": "    const double half = 0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "markup-option-ignored",
+    "file": "appearance/appearance.c",
+    "find": "  if (result == GPDFSCENE_OK && maker.options->markup) {",
+    "replace": "  if (result == GPDFSCENE_OK) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "markup-appearance-replaced",
+    "file": "appearance/appearance.c",
+    "find": "  if ((!text && !is_shape(a->type)) || a->has_appearance) {",
+    "replace": "  if (!text && !is_shape(a->type)) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "markup-no-arrow",
+    "file": "appearance/appearance.c",
+    "find": "    arrow(out, a->line_endings[1], before, end, width, fill);",
+    "replace": "    arrow(out, a->line_endings[0], before, end, width, fill);",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

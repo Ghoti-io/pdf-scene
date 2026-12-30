@@ -47,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -2336,7 +2337,7 @@ namespace {
 
 /** A page of 20 by 10 with one annotation, object 5, and its appearance,
  * object 6: a square of 10 units, filled. */
-string annotated(const string & entries, const string & form_entries = "",
+string marked_page(const string & entries, const string & form_entries = "",
     const string & page = "", const string & content = "0 0 m f") {
   return file_with(content, "", {"<</Type /Annot " + entries + ">>",
       "<</Type /XObject /Subtype /Form /BBox [0 0 10 10] " + form_entries +
@@ -2355,7 +2356,7 @@ void draw_annotated(Loaded & l) {
 } // namespace
 
 TEST(Annotations, AnAppearanceFillsItsRectangle) {
-  Loaded l(annotated(SQUARE));
+  Loaded l(marked_page(SQUARE));
   draw_annotated(l);
   EXPECT_EQ(l.at(5, 7), BLACK);
   EXPECT_EQ(l.at(11, 7), BLACK);
@@ -2363,14 +2364,14 @@ TEST(Annotations, AnAppearanceFillsItsRectangle) {
   EXPECT_EQ(l.at(3, 7), NONE);
   EXPECT_EQ(l.at(5, 2), NONE);
   EXPECT_TRUE(gpdfscene_report_complete(&l.report));
-  Loaded without(annotated(SQUARE));
+  Loaded without(marked_page(SQUARE));
   without.draw();
   EXPECT_EQ(without.at(5, 7), NONE);
 }
 
 TEST(Annotations, TheFormsMatrixIsSquaredUp) {
   /* Turned a quarter: the painted half is then the left one. */
-  Loaded l(annotated(SQUARE, "/Matrix [0 1 -1 0 0 0]"));
+  Loaded l(marked_page(SQUARE, "/Matrix [0 1 -1 0 0 0]"));
   draw_annotated(l);
   EXPECT_EQ(l.at(10, 2), BLACK);
   EXPECT_EQ(l.at(10, 7), BLACK);
@@ -2379,7 +2380,7 @@ TEST(Annotations, TheFormsMatrixIsSquaredUp) {
 
 TEST(Annotations, TheStateNamesWhichAppearance) {
   for (const char * state : {"/AS /On", "/AS /Off", ""}) {
-    Loaded l(annotated("/Subtype /Widget /Rect [0 0 20 10] "
+    Loaded l(marked_page("/Subtype /Widget /Rect [0 0 20 10] "
                        "/AP <</N <</On 6 0 R>>>> " +
         string(state)));
     draw_annotated(l);
@@ -2390,7 +2391,7 @@ TEST(Annotations, TheStateNamesWhichAppearance) {
 
 TEST(Annotations, AHiddenOneAndAPopupAreNotDrawn) {
   for (const char * entry : {"/F 2", "/F 32", "/Subtype /Popup"}) {
-    Loaded l(annotated(string(SQUARE) == "" ? "" :
+    Loaded l(marked_page(string(SQUARE) == "" ? "" :
         (string(entry) == "/Subtype /Popup"
                 ? "/Subtype /Popup /Rect [4 0 12 10] /AP <</N 6 0 R>>"
                 : SQUARE + string(" ") + entry)));
@@ -2401,7 +2402,7 @@ TEST(Annotations, AHiddenOneAndAPopupAreNotDrawn) {
 
 TEST(Annotations, OneWithNoAppearanceIsReportedUnlessALink) {
   for (const char * type : {"/Square", "/Link"}) {
-    Loaded l(annotated("/Subtype " + string(type) + " /Rect [0 0 20 10]"));
+    Loaded l(marked_page("/Subtype " + string(type) + " /Rect [0 0 20 10]"));
     draw_annotated(l);
     EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_ANNOTATION),
         string(type) == "/Link" ? 0u : 1u)
@@ -2412,7 +2413,7 @@ TEST(Annotations, OneWithNoAppearanceIsReportedUnlessALink) {
 TEST(Annotations, OneOfNoSizeWithNoAppearanceIsNothing) {
   /* But a note's icon has its own size. */
   for (const char * type : {"/Square", "/Text"}) {
-    Loaded l(annotated("/Subtype " + string(type) + " /Rect [3 3 3 3]"));
+    Loaded l(marked_page("/Subtype " + string(type) + " /Rect [3 3 3 3]"));
     draw_annotated(l);
     EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_ANNOTATION),
         string(type) == "/Text" ? 1u : 0u)
@@ -2421,7 +2422,7 @@ TEST(Annotations, OneOfNoSizeWithNoAppearanceIsNothing) {
 }
 
 TEST(Annotations, ThePagesStateDoesNotReachThem) {
-  Loaded l(annotated(SQUARE, "", "", "1 0 0 rg 0 0 1 1 re W n q 3 0 0 3 0 0 cm"));
+  Loaded l(marked_page(SQUARE, "", "", "1 0 0 rg 0 0 1 1 re W n q 3 0 0 3 0 0 cm"));
   draw_annotated(l);
   EXPECT_EQ(l.at(11, 7), BLACK);
 }
@@ -2429,7 +2430,7 @@ TEST(Annotations, ThePagesStateDoesNotReachThem) {
 TEST(Annotations, NoRotateStaysUprightOnATurnedPage) {
   /* The page is turned; the rectangle's lower half stays below the corner. */
   for (bool upright : {false, true}) {
-    Loaded l(annotated("/Subtype /Square /Rect [5 0 10 5] /AP <</N 6 0 R>> " +
+    Loaded l(marked_page("/Subtype /Square /Rect [5 0 10 5] /AP <</N 6 0 R>> " +
             string(upright ? "/F 16" : ""),
         "", "/Rotate 90"));
     l.options.annotations = true;
@@ -2695,6 +2696,107 @@ TEST(Appearances, APushButtonIsGivenItsCaptionCentered) {
       "/Annots [5 0 R]", "/AcroForm <</Fields [5 0 R]>>"));
   EXPECT_EQ(make(kept, true).made, 0u);
   EXPECT_EQ(appearance_of(kept), "old");
+}
+
+namespace {
+
+/** A page of 20 by 10 with one annotation, object 5. */
+string one_annotation(const string & entries) {
+  return file_with("", "", {"<</Type /Annot " + entries + ">>"},
+      "/Annots [5 0 R]");
+}
+
+size_t mark(Loaded & l) {
+  GPDFSCENE_Appearance_Options options = {};
+  GPDFSCENE_Appearance_Report report = {};
+  options.markup = true;
+  EXPECT_EQ(
+      gpdfscene_make_appearances(l.doc, &options, &report), GPDFSCENE_OK);
+  return report.made;
+}
+
+/** The page's annotations drawn. */
+void show_annotations(Loaded & l) {
+  l.options.annotations = true;
+  l.draw();
+}
+
+} // namespace
+
+TEST(Appearances, TextMarkupIsDrawnOverItsQuadrilaterals) {
+  /* The top edge's points, then the bottom's: x from 0 to 10, y from 0 to
+   * 8. */
+  const string quads = "/Rect [0 0 20 8] /QuadPoints [0 8 10 8 0 0 10 0] ";
+  Loaded high(one_annotation("/Subtype /Highlight " + quads + "/C [1 0 0]"));
+  EXPECT_EQ(mark(high), 1u);
+  EXPECT_TRUE(has(appearance_of(high), "h f\n"));
+  show_annotations(high);
+  EXPECT_EQ(high.at(5, 5), RED);
+  EXPECT_EQ(high.at(15, 5), NONE);
+  EXPECT_EQ(high.at(5, 1), NONE);
+  /* The order the specification states draws the same. */
+  Loaded turned(one_annotation("/Subtype /Highlight /Rect [0 0 20 8] "
+                          "/QuadPoints [0 0 10 0 10 8 0 8] /C [1 0 0]"));
+  mark(turned);
+  show_annotations(turned);
+  EXPECT_EQ(turned.at(1, 5), RED);
+  EXPECT_EQ(turned.at(8, 5), RED);
+  for (const char * type : {"Underline", "StrikeOut", "Squiggly"}) {
+    Loaded l(one_annotation("/Subtype /" + string(type) + " " + quads));
+    EXPECT_EQ(mark(l), 1u) << type;
+    const string made = appearance_of(l);
+    EXPECT_TRUE(has(made, "0.5000 w\n")) << type << made;
+    /* Half a width up from the bottom, or half way. */
+    EXPECT_TRUE(has(made,
+        string(type) == "StrikeOut" ? "0.0000 4.0000 m" : "0.0000 0.2500 m"))
+        << type << made;
+    EXPECT_EQ(std::count(made.begin(), made.end(), 'l') > 2,
+        string(type) == "Squiggly")
+        << type << made;
+  }
+}
+
+TEST(Appearances, ShapesAreDrawnWithTheirColorsAndBorder) {
+  Loaded square(one_annotation("/Subtype /Square /Rect [0 0 10 10] /C [0 0 1] "
+                          "/IC [1 0 0] /BS <</W 2>>"));
+  EXPECT_EQ(mark(square), 1u);
+  EXPECT_TRUE(has(appearance_of(square), "1.0000 1.0000 8.0000 8.0000 re\nb"));
+  show_annotations(square);
+  EXPECT_EQ(square.at(5, 5), RED);
+  EXPECT_EQ(square.at(0, 5), BLUE);
+  Loaded round(one_annotation("/Subtype /Circle /Rect [0 0 10 10] /IC [1 0 0]"));
+  EXPECT_EQ(mark(round), 1u);
+  show_annotations(round);
+  EXPECT_EQ(round.at(5, 5), RED);
+  EXPECT_EQ(round.at(0, 0), NONE);
+  Loaded line(one_annotation("/Subtype /Line /Rect [0 0 20 10] /L [0 5 20 5] "
+                        "/C [0 0 0] /LE [/None /ClosedArrow] /IC [1 0 0]"));
+  EXPECT_EQ(mark(line), 1u);
+  const string drawn = appearance_of(line);
+  EXPECT_TRUE(has(drawn, "0.0000 5.0000 m\n20.0000 5.0000 l\nS\n")) << drawn;
+  EXPECT_TRUE(has(drawn,
+      "14.8040 8.0000 m\n20.0000 5.0000 l\n14.8040 2.0000 l\nb\n"))
+      << drawn;
+  /* None at the start. */
+  EXPECT_FALSE(has(drawn, "\n0.0000 5.0000 l\n")) << drawn;
+  Loaded ink(one_annotation("/Subtype /Ink /Rect [0 0 20 10] /C [0] "
+                       "/InkList [[1 1 9 9] [15 5]] /BS <</S /D /D [2 1]>>"));
+  EXPECT_EQ(mark(ink), 1u);
+  const string strokes = appearance_of(ink);
+  EXPECT_TRUE(has(strokes, "[2.0000 1.0000 ] 0 d")) << strokes;
+  EXPECT_TRUE(has(strokes, "15.0000 5.0000 m\n15.0000 5.0000 l\n")) << strokes;
+  /* Nothing to draw, one it has already, and the option not given. */
+  Loaded bare(one_annotation("/Subtype /Square /Rect [0 0 10 10]"));
+  EXPECT_EQ(mark(bare), 0u);
+  Loaded had(one_annotation("/Subtype /Square /Rect [0 0 10 10] /C [0] "
+                       "/AP <</N 4 0 R>>"));
+  EXPECT_EQ(mark(had), 0u);
+  /* With a field to do, the square beside it is still left. */
+  Loaded unasked(file_with("", "",
+      {"<</Type /Annot /Subtype /Widget /T (a) " + string(CHECK) + ">>",
+          "<</Type /Annot /Subtype /Square /Rect [0 0 10 10] /C [0]>>"},
+      "/Annots [5 0 R 6 0 R]", "/AcroForm <</Fields [5 0 R]>>"));
+  EXPECT_EQ(make(unasked).made, 1u);
 }
 
 TEST(Appearances, ACompositeFontIsLeft) {

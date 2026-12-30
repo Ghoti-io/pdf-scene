@@ -46,11 +46,15 @@ typedef struct GPDFSCENE_Appearance_Options {
   /** Make every widget's again, not only those that state none.  It is done
    * in any case where the form says `NeedAppearances`. */
   bool replace;
+  /** Also give highlights, underlines, squiggles, strike-outs, squares,
+   * circles, lines, polygons, polylines and ink that state no appearance one.
+   * One that states an appearance keeps it. */
+  bool markup;
 } GPDFSCENE_Appearance_Options;
 
 /** @brief What was made. */
 typedef struct GPDFSCENE_Appearance_Report {
-  size_t made;     ///< Widgets given an appearance.
+  size_t made;     ///< Widgets and annotations given an appearance.
   /** Widgets left as they were: signatures, composite fonts, and widgets
    * written inline. */
   size_t skipped;
