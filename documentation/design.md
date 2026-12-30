@@ -452,9 +452,12 @@ With the `markup` option, highlights, underlines, squiggles, strike-outs,
 squares, circles, lines, polygons, polylines and ink that state no appearance
 are given one from `C`, `IC`, `CA`, `BS`, `RD` and their points.  A
 quadrilateral's first two points are taken as its top edge, as readers write
-them, not as the specification orders them.  Of the line endings the two
-arrows are drawn; leader lines, the other endings and cloudy borders are not.
-Notes, free text and stamps are left.
+them, not as the specification orders them.  Every line ending is drawn, six
+times as large as the line is thick, and leader lines and cloudy borders (`BE`)
+too.  A positive `LL` puts the line to the left of the way from its first point
+to its second: the specification says clockwise, and Poppler and MuPDF both
+draw it the other way.  A line's caption (`Cap`) is not drawn, and notes, free
+text and stamps are left.
 
 ## Testing
 

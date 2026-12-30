@@ -170,6 +170,26 @@ static const GPDF_Object * entry(
       : NULL;
 }
 
+static double number_of(
+    Maker * maker, const GPDF_Object * value, double otherwise) {
+  const GPDF_Object * object = NULL;
+  double number = 0;
+  return gpdf_doc_get(maker->doc, value, &object) == GPDF_OK &&
+          gpdf_object_number(object, &number) == GPDF_OK
+      ? number
+      : otherwise;
+}
+
+static bool is_name(
+    Maker * maker, const GPDF_Object * value, const char * name) {
+  const GPDF_Object * object = NULL;
+  const uint8_t * bytes = NULL;
+  size_t length = 0;
+  return gpdf_doc_get(maker->doc, value, &object) == GPDF_OK &&
+      gpdf_object_name(object, &bytes, &length) == GPDF_OK &&
+      length == strlen(name) && !memcmp(bytes, name, length);
+}
+
 static double number_at(
     Maker * maker, const GPDF_Object * array, size_t at, double otherwise) {
   const GPDF_Object * object = NULL;
@@ -1235,21 +1255,103 @@ static void text_markup(Buffer * out, const GPDF_Annotation * a) {
   }
 }
 
-/* A line's ending at `end`, which the line reaches from `before`. */
-static void arrow(Buffer * out, const char * style, Point before, Point end,
+/* `p` moved `u` along the unit direction `d`, and `v` to the left of it. */
+static Point moved(Point p, Point d, double u, double v) {
+  return (Point){p.x + d.x * u - d.y * v, p.y + d.y * u + d.x * v};
+}
+
+/* The unit direction from `from` to `to`; zero where they are one point. */
+static Point direction(Point from, Point to) {
+  const double far = gmath_hypot(to.x - from.x, to.y - from.y);
+  return far > 0
+      ? (Point){(to.x - from.x) / far, (to.y - from.y) / far}
+      : (Point){0, 0};
+}
+
+/* A line's ending at `end`, which the line reaches from `before`, in one of
+ * the styles of Table 176.  A closed one takes the interior color. */
+static void ending(Buffer * out, const char * style, Point before, Point end,
     double width, bool filled) {
-  const bool closed = style && !strcmp(style, "ClosedArrow");
-  if (!closed && !(style && !strcmp(style, "OpenArrow"))) {
+  const Point d = direction(before, end);
+  if (!style || (d.x == 0 && d.y == 0)) {
     return;
   }
-  const double length = width > 1.5 ? 4 * width : 6;
-  const Point back = toward(end, before, length * 0.866);
-  const Point side = {(back.y - end.y) / 0.866 * 0.5,
-      (end.x - back.x) / 0.866 * 0.5};
-  op(out, (Point){back.x + side.x, back.y + side.y}, "m\n");
-  op(out, end, "l\n");
-  op(out, (Point){back.x - side.x, back.y - side.y}, "l\n");
-  add(out, !closed ? "S\n" : filled ? "b\n" : "s\n");
+  /* Six times the line, as Poppler and MuPDF draw them. */
+  const double size = width > 1 ? 6 * width : 6;
+  const double half = size / 2;
+  const char * closed = filled ? "b\n" : "s\n";
+  if (!strcmp(style, "OpenArrow") || !strcmp(style, "ClosedArrow") ||
+      !strcmp(style, "ROpenArrow") || !strcmp(style, "RClosedArrow")) {
+    const bool reversed = style[0] == 'R';
+    const char * shape = style + reversed;
+    /* Sides 30 degrees from the line; a reversed one points back along it. */
+    const double back = reversed ? size * 0.866 : -size * 0.866;
+    op(out, moved(end, d, back, half), "m\n");
+    op(out, end, "l\n");
+    op(out, moved(end, d, back, -half), "l\n");
+    add(out, strcmp(shape, "ClosedArrow") ? "S\n" : closed);
+  } else if (!strcmp(style, "Square")) {
+    op(out, moved(end, d, half, half), "m\n");
+    op(out, moved(end, d, -half, half), "l\n");
+    op(out, moved(end, d, -half, -half), "l\n");
+    op(out, moved(end, d, half, -half), "l\n");
+    add(out, closed);
+  } else if (!strcmp(style, "Diamond")) {
+    op(out, moved(end, d, half, 0), "m\n");
+    op(out, moved(end, d, 0, half), "l\n");
+    op(out, moved(end, d, -half, 0), "l\n");
+    op(out, moved(end, d, 0, -half), "l\n");
+    add(out, closed);
+  } else if (!strcmp(style, "Circle")) {
+    circle(out, end.x, end.y, half);
+    add(out, closed);
+  } else if (!strcmp(style, "Butt")) {
+    op(out, moved(end, d, 0, half), "m\n");
+    op(out, moved(end, d, 0, -half), "l\nS\n");
+  } else if (!strcmp(style, "Slash")) {
+    /* Thirty degrees clockwise of the perpendicular. */
+    op(out, moved(end, d, half * 0.5, half * 0.866), "m\n");
+    op(out, moved(end, d, -half * 0.5, -half * 0.866), "l\nS\n");
+  }
+}
+
+/* A side of a cloudy border: semicircles from `from` to `to`, about `bump`
+ * across, standing out to the left of the way taken, or to its right for
+ * `turn` of -1. */
+static void cloud_side(
+    Buffer * out, Point from, Point to, double bump, double turn) {
+  const double length = gmath_hypot(to.x - from.x, to.y - from.y);
+  const Point d = direction(from, to);
+  if (!(length > 0)) {
+    return;
+  }
+  double count = length / bump + 0.5;
+  count = count < 1 ? 1 : count > 1024 ? 1024 : count;
+  const size_t n = (size_t)count;
+  const double chord = length / (double)n;
+  const double reach = turn * chord * 2 / 3;
+  for (size_t i = 0; i < n; i++) {
+    const Point start = moved(from, d, chord * (double)i, 0);
+    const Point stop = moved(from, d, chord * (double)(i + 1), 0);
+    op(out, moved(start, d, 0, reach), "");
+    op(out, moved(stop, d, 0, reach), "");
+    op(out, stop, "c\n");
+  }
+}
+
+/* A closed cloudy outline through `count` points, standing outward. */
+static void cloud(
+    Buffer * out, const Point * p, size_t count, double bump) {
+  double area = 0;
+  for (size_t i = 0; i < count; i++) {
+    const Point a = p[i], b = p[(i + 1) % count];
+    area += a.x * b.y - b.x * a.y;
+  }
+  op(out, p[0], "m\n");
+  for (size_t i = 0; i < count; i++) {
+    /* Outward is to the right of a way taken against the clock. */
+    cloud_side(out, p[i], p[(i + 1) % count], bump, area > 0 ? -1 : 1);
+  }
 }
 
 /* The operator that paints a closed shape with what it has. */
@@ -1287,11 +1389,19 @@ static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a) {
     }
     add(out, parts ? "] 0 d\n" : "3] 0 d\n");
   }
+  /* `BE` makes the border of a square, circle or polygon cloudy. */
+  const GPDF_Object * effect = entry(maker, a->dictionary, "BE");
+  double intensity = is_name(maker, entry(maker, effect, "S"), "C")
+      ? number_of(maker, entry(maker, effect, "I"), 0)
+      : 0;
+  intensity = intensity > 2 ? 2 : intensity;
+  const double bump = closed && intensity > 0 ? 8 * intensity + width : 0;
   if (a->type == GPDF_ANNOT_SQUARE ||
       a->type == GPDF_ANNOT_CIRCLE) {
     /* `RD` is how far the shape lies inside the rectangle. */
     const GPDF_Object * differences = entry(maker, a->dictionary, "RD");
-    const double half = stroke ? width / 2 : 0;
+    /* Bumps stand half their breadth outside the outline. */
+    const double half = (stroke ? width / 2 : 0) + bump / 2;
     const double x0 = number_at(maker, differences, 0, 0) + half;
     const double y0 = number_at(maker, differences, 3, 0) + half;
     const double w = a->rect.right - left -
@@ -1301,7 +1411,24 @@ static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a) {
     if (!(w > 0 && h > 0)) {
       return false;
     }
-    if (a->type == GPDF_ANNOT_SQUARE) {
+    if (bump > 0 && a->type == GPDF_ANNOT_SQUARE) {
+      const Point p[4] = {
+          {x0, y0}, {x0 + w, y0}, {x0 + w, y0 + h}, {x0, y0 + h}};
+      cloud(out, p, 4, bump);
+    } else if (bump > 0) {
+      /* The ellipse as so many short sides, as far apart along it as the
+       * bumps are wide. */
+      Point p[64];
+      double around = gmath_hypot(w, h) * 2.2214; /* Near enough. */
+      double count = around / bump + 0.5;
+      const size_t n = count < 4 ? 4 : count > 64 ? 64 : (size_t)count;
+      for (size_t i = 0; i < n; i++) {
+        const double turn = 6.283185307179586 * (double)i / (double)n;
+        p[i] = (Point){x0 + w / 2 * (1 + gmath_cos(turn)),
+            y0 + h / 2 * (1 + gmath_sin(turn))};
+      }
+      cloud(out, p, n, around);
+    } else if (a->type == GPDF_ANNOT_SQUARE) {
       rectangle(out, x0, y0, w, h);
     } else {
       const double rx = w / 2, ry = h / 2, x = x0 + rx, y = y0 + ry;
@@ -1346,6 +1473,52 @@ static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a) {
   if (count < 4) {
     return false;
   }
+  if (a->type == GPDF_ANNOT_POLYGON && bump > 0) {
+    const size_t n = count / 2 > 1024 ? 1024 : count / 2;
+    Point * p = maker->allocator->malloc_fn(
+        maker->allocator->ctx, n * sizeof *p);
+    if (!p) {
+      return false;
+    }
+    for (size_t k = 0; k < n; k++) {
+      p[k] = (Point){points[2 * k] - left, points[2 * k + 1] - bottom};
+    }
+    cloud(out, p, n, bump);
+    add(out, paint_closed(stroke, fill));
+    maker->allocator->free_fn(maker->allocator->ctx, p);
+    return true;
+  }
+  if (a->type == GPDF_ANNOT_LINE) {
+    Point from = {points[0] - left, points[1] - bottom};
+    Point to = {points[2] - left, points[3] - bottom};
+    /* Leader lines (12.5.6.7): the line stands `LL` off the points, reached
+     * from `LLO` beyond them and passed by `LLE`.  A positive length is to the
+     * left of the way from the first point to the second: the specification
+     * says clockwise, and Poppler and MuPDF both draw it this way. */
+    const double lead =
+        number_of(maker, entry(maker, a->dictionary, "LL"), 0);
+    if (lead != 0) {
+      const double past =
+          number_of(maker, entry(maker, a->dictionary, "LLE"), 0);
+      const double gap =
+          number_of(maker, entry(maker, a->dictionary, "LLO"), 0);
+      const Point d = direction(from, to);
+      const double side = lead > 0 ? 1 : -1;
+      const double far = gap + (lead > 0 ? lead : -lead);
+      const Point ends[2] = {from, to};
+      for (int i = 0; i < 2; i++) {
+        op(out, moved(ends[i], d, 0, side * gap), "m\n");
+        op(out, moved(ends[i], d, 0, side * (far + past)), "l\nS\n");
+      }
+      from = moved(from, d, 0, side * far);
+      to = moved(to, d, 0, side * far);
+    }
+    op(out, from, "m\n");
+    op(out, to, "l\nS\n");
+    ending(out, a->line_endings[0], to, from, width, fill);
+    ending(out, a->line_endings[1], from, to, width, fill);
+    return true;
+  }
   for (size_t k = 0; k + 1 < count; k += 2) {
     op(out, (Point){points[k] - left, points[k + 1] - bottom},
         k ? "l\n" : "m\n");
@@ -1357,8 +1530,8 @@ static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a) {
     const Point second = {points[2] - left, points[3] - bottom};
     const Point end = {points[last - 2] - left, points[last - 1] - bottom};
     const Point before = {points[last - 4] - left, points[last - 3] - bottom};
-    arrow(out, a->line_endings[0], second, first, width, fill);
-    arrow(out, a->line_endings[1], before, end, width, fill);
+    ending(out, a->line_endings[0], second, first, width, fill);
+    ending(out, a->line_endings[1], before, end, width, fill);
   }
   return true;
 }

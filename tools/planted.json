@@ -2567,8 +2567,8 @@
   {
     "id": "markup-square-uninset",
     "file": "appearance/appearance.c",
-    "find": "    const double half = stroke ? width / 2 : 0;",
-    "replace": "    const double half = 0;",
+    "find": "const double half = (stroke ? width / 2 : 0) + bump / 2;",
+    "replace": "const double half = bump / 2;",
     "tests": [
       "testRender"
     ]
@@ -2594,8 +2594,8 @@
   {
     "id": "markup-no-arrow",
     "file": "appearance/appearance.c",
-    "find": "    arrow(out, a->line_endings[1], before, end, width, fill);",
-    "replace": "    arrow(out, a->line_endings[0], before, end, width, fill);",
+    "find": "ending(out, a->line_endings[1], before, end, width, fill);\n  }\n  return true;",
+    "replace": "ending(out, a->line_endings[0], before, end, width, fill);\n  }\n  return true;",
     "tests": [
       "testRender"
     ]
@@ -2659,6 +2659,114 @@
     "file": "text/widths.c",
     "find": "  return font >= 8 ? 600 : WIDTHS[low].width[font];",
     "replace": "  return font >= 8 ? 500 : WIDTHS[low].width[font];",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "ending-reversed-not-turned",
+    "file": "appearance/appearance.c",
+    "find": "const bool reversed = style[0] == 'R';\n    const char * shape",
+    "replace": "const bool reversed = false;\n    const char * shape",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "ending-open-closed",
+    "file": "appearance/appearance.c",
+    "find": "add(out, strcmp(shape, \"ClosedArrow\") ? \"S\\n\" : closed);",
+    "replace": "add(out, \"S\\n\");",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "ending-square-turned",
+    "file": "appearance/appearance.c",
+    "find": "op(out, moved(end, d, half, half), \"m\\n\");",
+    "replace": "op(out, moved(end, d, half, 0), \"m\\n\");",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "ending-slash-upright",
+    "file": "appearance/appearance.c",
+    "find": "moved(end, d, half * 0.5, half * 0.866), \"m\\n\"",
+    "replace": "moved(end, d, 0, half), \"m\\n\"",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "leader-wrong-side",
+    "file": "appearance/appearance.c",
+    "find": "const double side = lead > 0 ? 1 : -1;",
+    "replace": "const double side = 1;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "leader-no-gap",
+    "file": "appearance/appearance.c",
+    "find": "const double far = gap + (lead > 0 ? lead : -lead);",
+    "replace": "const double far = lead > 0 ? lead : -lead;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "leader-no-extension",
+    "file": "appearance/appearance.c",
+    "find": "moved(ends[i], d, 0, side * (far + past))",
+    "replace": "moved(ends[i], d, 0, side * far)",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cloud-inward",
+    "file": "appearance/appearance.c",
+    "find": "area > 0 ? -1 : 1);",
+    "replace": "-1);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cloud-any-style",
+    "file": "appearance/appearance.c",
+    "find": "is_name(maker, entry(maker, effect, \"S\"), \"C\")",
+    "replace": "is_name(maker, entry(maker, effect, \"S\"), \"C\") || effect",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cloud-not-inset",
+    "file": "appearance/appearance.c",
+    "find": "(stroke ? width / 2 : 0) + bump / 2;",
+    "replace": "(stroke ? width / 2 : 0);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "cloud-polygon-plain",
+    "file": "appearance/appearance.c",
+    "find": "if (a->type == GPDF_ANNOT_POLYGON && bump > 0) {",
+    "replace": "if (a->type == GPDF_ANNOT_POLYGON && bump < 0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "ending-small",
+    "file": "appearance/appearance.c",
+    "find": "width > 1 ? 6 * width : 6;",
+    "replace": "6;",
     "tests": [
       "testRender"
     ]

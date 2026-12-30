@@ -2721,6 +2721,115 @@ void show_annotations(Loaded & l) {
   l.draw();
 }
 
+/* The appearance made for the page's one annotation. */
+string made_for(const string & entries) {
+  Loaded l(one_annotation(entries));
+  EXPECT_EQ(mark(l), 1u);
+  GPDF_Annotation a = {};
+  EXPECT_EQ(gpdf_doc_annotation(l.doc, 0, 0, &a), GPDF_OK);
+  const GPDF_Object * appearances = nullptr;
+  const GPDF_Object * form = nullptr;
+  EXPECT_EQ(gpdf_doc_get(l.doc, gpdf_dictionary_find(a.dictionary, "AP"),
+                &appearances),
+      GPDF_OK);
+  EXPECT_EQ(gpdf_doc_get(l.doc, gpdf_dictionary_find(appearances, "N"), &form),
+      GPDF_OK);
+  const uint8_t * data = nullptr;
+  size_t length = 0;
+  EXPECT_EQ(gpdf_stream_data(form, &data, &length), GPDF_OK);
+  return string(reinterpret_cast<const char *>(data), length);
+}
+
+} // namespace
+
+TEST(Appearances, EachLineEndingIsDrawnAtItsEnd) {
+  /* A line to the right, a point thick: an ending is 6 across. */
+  const struct {
+    const char * style;
+    const char * drawn;
+  } cases[] = {
+      {"OpenArrow", "34.8040 13.0000 m\n40.0000 10.0000 l\n"
+                    "34.8040 7.0000 l\nS\n"},
+      {"ClosedArrow", "34.8040 7.0000 l\ns\n"},
+      {"ROpenArrow", "45.1960 13.0000 m\n40.0000 10.0000 l\n"
+                     "45.1960 7.0000 l\nS\n"},
+      {"RClosedArrow", "45.1960 7.0000 l\ns\n"},
+      {"Square", "43.0000 13.0000 m\n37.0000 13.0000 l\n"
+                 "37.0000 7.0000 l\n43.0000 7.0000 l\ns\n"},
+      {"Diamond", "43.0000 10.0000 m\n40.0000 13.0000 l\n"
+                  "37.0000 10.0000 l\n40.0000 7.0000 l\ns\n"},
+      {"Circle", "43.0000 10.0000 m\n"},
+      {"Butt", "40.0000 13.0000 m\n40.0000 7.0000 l\nS\n"},
+      {"Slash", "41.5000 12.5980 m\n38.5000 7.4020 l\nS\n"},
+  };
+  const string line = "/Subtype /Line /Rect [0 0 50 20] /C [0] "
+                      "/L [10 10 40 10] /LE [/None /";
+  for (const auto & one : cases) {
+    EXPECT_TRUE(has(made_for(line + one.style + "]"), one.drawn)) << one.style;
+  }
+  /* A polyline's two ends each have their own. */
+  const string bent = made_for("/Subtype /PolyLine /Rect [0 0 50 40] /C [0] "
+                               "/Vertices [10 10 40 10 40 30] "
+                               "/LE [/Butt /Square]");
+  EXPECT_TRUE(has(bent, "10.0000 7.0000 m\n10.0000 13.0000 l\nS\n")) << bent;
+  EXPECT_TRUE(has(bent, "37.0000 33.0000 m\n")) << bent;
+  /* A closed one takes the interior color. */
+  EXPECT_TRUE(has(made_for(line + "Square] /IC [1 0 0]"), "l\nb\n"));
+}
+
+TEST(Appearances, AnEndingIsSixTimesAsLargeAsItsLineIsThick) {
+  EXPECT_TRUE(has(made_for("/Subtype /Line /Rect [0 0 50 40] /C [0] "
+                           "/BS <</W 2>> /L [10 20 40 20] /LE [/None /Butt]"),
+      "40.0000 26.0000 m\n40.0000 14.0000 l\nS\n"));
+}
+
+TEST(Appearances, LeaderLinesHoldTheLineOffItsPoints) {
+  const string line = "/Subtype /Line /Rect [0 0 50 50] /C [0] "
+                      "/L [10 30 40 30] /LLE 2 /LLO 1 /LL ";
+  /* Positive is above a way to the right, as readers have it. */
+  const string below = made_for(line + "-10");
+  EXPECT_TRUE(has(below, "10.0000 29.0000 m\n10.0000 17.0000 l\nS\n"));
+  EXPECT_TRUE(has(below, "10.0000 19.0000 m\n40.0000 19.0000 l\nS\n"));
+  const string above = made_for(line + "10");
+  EXPECT_TRUE(has(above, "40.0000 31.0000 m\n40.0000 43.0000 l\nS\n"));
+  EXPECT_TRUE(has(above, "10.0000 41.0000 m\n40.0000 41.0000 l\nS\n"));
+}
+
+TEST(Appearances, ACloudyBorderIsBumpsStandingOutward) {
+  /* Intensity 1 and a border of 2: bumps of 10, inset by half of that. */
+  const string square = made_for("/Subtype /Square /Rect [0 0 52 32] /C [0] "
+                                 "/BS <</W 2>> /BE <</S /C /I 1>>");
+  EXPECT_TRUE(has(square, "6.0000 6.0000 m\n"
+                          "6.0000 -0.6667 16.0000 -0.6667 16.0000 6.0000 c\n"))
+      << square;
+  EXPECT_FALSE(has(square, " re\n"));
+  /* A polygon's stand outward whichever way round it is written. */
+  const struct {
+    const char * vertices;
+    const char * first_of_left;
+  } ways[] = {
+      {"/Vertices [10 10 30 10 30 30 10 30]", "\n3.3333 30.0000 3.3333 "},
+      {"/Vertices [10 10 10 30 30 30 30 10]", "\n3.3333 10.0000 3.3333 "},
+  };
+  for (const auto & way : ways) {
+    const string made = made_for("/Subtype /Polygon /Rect [0 0 40 40] /C [0] "
+                                 "/BE <</S /C /I 1>> " +
+        string(way.vertices));
+    EXPECT_TRUE(has(made, way.first_of_left)) << made;
+  }
+  const string round = made_for("/Subtype /Circle /Rect [0 0 60 60] /C [0] "
+                                "/BE <</S /C /I 1>>");
+  EXPECT_TRUE(has(round, " c\n"));
+  /* No intensity, or another style, is a plain border. */
+  for (const char * effect : {"/BE <</S /C>>", "/BE <</S /S /I 1>>"}) {
+    EXPECT_TRUE(has(made_for("/Subtype /Square /Rect [0 0 52 32] /C [0] " +
+                        string(effect)),
+        " re\n"));
+  }
+}
+
+namespace {
+
 } // namespace
 
 TEST(Appearances, TextMarkupIsDrawnOverItsQuadrilaterals) {
