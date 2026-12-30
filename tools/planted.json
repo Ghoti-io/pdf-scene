@@ -2336,7 +2336,7 @@
     "find": "    box[k] = box[k] > 4e6 ? 4e6 : box[k] < -4e6 ? -4e6 : box[k];",
     "replace": "    box[k] = box[k];",
     "tests": [
-      "testWrite"
+      "testRender"
     ]
   },
   {
@@ -2985,6 +2985,15 @@
   "replace": "\n",
   "tests": [
    "testWrite"
+  ]
+ },
+ {
+  "id": "render-vast-mask-uncut",
+  "file": "render/render.c",
+  "find": "      cut_to_seen(in, map, form->box);\n",
+  "replace": "\n",
+  "tests": [
+   "testRender"
   ]
  }
 ]

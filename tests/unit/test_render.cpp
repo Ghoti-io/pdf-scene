@@ -2089,6 +2089,37 @@ TEST(Transparency, AMaskWhoseGroupAsksForItselfEnds) {
   EXPECT_EQ(l.at(15, 5), NONE);
 }
 
+TEST(Transparency, AVastBoxUnderAMatrixThatEnlargesIsStillDrawn) {
+  /* Turned and enlarged ten times, a box of millions of units passes any
+   * rasterizer's coordinates.  As a form, and as a mask's group. */
+  const string vast = "<</Type /XObject /Subtype /Form "
+      "/BBox [-4000000 -4000000 4000000 4000000] "
+      "/Group <</S /Transparency>> /Length 14>>\n"
+      "stream\n0 0 2 2 re f  \nendstream";
+  Loaded form_of(file_with("10 1 -1 10 0 0 cm /F Do",
+      "/XObject <</F 5 0 R>>", {vast}));
+  form_of.draw();
+  EXPECT_EQ(form_of.at(5, 5), BLACK);
+  Loaded mask_of(file_with("10 1 -1 10 0 0 cm /M gs 0 0 2 2 re f",
+      "/ExtGState <</M <</SMask <</G 5 0 R /S /Alpha>>>>>>", {vast}));
+  mask_of.draw();
+  EXPECT_EQ(mask_of.at(5, 5), BLACK);
+}
+
+TEST(Transparency, ATilesVastBoxStaysWithinReach) {
+  /* A shading paints over its cell's box, which is as vast as a number goes. */
+  const string far = "1" + string(300, '0');
+  const string cell = "<</PatternType 1 /PaintType 1 /TilingType 1 /BBox [-" +
+      far + " -" + far + " " + far + " " + far +
+      "] /XStep 1000 /YStep 1000 /Resources <</Shading <</S <</ShadingType 2 "
+      "/ColorSpace /DeviceGray /Coords [0 0 1 0] /Extend [true true] "
+      "/Function <</FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [0]>>>>>>>> "
+      "/Length 5>>\nstream\n/S sh\nendstream";
+  Loaded l(file_with("/Pattern cs /P scn 0 0 20 10 re f",
+      "/Pattern <</P 5 0 R>>", {cell}));
+  EXPECT_EQ(l.render(), GPDFSCENE_OK);
+}
+
 TEST(Transparency, ABlendSpaceThatIsNotTheTargetsIsReported) {
   for (const char * space : {"/DeviceCMYK", "/DeviceRGB"}) {
     Loaded l(file_with("/A gs 0 0 20 10 re f", "/ExtGState <</A <</ca 0.5>>>>",

@@ -4222,16 +4222,23 @@ static GPDFSCENE_Result load_mask(
   state->blend = GSHSCENE_COMPOSITE_SRC_OVER;
   state->zoom += power_of(map);
   in->foreign = form->foreign;
-  for (drawing = form->drawings; drawing; drawing = drawing->next) {
+  for (drawing = form->vast ? NULL : form->drawings; drawing;
+       drawing = drawing->next) {
     if (same_inherited(&drawing->inherited, state)) {
       break;
     }
   }
   if (!drawing) {
     GPDFSCENE_Text * const collect = in->collect;
+    double box[4];
+    memcpy(box, form->box, sizeof box);
+    if (form->vast) {
+      cut_to_seen(in, map, form->box);
+    }
     in->collect = NULL;
     result = record_form(in, form, &drawing);
     in->collect = collect;
+    memcpy(form->box, box, sizeof box);
   }
   *state = saved;
   state->mask = NULL;
