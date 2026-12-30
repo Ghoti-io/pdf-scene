@@ -777,6 +777,21 @@ TEST(Write, GradientsAreShadings) {
   dump("gradients", pdf, draw(s.list));
 }
 
+TEST(Write, SlantedIsolinesMoveTheEndOfTheLine) {
+  Scene s;
+  GSHSCENE_Gradient g = axis(6, 6, 30, 6);
+  g.d[0] = g.d[1] = 1;
+  s.fill(s.box(2, 2, 40, 30),
+      graded(s, g, {{0, 1, 0, 0}, {1, 0, 0, 1}}));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  /* The nearest point to (6, 6) of the line through (30, 6) at 45 degrees. */
+  EXPECT_TRUE(has(pdf, "6.0 6.0 18.0 -6.0"));
+  dump("slanted", pdf, draw(s.list));
+}
+
 TEST(Write, GradientsThatRepeatAreCopiedAcrossWhatTheyFill) {
   Scene s;
   const std::vector<std::array<double, 4>> three = {
@@ -1193,10 +1208,9 @@ TEST(Write, APatternThatDoesNotTileIsNotWritten) {
   /* A tile with a gradient no shading says, and a pattern that runs one
    * way. */
   const GSHSCENE_Resource * unsaid = s.picture([](Scene & inner) {
-    GSHSCENE_Gradient slant = axis(0, 0, 3, 0);
-    slant.d[0] = slant.d[1] = 1;
     inner.fill(inner.box(0, 0, 3, 3),
-        graded(inner, slant, {{0, 1, 0, 0}, {1, 0, 0, 1}}));
+        graded(inner, circles(1, 1, 1, 1, 1, 2),
+            {{-2, 1, 0, 0}, {1, 0, 0, 1}}));
     inner.fill(inner.box(3, 0, 3, 3), rgba(0, 0, 0));
   });
   s.fill(s.box(0, 0, 12, 8), tiled(s, unsaid, 6, 6, move(0, 0)));
@@ -1413,8 +1427,12 @@ TEST(Write, WhatIsNotWrittenIsReported) {
   stops[1].color = rgba(1, 1, 1);
   gradient.stops = stops;
   gradient.stop_count = 2;
-  /* Isolines at a slant are no axial shading. */
-  gradient.d[0] = gradient.d[1] = 1;
+  /* Circles that would have to be smaller than nothing. */
+  gradient.kind = GSHSCENE_GRADIENT_RADIAL;
+  gradient.r0 = 1;
+  gradient.p1[0] = 0;
+  gradient.r1 = 4;
+  stops[0].offset = -1;
   const GSHSCENE_Resource * r = nullptr;
   ASSERT_EQ(
       gshscene_store_intern_gradient(s.store, &gradient, &r), GSHSCENE_OK);

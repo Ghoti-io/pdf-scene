@@ -30,6 +30,7 @@
  */
 
 #include "internal.h"
+#include <math.h>
 #include <ghoti.io/shape-scene/image_paint.h>
 #include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/mesh.h>
@@ -1419,9 +1420,32 @@ static GSHSCENE_Result shading_mask(
   return result;
 }
 
+/* A shading's isolines are at right angles to its line.  A linear gradient
+ * whose isolines run along `d` is the same one as that from `p0` to the nearest
+ * point of the isoline through `p1`; make it that one.  False when no finite
+ * point is that one.  (The list holds no gradient with isolines along its own
+ * line, which draws nothing.) */
+static bool square_on(GSHSCENE_Gradient * gradient) {
+  const double dx = gradient->d[0];
+  const double dy = gradient->d[1];
+  if (dx == 0 && dy == 0) {
+    return true;
+  }
+  const double cross = dx * (gradient->p1[1] - gradient->p0[1]) -
+      dy * (gradient->p1[0] - gradient->p0[0]);
+  const double share = cross / (dx * dx + dy * dy);
+  if (!isfinite(share)) {
+    return false;
+  }
+  gradient->p1[0] = gradient->p0[0] - share * dy;
+  gradient->p1[1] = gradient->p0[1] + share * dx;
+  gradient->d[0] = gradient->d[1] = 0;
+  return true;
+}
+
 /* The shading of a gradient paint over what is within `margin` of `path`; a
  * negative margin is one not known.  ::GSHSCENE_ERR_REFUSED for one a shading
- * does not say: a sweep, isolines at a slant, colors interpolated elsewhere
+ * does not say: a sweep, colors interpolated elsewhere
  * than in sRGB, stops of different alphas interpolated premultiplied, a line
  * of no length, ends that repeat past reach(), and more stops and copies than a
  * reader takes.  Stops that show through
@@ -1440,7 +1464,7 @@ static GSHSCENE_Result shading_of(Gpdfw_Run * run,
   const bool srgb = gradient.space.primaries == GCOL_PRIMARIES_SRGB &&
       gradient.space.transfer == GCOL_TRANSFER_SRGB;
   if ((!radial && gradient.kind != GSHSCENE_GRADIENT_LINEAR) ||
-      (!radial && (gradient.d[0] != 0 || gradient.d[1] != 0)) ||
+      (!radial && !square_on(&gradient)) ||
       (!srgb && !gshscene_color_space_is_target(&gradient.space)) ||
       !gradient.stop_count) {
     return GSHSCENE_ERR_REFUSED;

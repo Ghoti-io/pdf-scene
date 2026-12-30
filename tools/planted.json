@@ -2266,5 +2266,14 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "write-slant-end-unmoved",
+    "file": "write/sink.c",
+    "find": "  gradient->p1[0] = gradient->p0[0] - share * dy;\n",
+    "replace": "  gradient->p1[0] = gradient->p0[0] + share * dy;\n",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]
