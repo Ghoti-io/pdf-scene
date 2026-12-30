@@ -185,7 +185,8 @@ stands for something other than it did before, the run carries them as
 page carries each run's text as the page's own maps and replacement texts give it,
 so reading it back after writing says the same. A run the page does not fill,
 such as an invisible OCR layer or stroked text, carries it on a fill of zero
-alpha; in a knockout group no such fill is recorded. A damaged
+alpha, which in a knockout group goes under a clip of nothing, since even that
+fill would erase what is under it. A damaged
 program that cannot be cut down is embedded whole. A font's embedding
 permission bits are not enforced. What cannot be embedded (a Type 1 or bare
 CFF program, a face that gives no bytes), and even-odd runs, are written as
@@ -264,8 +265,8 @@ A Type 3 glyph is a content stream, recorded as a form is and placed by the
 font's matrix.  One that begins with `d1` takes the color the text is filled
 in, for its strokes too, and its own color operators are ignored.  A glyph's
 stream records no run, so a shown string's text is kept on a run of the
-glyphs' boxes that paints nothing; not in a knockout group, where that run
-would erase what is under it.
+glyphs' boxes that paints nothing, under a clip of nothing in a knockout
+group.
 
 The clipping modes gather the text object's glyph runs, and `ET` clips to all
 of them together.  Text that cannot be had, a Type 3 glyph's among it, is

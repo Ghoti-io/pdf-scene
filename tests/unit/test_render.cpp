@@ -3617,6 +3617,62 @@ TEST(Text, TextThatIsNotFilledIsStillWrittenBack) {
   EXPECT_EQ(page.at(2, 7), NONE);
 }
 
+TEST(Text, TextAKnockoutGroupDoesNotPaintErasesNothing) {
+  /* Hidden, then stroked: over a black square of a knockout group. */
+  for (const char * mode : {"3", "1"}) {
+    const string form = "0 0 20 10 re f 0.01 w BT " + string(mode) +
+        " Tr /F 10 Tf (AB) Tj ET 1 0 0 rg 0 0 1 10 re f ";
+    const string program = fonts::truetype({{3, 1, {{'A', 1}, {'B', 2}}}});
+    const string file = objects_file("/G Do",
+        "/Resources <</XObject <</G 8 0 R>>>>",
+        {"<</Type /Font /Subtype /TrueType /BaseFont /T "
+         "/Encoding /WinAnsiEncoding /FontDescriptor 6 0 R>>",
+            "<</Type /FontDescriptor /Flags 32 /FontFile2 7 0 R>>",
+            "<</Length " + std::to_string(program.size()) + ">>\nstream\n" +
+                program + "\nendstream",
+            "<</Type /XObject /Subtype /Form /BBox [0 0 20 10] "
+            "/Group <</S /Transparency /I true /K true>> "
+            "/Resources <</Font <</F 5 0 R>>>> /Length " +
+                std::to_string(form.size()) + ">>\nstream\n" + form +
+                "\nendstream"});
+    Loaded l(file);
+    l.draw();
+    for (int x = 1; x < 19; x++) {
+      EXPECT_EQ(l.at(x, 5), BLACK) << mode << " " << x;
+    }
+    /* What follows the text is painted as ever. */
+    EXPECT_EQ(l.at(0, 5), RED) << mode;
+    EXPECT_EQ(Extracted(file).said(), "AB") << mode;
+    EXPECT_EQ(Extracted(rewritten(file)).said(), "AB") << mode;
+  }
+}
+
+TEST(Type3, AKnockoutGroupKeepsItsTextAndErasesNothing) {
+  /* The square, then a Type 3 glyph covering a quarter of the em over it. */
+  const string form = "0 0 20 10 re f BT /T 10 Tf (A) Tj ET ";
+  const string glyph = "50 0 d0 0 0 50 50 re f";
+  const string file = objects_file("/G Do",
+      "/Resources <</XObject <</G 7 0 R>>>>",
+      {"<</Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] "
+       "/FontMatrix [0.01 0 0 0.01 0 0] /CharProcs <</box 6 0 R>> "
+       "/Encoding <</Differences [65 /box]>> /FirstChar 65 /Widths [50] "
+       "/ToUnicode 8 0 R>>",
+          stream_object(glyph),
+          "<</Type /XObject /Subtype /Form /BBox [0 0 20 10] "
+          "/Group <</S /Transparency /I true /K true>> "
+          "/Resources <</Font <</T 5 0 R>>>> /Length " +
+              std::to_string(form.size()) + ">>\nstream\n" + form +
+              "\nendstream",
+          stream_object("begincmap 1 begincodespacerange <00> <FF> "
+                        "endcodespacerange 1 beginbfchar <41> <005A> "
+                        "endbfchar endcmap")});
+  Loaded l(file);
+  l.draw();
+  EXPECT_EQ(l.at(8, 2), BLACK);
+  /* The page's runs carry it, which is what writing the page back reads. */
+  EXPECT_EQ(Extracted(rewritten(file)).said(), "Z");
+}
+
 TEST(Text, ACharacterTheCmapDoesNotSayIsStillWrittenBack) {
   /* Code 65 is alpha to the file, and glyph 1 is A to the program. */
   const string file = text_file("BT /F 10 Tf (AB) Tj ET",

@@ -2442,6 +2442,32 @@ static GPDFSCENE_Result attach_text(Interpreter * in,
   return from_scene(in, made);
 }
 
+/* Record `run` painting nothing, to carry its text.  In a knockout group even
+ * that erases what is under it, so there it goes under a clip of nothing. */
+static GPDFSCENE_Result fill_unseen(Interpreter * in,
+    const GSHSCENE_Resource * run, const GSHGEOM_Map * map, size_t count,
+    const Said * said) {
+  GSHSCENE_Paint nothing;
+  GPDFSCENE_Result result =
+      in->knockout ? clip_everything(in) : GPDFSCENE_OK;
+  memset(&nothing, 0, sizeof nothing);
+  nothing.kind = GSHSCENE_PAINT_SOLID;
+  const size_t before = gshscene_list_count(in->list);
+  if (result == GPDFSCENE_OK) {
+    result = from_scene(in,
+        gshscene_list_fill(
+            in->list, run, map, GSHGEOM_FILL_NONZERO, &nothing, 0, 0.0));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = attach_text(in, run, before, count, said);
+  }
+  if (result == GPDFSCENE_OK && in->knockout) {
+    in->states[in->depth].clips--;
+    result = from_scene(in, gshscene_list_clip_pop(in->list));
+  }
+  return result;
+}
+
 /* Paint a run of glyphs, whose space `to_text` carries into text space, as
  * the rendering mode says (9.3.6). */
 static GPDFSCENE_Result paint_run(Interpreter * in,
@@ -2465,10 +2491,8 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   const double linear[4] = {m.a, m.c, m.b, m.d};
   const double move[2] = {m.e, m.f};
 
-  /* A run with no fill of its own has its text on one that paints nothing.
-   * In a knockout group even that would erase what is under it. */
-  const bool unfilled =
-      !in->hidden && !fills && !in->knockout && said->known;
+  /* A run with no fill of its own has its text on one that paints nothing. */
+  const bool unfilled = !in->hidden && !fills && said->known;
   if ((!fills && !strokes && !clips && !unfilled) ||
       gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
     return GPDFSCENE_OK;
@@ -2511,16 +2535,7 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
   in->states[in->depth].mask = held;
   result = pop_group(in, opened, result);
   if (result == GPDFSCENE_OK && run && unfilled) {
-    const size_t before = gshscene_list_count(in->list);
-    GSHSCENE_Paint nothing;
-    memset(&nothing, 0, sizeof nothing);
-    nothing.kind = GSHSCENE_PAINT_SOLID;
-    result = from_scene(in,
-        gshscene_list_fill(
-            in->list, run, &map, GSHGEOM_FILL_NONZERO, &nothing, 0, 0.0));
-    if (result == GPDFSCENE_OK) {
-      result = attach_text(in, run, before, count, said);
-    }
+    result = fill_unseen(in, run, &map, count, said);
   }
   gshscene_resource_release(outline);
   gshscene_resource_release(run);
@@ -2568,7 +2583,6 @@ static GPDFSCENE_Result say_run(Interpreter * in,
   const double move[2] = {m.e, m.f};
   const GSHSCENE_Resource * run = NULL;
   GSHSCENE_Glyph_Run content;
-  GSHSCENE_Paint unseen;
   GSHGEOM_Map map;
   if (!said->known ||
       gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
@@ -2578,18 +2592,10 @@ static GPDFSCENE_Result say_run(Interpreter * in,
   content.source = GSHSCENE_GLYPHS_FROM_OUTLINES;
   content.glyph_count = count;
   content.glyphs = glyphs;
-  memset(&unseen, 0, sizeof unseen);
-  unseen.kind = GSHSCENE_PAINT_SOLID;
   GPDFSCENE_Result result = from_scene(
       in, gshscene_store_intern_glyph_run(in->store, &content, &run));
-  const size_t before = gshscene_list_count(in->list);
   if (result == GPDFSCENE_OK && run) {
-    result = from_scene(in,
-        gshscene_list_fill(
-            in->list, run, &map, GSHGEOM_FILL_NONZERO, &unseen, 0, 0.0));
-  }
-  if (result == GPDFSCENE_OK && run) {
-    result = attach_text(in, run, before, count, said);
+    result = fill_unseen(in, run, &map, count, said);
   }
   gshscene_resource_release(run);
   return result;
@@ -2774,10 +2780,9 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       state->scale != 0;
   /* Invisible text is shaped too, for what it says. */
   const bool outlined = drawable && (!in->hidden || clips);
-  /* A Type 3 font has no face; its text is kept on a run of its own.  In a
-   * knockout group that run would erase what is under it. */
+  /* A Type 3 font has no face; its text is kept on a run of its own. */
   const bool spoken = procs && !gpdfscene_font_face(font) && !in->hidden &&
-      !in->knockout && size != 0 && state->scale != 0;
+      size != 0 && state->scale != 0;
   GSHSCENE_Glyph * glyphs = NULL;
   Said said = {0};
   size_t count = 0;

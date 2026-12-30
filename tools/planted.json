@@ -1937,8 +1937,8 @@
   {
     "id": "run-text-invisible-dropped",
     "file": "render/render.c",
-    "find": "!in->hidden && !fills && !in->knockout && said->known;",
-    "replace": "false && !fills && !in->knockout && said->known;",
+    "find": "const bool unfilled = !in->hidden && !fills && said->known;",
+    "replace": "const bool unfilled = false;",
     "tests": [
       "testRender"
     ]
@@ -2794,6 +2794,33 @@
     "file": "appearance/appearance.c",
     "find": "if (codes->unit == 1 && (i == '\\n' || i == '\\r')) {",
     "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "knockout-hidden-text-erases",
+    "file": "render/render.c",
+    "find": "  GPDFSCENE_Result result =\n      in->knockout ? clip_everything(in) : GPDFSCENE_OK;\n  memset(&nothing, 0, sizeof nothing);\n  nothing.kind = GSHSCENE_PAINT_SOLID;\n  const size_t before = gshscene_list_count(in->list);\n  if (result == GPDFSCENE_OK) {\n    result = from_scene(in,\n        gshscene_list_fill(\n            in->list, run, map, GSHGEOM_FILL_NONZERO, &nothing, 0, 0.0));\n  }\n  if (result == GPDFSCENE_OK) {\n    result = attach_text(in, run, before, count, said);\n  }\n  if (result == GPDFSCENE_OK && in->knockout) {\n    in->states[in->depth].clips--;\n    result = from_scene(in, gshscene_list_clip_pop(in->list));\n  }\n",
+    "replace": "  GPDFSCENE_Result result =\n      GPDFSCENE_OK;\n  memset(&nothing, 0, sizeof nothing);\n  nothing.kind = GSHSCENE_PAINT_SOLID;\n  const size_t before = gshscene_list_count(in->list);\n  if (result == GPDFSCENE_OK) {\n    result = from_scene(in,\n        gshscene_list_fill(\n            in->list, run, map, GSHGEOM_FILL_NONZERO, &nothing, 0, 0.0));\n  }\n  if (result == GPDFSCENE_OK) {\n    result = attach_text(in, run, before, count, said);\n  }\n  if (0) {\n    in->states[in->depth].clips--;\n    result = from_scene(in, gshscene_list_clip_pop(in->list));\n  }\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "knockout-hidden-text-clip-left-on",
+    "file": "render/render.c",
+    "find": "  if (result == GPDFSCENE_OK && in->knockout) {\n    in->states[in->depth].clips--;\n    result = from_scene(in, gshscene_list_clip_pop(in->list));\n  }\n  return result;",
+    "replace": "  return result;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "knockout-type3-text-dropped",
+    "file": "render/render.c",
+    "find": "size != 0 && state->scale != 0;\n  GSHSCENE_Glyph * glyphs",
+    "replace": "size != 0 && state->scale != 0 && !in->knockout;\n  GSHSCENE_Glyph * glyphs",
     "tests": [
       "testRender"
     ]
