@@ -2608,6 +2608,32 @@ static void advances_open(
 /* The text of a run that is drawn as outlines, or not at all, as glyphs that
  * draw nothing where its own glyphs stand, so that it can be found and
  * copied. */
+/* The size text is set at to stand over a run of outlines, which states
+ * none: the tallest of its outlines; 0 where they have no height. */
+static double outline_size(const GSHSCENE_Glyph_Run * glyphs) {
+  double size = 0;
+  for (size_t i = 0; i < glyphs->glyph_count; i++) {
+    const GSHGEOM_Path * path =
+        gshscene_resource_path(glyphs->glyphs[i].outline);
+    GSHGEOM_Bounds bounds;
+    if (path &&
+        gshgeom_path_bounds(path, &bounds) == GSHGEOM_OK) {
+      size = fmax(size, bounds.max.y - bounds.min.y);
+    }
+  }
+  return size;
+}
+
+/* An outline's width in thousandths of `size`. */
+static double outline_advance(const GSHSCENE_Glyph * glyph, double size) {
+  const GSHGEOM_Path * path = gshscene_resource_path(glyph->outline);
+  GSHGEOM_Bounds bounds;
+  return path &&
+          gshgeom_path_bounds(path, &bounds) == GSHGEOM_OK
+      ? (bounds.max.x - bounds.min.x) / size * 1000
+      : 0;
+}
+
 static GSHSCENE_Result text_over(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const GSHGEOM_Map * map, bool * written) {
   GSHSCENE_Glyph_Run glyphs;
@@ -2617,8 +2643,12 @@ static GSHSCENE_Result text_over(Gpdfw_Run * run, const GSHSCENE_Item * item,
       gshscene_resource_kind(item->resource) != GSHSCENE_RESOURCE_GLYPH_RUN ||
       gshscene_resource_glyph_run(item->resource, &glyphs) != GSHSCENE_OK ||
       gshscene_resource_run_text(item->text, &text) != GSHSCENE_OK ||
-      glyphs.source != GSHSCENE_GLYPHS_FROM_FONT || !(glyphs.size > 0.0) ||
       text.cluster_count != glyphs.glyph_count || !text.length) {
+    return GSHSCENE_OK;
+  }
+  const bool faced = glyphs.source == GSHSCENE_GLYPHS_FROM_FONT;
+  const double size = faced ? glyphs.size : outline_size(&glyphs);
+  if (!(size > 0.0)) {
     return GSHSCENE_OK;
   }
   GSHSCENE_Result result = GSHSCENE_OK;
@@ -2630,7 +2660,10 @@ static GSHSCENE_Result text_over(Gpdfw_Run * run, const GSHSCENE_Item * item,
   gpdfw_matrix(content(run), map);
   gpdfw_text(content(run), "BT\n3 Tr\n");
   Advances advances;
-  advances_open(&advances, glyphs.face);
+  memset(&advances, 0, sizeof advances);
+  if (faced) {
+    advances_open(&advances, glyphs.face);
+  }
   uint32_t set = 0;
   for (size_t i = 0; result == GSHSCENE_OK && i < glyphs.glyph_count; i++) {
     const uint32_t start = text.clusters[i];
@@ -2657,13 +2690,14 @@ static GSHSCENE_Result text_over(Gpdfw_Run * run, const GSHSCENE_Item * item,
      * leaves one, and never wider than the way to what follows. */
     double width = 0;
     for (size_t j = i; j < next; j++) {
-      width += advance_of(&advances, glyphs.glyphs[j].id);
+      width += faced ? advance_of(&advances, glyphs.glyphs[j].id)
+                     : outline_advance(&glyphs.glyphs[j], size);
     }
     if (next < glyphs.glyph_count &&
         glyphs.glyphs[next].y == glyphs.glyphs[i].y &&
         glyphs.glyphs[next].x > glyphs.glyphs[i].x) {
       const double room =
-          (glyphs.glyphs[next].x - glyphs.glyphs[i].x) / glyphs.size * 1000;
+          (glyphs.glyphs[next].x - glyphs.glyphs[i].x) / size * 1000;
       /* The face may say less than the page's own widths did, so only a gap
        * as wide as a space is one. */
       width = width > 0 && width + 150 < room ? width : room;
@@ -2689,7 +2723,7 @@ static GSHSCENE_Result text_over(Gpdfw_Run * run, const GSHSCENE_Item * item,
         set = index;
         snprintf(operand, sizeof operand, "/F%u ", (unsigned)index);
         gpdfw_text(content(run), operand);
-        gpdfw_number(content(run), glyphs.size, 6);
+        gpdfw_number(content(run), size, 6);
         gpdfw_text(content(run), "Tf\n");
       }
       gpdfw_text(content(run), "1 0 0 -1 ");

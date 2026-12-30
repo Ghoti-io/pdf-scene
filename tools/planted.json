@@ -2527,5 +2527,23 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "type3-text-not-kept",
+    "file": "render/render.c",
+    "find": "  if (result == GPDFSCENE_OK && count && spoken) {",
+    "replace": "  if (result == GPDFSCENE_OK && !count && spoken) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-outline-text-no-size",
+    "file": "write/sink.c",
+    "find": "      size = fmax(size, bounds.max.y - bounds.min.y);",
+    "replace": "      size = fmin(size, bounds.max.y - bounds.min.y);",
+    "tests": [
+      "testWrite"
+    ]
   }
 ]

@@ -2531,6 +2531,70 @@ static GPDFSCENE_Result paint_run(Interpreter * in,
 static GPDFSCENE_Result draw_glyph(Interpreter * in,
     const gpdfscene_Font * font, uint8_t code, Matrix to_text);
 
+/* A glyph of a Type 3 font as the run that says it holds it: its box, which
+ * is never painted, in run space. */
+static GPDFSCENE_Result glyph_box(Interpreter * in, double width,
+    double height, const GSHSCENE_Resource ** out) {
+  GSHGEOM_Path * path = NULL;
+  GPDFSCENE_Result result =
+      from_geometry(in, gshgeom_path_create(NULL, NULL, 2, &path));
+  const GSHGEOM_Point corners[4] = {
+      {0, -height, 0}, {width, -height, 0}, {width, 0, 0}, {0, 0, 0}};
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(in, gshgeom_path_move_to(path, corners[0]));
+  }
+  for (int i = 1; result == GPDFSCENE_OK && i < 4; i++) {
+    result = from_geometry(in, gshgeom_path_line_to(path, corners[i]));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_geometry(in, gshgeom_path_close(path));
+  }
+  if (result == GPDFSCENE_OK) {
+    result = from_scene(in, gshscene_store_intern_path(in->store, path, out));
+  }
+  gshgeom_path_destroy(path);
+  return result;
+}
+
+/* What a run of Type 3 glyphs says.  Each was drawn by its own stream, which
+ * records no run, so one that paints nothing carries the text. */
+static GPDFSCENE_Result say_run(Interpreter * in,
+    const GSHSCENE_Glyph * glyphs, size_t count, Matrix to_text,
+    const Said * said) {
+  const Matrix to_user = multiply(to_text, in->text);
+  const Matrix m = multiply(
+      multiply(to_user, in->states[in->depth].ctm), in->page);
+  const double linear[4] = {m.a, m.c, m.b, m.d};
+  const double move[2] = {m.e, m.f};
+  const GSHSCENE_Resource * run = NULL;
+  GSHSCENE_Glyph_Run content;
+  GSHSCENE_Paint unseen;
+  GSHGEOM_Map map;
+  if (!said->known ||
+      gshgeom_map_from_matrix(2, linear, move, &map) != GSHGEOM_OK) {
+    return GPDFSCENE_OK;
+  }
+  memset(&content, 0, sizeof content);
+  content.source = GSHSCENE_GLYPHS_FROM_OUTLINES;
+  content.glyph_count = count;
+  content.glyphs = glyphs;
+  memset(&unseen, 0, sizeof unseen);
+  unseen.kind = GSHSCENE_PAINT_SOLID;
+  GPDFSCENE_Result result = from_scene(
+      in, gshscene_store_intern_glyph_run(in->store, &content, &run));
+  const size_t before = gshscene_list_count(in->list);
+  if (result == GPDFSCENE_OK && run) {
+    result = from_scene(in,
+        gshscene_list_fill(
+            in->list, run, &map, GSHGEOM_FILL_NONZERO, &unseen, 0, 0.0));
+  }
+  if (result == GPDFSCENE_OK && run) {
+    result = attach_text(in, run, before, count, said);
+  }
+  gshscene_resource_release(run);
+  return result;
+}
+
 /* `Tj` and `TJ`: show the strings of `array`, or `string` alone, moving by the
  * font's widths and the numbers between them (9.4.3 and 9.4.4). */
 
@@ -2710,6 +2774,10 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       state->scale != 0;
   /* Invisible text is shaped too, for what it says. */
   const bool outlined = drawable && (!in->hidden || clips);
+  /* A Type 3 font has no face; its text is kept on a run of its own.  In a
+   * knockout group that run would erase what is under it. */
+  const bool spoken = procs && !gpdfscene_font_face(font) && !in->hidden &&
+      !in->knockout && size != 0 && state->scale != 0;
   GSHSCENE_Glyph * glyphs = NULL;
   Said said = {0};
   size_t count = 0;
@@ -2752,7 +2820,7 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
       note(in, GPDFSCENE_SKIPPED_DAMAGE);
       continue;
     }
-    if (outlined && length > room - count) {
+    if ((outlined || spoken) && length > room - count) {
       size_t wanted = count + length > 2 * room ? count + length : 2 * room;
       GSHSCENE_Glyph * grown = in->allocator->realloc_fn(
           in->allocator->ctx, glyphs, wanted * sizeof *glyphs);
@@ -2832,12 +2900,35 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
         }
         count++;
       }
+      if (spoken) {
+        memset(&glyphs[count], 0, sizeof glyphs[count]);
+        glyphs[count].id = code.glyph;
+        glyphs[count].x = sign * at / state->scale;
+        result = glyph_box(in, fabs(code.advance / 1000 * size),
+            fabs(size), &glyphs[count].outline);
+        if (result != GPDFSCENE_OK) {
+          break;
+        }
+        count++;
+        if (!say_glyph(in, font, &code, count - 1, &said)) {
+          result = GPDFSCENE_ERR_OOM;
+          break;
+        }
+      }
       step = code.advance / 1000 * size + state->char_space +
           (code.spaced ? state->word_space : 0);
       at += vertical ? step : step * state->scale;
     }
   }
-  if (result == GPDFSCENE_OK && count) {
+  if (result == GPDFSCENE_OK && count && spoken) {
+    result = say_run(in, glyphs, count,
+        (Matrix){sign * state->scale, 0.0, 0.0, -sign, 0.0, state->rise},
+        &said);
+  }
+  for (size_t k = 0; spoken && k < count; k++) {
+    gshscene_resource_release(glyphs[k].outline);
+  }
+  if (result == GPDFSCENE_OK && count && !spoken) {
     /* The run's y is down and its size positive. */
     result = paint_run(in, glyphs, count,
         (Matrix){

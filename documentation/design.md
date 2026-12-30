@@ -191,8 +191,7 @@ permission bits are not enforced. What cannot be embedded (a Type 1 or bare
 CFF program, a face that gives no bytes), and even-odd runs, are written as
 outlines; where the run has text, it is written over them in invisible glyphs
 of a `Type3` font that draws nothing, standing where the run's glyphs stand. A
-rewritten page is then searchable, though this library cannot shape such a font
-again, so a second rewrite of it keeps no text.
+rewritten page is then searchable, and stays so when it is rewritten again.
 
 ## Color
 
@@ -263,7 +262,10 @@ A glyph stored out of order in a TrueType program is still read.
 
 A Type 3 glyph is a content stream, recorded as a form is and placed by the
 font's matrix.  One that begins with `d1` takes the color the text is filled
-in, for its strokes too, and its own color operators are ignored.
+in, for its strokes too, and its own color operators are ignored.  A glyph's
+stream records no run, so a shown string's text is kept on a run of the
+glyphs' boxes that paints nothing; not in a knockout group, where that run
+would erase what is under it.
 
 The clipping modes gather the text object's glyph runs, and `ET` clips to all
 of them together.  Text that cannot be had, a Type 3 glyph's among it, is

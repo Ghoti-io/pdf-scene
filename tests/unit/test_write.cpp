@@ -2108,6 +2108,45 @@ TEST(Write, TextOfOutlinedRunsIsStillThere) {
   EXPECT_EQ(said(pdf), U"AB\U0001F600z" + std::u32string(40, U'q'));
 }
 
+/** The first page of a written file, read and written again. */
+string written_again(const string & bytes) {
+  GPDF_Source * source = nullptr;
+  GPDF_Doc * doc = nullptr;
+  GSHSCENE_Store * store = nullptr;
+  GSHSCENE_List * list = nullptr;
+  GPDFSCENE_Page_Report report = {};
+  EXPECT_EQ(gpdf_source_create_memory(
+                nullptr, bytes.data(), bytes.size(), &source),
+      GPDF_OK);
+  EXPECT_EQ(gpdf_doc_load(nullptr, source, nullptr, &doc), GPDF_OK);
+  EXPECT_EQ(gshscene_store_create(nullptr, nullptr, &store), GSHSCENE_OK);
+  EXPECT_EQ(
+      gshscene_list_create(nullptr, nullptr, store, &list), GSHSCENE_OK);
+  EXPECT_EQ(gpdfscene_render_page(doc, 0, store, list, nullptr, &report),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gshscene_list_close(list), GSHSCENE_OK);
+  const string out = write(list);
+  gshscene_list_destroy(list);
+  gshscene_store_destroy(store);
+  gpdf_doc_free(doc);
+  gpdf_source_destroy(source);
+  return out;
+}
+
+TEST(Write, TextInTheBlankFontOutlivesAnotherRewrite) {
+  Font font;
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1}, 1.0, true);
+  font.show(s, {2, 1}, 30, "\xf0\x9f\x98\x80z", {0, 4}, 0.0, true);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const std::u32string expected = U"AB\U0001F600z";
+  const string once = write(s.list);
+  EXPECT_EQ(said(once), expected);
+  const string twice = written_again(once);
+  EXPECT_EQ(said(twice), expected);
+  EXPECT_EQ(said(written_again(twice)), expected);
+}
+
 TEST(Write, ARunWithAGlyphThatCannotBeReadDrawsTheOthers) {
   Font font;
   Scene s;
