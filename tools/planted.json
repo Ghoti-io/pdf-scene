@@ -2540,8 +2540,8 @@
   {
     "id": "write-outline-text-no-size",
     "file": "write/sink.c",
-    "find": "      size = fmax(size, bounds.max.y - bounds.min.y);",
-    "replace": "      size = fmin(size, bounds.max.y - bounds.min.y);",
+    "find": "      size = gmath_fmax(size, bounds.max.y - bounds.min.y);",
+    "replace": "      size = gmath_fmin(size, bounds.max.y - bounds.min.y);",
     "tests": [
       "testWrite"
     ]

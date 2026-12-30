@@ -2618,7 +2618,7 @@ static double outline_size(const GSHSCENE_Glyph_Run * glyphs) {
     GSHGEOM_Bounds bounds;
     if (path &&
         gshgeom_path_bounds(path, &bounds) == GSHGEOM_OK) {
-      size = fmax(size, bounds.max.y - bounds.min.y);
+      size = gmath_fmax(size, bounds.max.y - bounds.min.y);
     }
   }
   return size;
