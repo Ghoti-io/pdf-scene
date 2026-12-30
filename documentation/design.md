@@ -138,9 +138,12 @@ is refused.
 An image paint is written as an image: the samples of its window, at 8 bits or
 else 16, its alpha as a soft mask. An alpha-only image of
 two values is a stencil in the tint's color; any other is the tint under a soft
-mask. An image XObject does not continue past its edges, so a paint that pads,
-repeats or reflects is refused where the outline leaves the image. So are
-strokes and colors that are not sRGB.
+mask. An image XObject does not continue past its edges, so where the outline
+leaves an image that pads, repeats or reflects, the image is drawn again in a
+form: a copy to each length, turned over where it reflects, or its edge samples
+stretched where it pads, to at most 4096 pieces. A stroke's outline is filled
+the same way, one with a width in device units only where the image does not
+continue. Colors that are not sRGB are refused.
 
 A tiling pattern that repeats both ways inside its cell is written as a PDF
 tiling pattern whose one operator draws the tile, itself a form. An uncolored

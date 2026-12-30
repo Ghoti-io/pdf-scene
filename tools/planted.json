@@ -2045,8 +2045,8 @@
   {
     "id": "write-image-edge-ignored",
     "file": "write/sink.c",
-    "find": "!on_image(path, &image.map, image.window))) {",
-    "replace": "false)) {",
+    "find": "  const bool leaves = continues &&\n",
+    "replace": "  const bool leaves = continues && !path &&\n",
     "tests": [
       "testWrite"
     ]
@@ -2054,8 +2054,8 @@
   {
     "id": "write-image-window-ignored",
     "file": "write/sink.c",
-    "find": "const double move[2] = {image.window[0], image.window[3]};",
-    "replace": "const double move[2] = {0, image.window[3]};",
+    "find": "const double from[2] = {image.window[0], image.window[1]};",
+    "replace": "const double from[2] = {0, image.window[1]};",
     "tests": [
       "testWrite"
     ]
@@ -2425,6 +2425,51 @@
     "file": "write/sink.c",
     "find": "            element.verb == GSHGEOM_VERB_ARC)) {",
     "replace": "            element.verb == GSHGEOM_VERB_ARC) && !count) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-reflect-unflipped",
+    "file": "write/sink.c",
+    "find": "          extend == GSHSCENE_IMAGE_EXTEND_REFLECT &&\n",
+    "replace": "          extend == GSHSCENE_IMAGE_EXTEND_REPEAT &&\n",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-pad-before-dropped",
+    "file": "write/sink.c",
+    "find": "  if (extend == GSHSCENE_IMAGE_EXTEND_PAD && low < first) {",
+    "replace": "  if (extend == GSHSCENE_IMAGE_EXTEND_PAD && low < first - 1e9) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-pad-wrong-edge",
+    "file": "write/sink.c",
+    "find": "      pieces[count] = (Piece){last - 1, last, last, high + 1, false};",
+    "replace": "      pieces[count] = (Piece){first, first + 1, last, high + 1, false};",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-window-shared",
+    "file": "write/sink.c",
+    "find": "          !memcmp(run->forms[index].window, window,\n              sizeof run->forms[index].window))) {",
+    "replace": "          window)) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-stroke-no-margin",
+    "file": "write/sink.c",
+    "find": "        ? image_of(run, &item->paint, path, margin, rgba, &shade)",
+    "replace": "        ? image_of(run, &item->paint, path, 0, rgba, &shade)",
     "tests": [
       "testWrite"
     ]

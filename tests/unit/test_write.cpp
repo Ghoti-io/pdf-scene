@@ -1322,21 +1322,53 @@ TEST(Write, ImagePaintsAreImages) {
   dump("images", pdf, draw(s.list));
 }
 
-TEST(Write, AnImageContinuedPastItsEdgeIsNotWritten) {
+TEST(Write, AnImageContinuedPastItsEdgeIsDrawnAgain) {
   Scene s;
-  const GSHSCENE_Resource * one = image_of(s, 2, 2, GIMG_PIXEL_GRAY8, 1, 8,
-      [](uint32_t x, uint32_t, uint32_t) { return x * 255; });
-  /* Padded past the image; then the same, left unpainted there. */
-  s.fill(s.box(0, 0, 20, 8), pictured(s, one, 0, 0, 4));
-  s.fill(s.box(0, 10, 20, 8),
-      pictured(s, one, 0, 10, 4, [](GSHSCENE_Image_Paint & p) {
-        p.extend_x = p.extend_y = GSHSCENE_IMAGE_EXTEND_NONE;
+  /* Three by two, each texel its own color, so that a copy turned or placed
+   * wrongly shows. */
+  const GSHSCENE_Resource * six = image_of(s, 3, 2, GIMG_PIXEL_RGBA8, 4, 8,
+      [](uint32_t x, uint32_t y, uint32_t c) {
+        return c == 0 ? x * 120 : c == 1 ? y * 255 : c == 2 ? (x + y) * 80 : 255;
+      });
+  const uint32_t modes[3] = {GSHSCENE_IMAGE_EXTEND_PAD,
+      GSHSCENE_IMAGE_EXTEND_REPEAT, GSHSCENE_IMAGE_EXTEND_REFLECT};
+  /* Each mode along x and, one over, along y. */
+  for (int i = 0; i < 3; i++) {
+    s.fill(s.box(1 + 16 * i, 1, 15, 22),
+        pictured(s, six, 5 + 16 * i, 6, 3, [&](GSHSCENE_Image_Paint & p) {
+          p.extend_x = modes[i];
+          p.extend_y = modes[(i + 1) % 3];
+        }));
+  }
+  /* One direction only: nothing above or below the image. */
+  s.fill(s.box(1, 26, 20, 12),
+      pictured(s, six, 5, 28, 3, [](GSHSCENE_Image_Paint & p) {
+        p.extend_x = GSHSCENE_IMAGE_EXTEND_REPEAT;
+        p.extend_y = GSHSCENE_IMAGE_EXTEND_NONE;
+      }));
+  /* A stroke, whose outline reaches past its path. */
+  s.stroke(s.path([](GSHGEOM_Path * p) {
+    gshgeom_path_move_to(p, P(26, 32));
+    gshgeom_path_line_to(p, P(42, 32));
+  }), s.style([](GSHSCENE_Stroke_Style & st) { st.width = 10; }),
+      pictured(s, six, 30, 30, 3, [](GSHSCENE_Image_Paint & p) {
+        p.extend_x = p.extend_y = GSHSCENE_IMAGE_EXTEND_REFLECT;
       }));
   ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_LT(reread(s), 100);
+
+  /* More copies than are written. */
+  Scene far;
+  const GSHSCENE_Resource * one = image_of(far, 2, 2, GIMG_PIXEL_GRAY8, 1, 8,
+      [](uint32_t x, uint32_t, uint32_t) { return x * 255; });
+  far.fill(far.box(0, 0, 40, 40),
+      pictured(far, one, 0, 0, 0.01, [](GSHSCENE_Image_Paint & p) {
+        p.extend_x = p.extend_y = GSHSCENE_IMAGE_EXTEND_REPEAT;
+      }));
+  ASSERT_EQ(gshscene_list_close(far.list), GSHSCENE_OK);
   size_t refused = 9;
-  const string pdf = write(s.list, &refused);
+  write(far.list, &refused);
   EXPECT_EQ(refused, 1u);
-  EXPECT_EQ(times(pdf, "/Subtype /Image"), 1u);
 }
 
 /* A tiling of `tile`, cells `w` by `h` from the origin of `map`. */

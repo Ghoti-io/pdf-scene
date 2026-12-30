@@ -77,6 +77,7 @@ typedef struct {
   const GSHSCENE_Resource * paint; /* An image's; NULL for a form. */
   bool stencil;
   double color[4]; /* An alpha-only image's tint. */
+  uint32_t window[4]; /* The samples an image holds. */
 } Gpdfw_Form;
 
 typedef struct {
@@ -105,6 +106,7 @@ typedef struct {
   size_t base;        /* Chain levels already applied by placing the frame. */
   int is_form;        /* A picture's; otherwise the page or a group. */
   int unbounded; /* A group where the page's edges are not known. */
+  double box[4]; /* A form's, left, top, width and height; 0 wide for none. */
   uint64_t picture;   /* A picture's key. */
   int scale;
   double scaling;     /* Target units per unit of the frame's content. */
@@ -447,6 +449,12 @@ static GSHSCENE_Result frame_to_form(Gpdfw_Run * run, size_t * out_index) {
     y = 0;
     width = run->sink->config.width;
     height = run->sink->config.height;
+  }
+  if (frame->box[2] > 0) {
+    x = frame->box[0];
+    y = frame->box[1];
+    width = frame->box[2];
+    height = frame->box[3];
   }
 
   const GPDF_Object * values[5] = {0};
@@ -806,7 +814,8 @@ typedef struct {
   bool image;
   bool pattern; /* A color of its own: `map` is not used. */
   GSHGEOM_Map square;     /* An image's unit square, to its texels. */
-  const double * stencil; /* The color a stencil takes, or NULL. */
+  bool stencil;           /* An image that takes `color`. */
+  double color[4];
   const GPDF_Object * soft; /* A gradient's alpha as a soft mask, or NULL. */
 } Shade;
 
@@ -2143,93 +2152,268 @@ static GSHSCENE_Result shading_of(Gpdfw_Run * run,
 
 /* ---- Image paints -------------------------------------------------------- */
 
-/* Whether the outline stays on the image: its bounds, in texels, within the
- * window.  Past it the paint continues the image, which an image XObject does
- * not. */
-static bool on_image(const GSHGEOM_Path * path, const GSHGEOM_Map * map,
-    const uint32_t window[4]) {
+/* The bounds, in texels, of what is within `margin` of the outline.  False
+ * where they cannot be had. */
+static bool texels(const GSHGEOM_Path * path, const GSHGEOM_Map * map,
+    double margin, double low[2], double high[2]) {
   GSHGEOM_Bounds bounds;
   const double determinant =
       map->m[0][0] * map->m[1][1] - map->m[0][1] * map->m[1][0];
-  if (gshgeom_path_bounds(path, &bounds) != GSHGEOM_OK || determinant == 0) {
+  if (margin < 0 || gshgeom_path_bounds(path, &bounds) != GSHGEOM_OK ||
+      determinant == 0) {
     return false;
   }
   for (int corner = 0; corner < 4; corner++) {
-    const double px = (corner & 1 ? bounds.max.x : bounds.min.x) - map->t[0];
-    const double py = (corner & 2 ? bounds.max.y : bounds.min.y) - map->t[1];
-    const double x =
-        (map->m[1][1] * px - map->m[0][1] * py) / determinant;
-    const double y =
-        (map->m[0][0] * py - map->m[1][0] * px) / determinant;
-    /* Half a texel past the edge is still the edge texel either way. */
-    if (x < window[0] - 0.5 || x > window[2] + 0.5 || y < window[1] - 0.5 ||
-        y > window[3] + 0.5) {
-      return false;
+    const double px =
+        (corner & 1 ? bounds.max.x + margin : bounds.min.x - margin) -
+        map->t[0];
+    const double py =
+        (corner & 2 ? bounds.max.y + margin : bounds.min.y - margin) -
+        map->t[1];
+    const double at[2] = {
+        (map->m[1][1] * px - map->m[0][1] * py) / determinant,
+        (map->m[0][0] * py - map->m[1][0] * px) / determinant};
+    for (int k = 0; k < 2; k++) {
+      low[k] = !corner || at[k] < low[k] ? at[k] : low[k];
+      high[k] = !corner || at[k] > high[k] ? at[k] : high[k];
     }
   }
   return true;
 }
 
-/* The image of an image paint, to fill `path` with.  `alpha` is made the
- * paint's opacity.  ::GSHSCENE_ERR_REFUSED for one that is not said: a paint
- * that continues the image past its edges where the outline goes, or colors
- * that are not sRGB. */
-static GSHSCENE_Result image_of(Gpdfw_Run * run, const GSHSCENE_Paint * paint,
-    const GSHGEOM_Path * path, double alpha[4], Shade * out) {
-  GSHSCENE_Image_Paint image;
-  if (gshscene_resource_image_paint(paint->resource, &image) != GSHSCENE_OK ||
-      ((image.extend_x != GSHSCENE_IMAGE_EXTEND_NONE ||
-           image.extend_y != GSHSCENE_IMAGE_EXTEND_NONE) &&
-          !on_image(path, &image.map, image.window))) {
-    return GSHSCENE_ERR_REFUSED;
-  }
+/* The image XObject of a window of a paint's image, and its number. */
+static GSHSCENE_Result image_form(Gpdfw_Run * run,
+    const GSHSCENE_Paint * paint, const GSHSCENE_Image_Paint * image,
+    const uint32_t window[4], const double tint[4], size_t * out_index) {
   size_t index = 0;
-  while (index < run->form_count && run->forms[index].paint != paint->resource) {
+  while (index < run->form_count &&
+      !(run->forms[index].paint == paint->resource &&
+          !memcmp(run->forms[index].window, window,
+              sizeof run->forms[index].window))) {
     index++;
   }
-  if (index == run->form_count) {
-    Gpdfw_Form form = {0};
-    double tint[4] = {0};
-    GSHSCENE_Result result = image.tint
-        ? paint_rgba(run, image.tint, tint)
-        : GSHSCENE_OK;
-    bool masked = false;
-    if (result == GSHSCENE_OK) {
-      result = gpdfw_image_add(run->document, &run->sink->allocator,
-          image.image, image.window,
-          image.magnify != GSHSCENE_IMAGE_FILTER_NEAREST,
-          image.tint ? tint : NULL, &form.ref, &form.stencil, &masked);
-    }
-    if (result != GSHSCENE_OK) {
-      return result;
-    }
-    form.paint = paint->resource;
-    memcpy(form.color, tint, sizeof tint);
-    Gpdfw_Form * grown = grow(run, run->forms, run->form_count,
-        &run->form_capacity, sizeof *grown);
-    if (!grown) {
-      return GSHSCENE_ERR_OOM;
-    }
-    run->forms = grown;
-    run->forms[run->form_count++] = form;
-    run->transparency = run->transparency || masked;
+  *out_index = index;
+  if (index < run->form_count) {
+    return GSHSCENE_OK;
   }
-  const Gpdfw_Form * form = &run->forms[index];
-  /* An image's first row is at the top of its unit square. */
-  const double linear[4] = {(double)image.window[2] - image.window[0], 0, 0,
-      (double)image.window[1] - image.window[3]};
-  const double move[2] = {image.window[0], image.window[3]};
-  if (gshgeom_map_from_matrix(2, linear, move, &out->square) != GSHGEOM_OK) {
+  Gpdfw_Form form = {0};
+  bool masked = false;
+  GSHSCENE_Result result = gpdfw_image_add(run->document,
+      &run->sink->allocator, image->image, window,
+      image->magnify != GSHSCENE_IMAGE_FILTER_NEAREST,
+      image->tint ? tint : NULL, &form.ref, &form.stencil, &masked);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  form.paint = paint->resource;
+  memcpy(form.color, tint, sizeof form.color);
+  memcpy(form.window, window, sizeof form.window);
+  Gpdfw_Form * grown = grow(run, run->forms, run->form_count,
+      &run->form_capacity, sizeof *grown);
+  if (!grown) {
+    return GSHSCENE_ERR_OOM;
+  }
+  run->forms = grown;
+  run->forms[run->form_count++] = form;
+  run->transparency = run->transparency || masked;
+  return GSHSCENE_OK;
+}
+
+/* The map of an image's unit square, whose first row is at its top, to
+ * `from` .. `to` in texels, turned over along an axis in `flip`. */
+static GSHSCENE_Result square_map(const double from[2], const double to[2],
+    const bool flip[2], GSHGEOM_Map * out) {
+  const double wide = to[0] - from[0];
+  const double high = to[1] - from[1];
+  const double linear[4] = {
+      flip[0] ? -wide : wide, 0, 0, flip[1] ? high : -high};
+  const double move[2] = {
+      flip[0] ? to[0] : from[0], flip[1] ? from[1] : to[1]};
+  return geometry(gshgeom_map_from_matrix(2, linear, move, out));
+}
+
+/* The most copies and edges an image paint is drawn with where it continues
+ * its image. */
+#define MOST_PIECES 4096
+
+/* One stretch of an axis: the samples `first` .. `last` drawn over `from` ..
+ * `to`. */
+typedef struct {
+  uint32_t first, last;
+  double from, to;
+  bool flip;
+} Piece;
+
+/* The stretches that continue the window `first` .. `last` along an axis over
+ * `low` .. `high`; 0 for more than MOST_PIECES.  `pieces` may be NULL, to
+ * count them. */
+static size_t pieces_of(uint32_t extend, uint32_t first, uint32_t last,
+    double low, double high, Piece * pieces) {
+  const double length = (double)last - first;
+  if (extend == GSHSCENE_IMAGE_EXTEND_REPEAT ||
+      extend == GSHSCENE_IMAGE_EXTEND_REFLECT) {
+    const double begin = gmath_floor((low - first) / length);
+    const double end = gmath_floor((high - first) / length);
+    if (!(end - begin < MOST_PIECES)) {
+      return 0;
+    }
+    const size_t count = (size_t)(end - begin) + 1;
+    for (size_t i = 0; pieces && i < count; i++) {
+      const double k = begin + (double)i;
+      pieces[i] = (Piece){first, last, first + k * length,
+          first + (k + 1) * length,
+          extend == GSHSCENE_IMAGE_EXTEND_REFLECT &&
+              gmath_fabs(gmath_fmod(k, 2)) == 1};
+    }
+    return count;
+  }
+  size_t count = 0;
+  if (pieces) {
+    pieces[count] = (Piece){first, last, first, last, false};
+  }
+  count++;
+  if (extend == GSHSCENE_IMAGE_EXTEND_PAD && low < first) {
+    if (pieces) {
+      pieces[count] = (Piece){first, first + 1, low - 1, first, false};
+    }
+    count++;
+  }
+  if (extend == GSHSCENE_IMAGE_EXTEND_PAD && high > last) {
+    if (pieces) {
+      pieces[count] = (Piece){last - 1, last, last, high + 1, false};
+    }
+    count++;
+  }
+  return count;
+}
+
+/* An image XObject does not continue past its edges.  Where the outline
+ * leaves it, make a form, in texels, of the copies or stretched edges that
+ * cover `low` .. `high`. */
+static GSHSCENE_Result continued(Gpdfw_Run * run,
+    const GSHSCENE_Paint * paint, const GSHSCENE_Image_Paint * image,
+    const double tint[4], const double low[2], const double high[2],
+    size_t * out_index) {
+  const uint32_t extend[2] = {image->extend_x, image->extend_y};
+  size_t count[2];
+  for (int k = 0; k < 2; k++) {
+    count[k] = pieces_of(extend[k], image->window[k], image->window[k + 2],
+        low[k], high[k], NULL);
+  }
+  if (!count[0] || !count[1] || count[0] * count[1] > MOST_PIECES) {
     return GSHSCENE_ERR_REFUSED;
+  }
+  const GPDF_Allocator * a = &run->sink->allocator;
+  Piece * pieces = a->malloc_fn(a->ctx, (count[0] + count[1]) * sizeof *pieces);
+  if (!pieces) {
+    return GSHSCENE_ERR_OOM;
+  }
+  for (int k = 0; k < 2; k++) {
+    pieces_of(extend[k], image->window[k], image->window[k + 2], low[k],
+        high[k], pieces + (k ? count[0] : 0));
+  }
+  GSHSCENE_Result result = frame_push(run, 0, top(run)->base);
+  if (result == GSHSCENE_OK) {
+    /* In texels, where the limit that suits a page would be far past a
+     * rasterizer's reach once drawn. */
+    top(run)->is_form = 1;
+    top(run)->box[0] = low[0] - 1;
+    top(run)->box[1] = low[1] - 1;
+    top(run)->box[2] = high[0] - low[0] + 2;
+    top(run)->box[3] = high[1] - low[1] + 2;
+  }
+  for (size_t j = 0; result == GSHSCENE_OK && j < count[1]; j++) {
+    for (size_t i = 0; result == GSHSCENE_OK && i < count[0]; i++) {
+      const Piece * x = &pieces[i];
+      const Piece * y = &pieces[count[0] + j];
+      const uint32_t window[4] = {x->first, y->first, x->last, y->last};
+      const double from[2] = {x->from, y->from};
+      const double to[2] = {x->to, y->to};
+      const bool flip[2] = {x->flip, y->flip};
+      size_t index = 0;
+      GSHGEOM_Map square;
+      result = image_form(run, paint, image, window, tint, &index);
+      if (result == GSHSCENE_OK) {
+        result = square_map(from, to, flip, &square);
+      }
+      if (result == GSHSCENE_OK) {
+        gpdfw_text(content(run), "q\n");
+        gpdfw_matrix(content(run), &square);
+        result = draw_form(run, index);
+        gpdfw_text(content(run), "Q\n");
+      }
+    }
+  }
+  a->free_fn(a->ctx, pieces);
+  return result == GSHSCENE_OK ? frame_to_form(run, out_index) : result;
+}
+
+/* The image of an image paint, to fill what is within `margin` of `path`; a
+ * negative margin is one not known.  `alpha` is made the paint's opacity.
+ * ::GSHSCENE_ERR_REFUSED for one that is not said: a paint continued where
+ * the outline cannot be measured or over more copies than MOST_PIECES, or
+ * colors that are not sRGB. */
+static GSHSCENE_Result image_of(Gpdfw_Run * run, const GSHSCENE_Paint * paint,
+    const GSHGEOM_Path * path, double margin, double alpha[4], Shade * out) {
+  GSHSCENE_Image_Paint image;
+  if (gshscene_resource_image_paint(paint->resource, &image) != GSHSCENE_OK) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  double tint[4] = {0};
+  GSHSCENE_Result result = image.tint
+      ? paint_rgba(run, image.tint, tint)
+      : GSHSCENE_OK;
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  double low[2], high[2];
+  const bool continues = image.extend_x != GSHSCENE_IMAGE_EXTEND_NONE ||
+      image.extend_y != GSHSCENE_IMAGE_EXTEND_NONE;
+  const bool measured =
+      continues && texels(path, &image.map, margin, low, high);
+  if (continues && !measured) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  /* Half a texel past the edge is still the edge texel either way. */
+  const bool leaves = continues &&
+      (low[0] < image.window[0] - 0.5 || high[0] > image.window[2] + 0.5 ||
+          low[1] < image.window[1] - 0.5 || high[1] > image.window[3] + 0.5);
+  size_t index = 0;
+  result = image_form(run, paint, &image, image.window, tint, &index);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  const bool stencil = run->forms[index].stencil;
+  if (leaves) {
+    static const double identity[4] = {1, 0, 0, 1};
+    static const double origin[2] = {0, 0};
+    result = continued(run, paint, &image, tint, low, high, &index);
+    if (result == GSHSCENE_OK) {
+      result = geometry(
+          gshgeom_map_from_matrix(2, identity, origin, &out->square));
+    }
+  }
+  else {
+    const double from[2] = {image.window[0], image.window[1]};
+    const double to[2] = {image.window[2], image.window[3]};
+    const bool flip[2] = {false, false};
+    result = square_map(from, to, flip, &out->square);
+  }
+  if (result != GSHSCENE_OK) {
+    return result;
   }
   out->image = true;
   out->index = (uint32_t)index;
   out->map = image.map;
   alpha[3] = paint->rgba[3];
   if (image.tint) {
-    alpha[3] *= form->color[3];
+    alpha[3] *= tint[3];
   }
-  out->stencil = form->stencil ? form->color : NULL;
+  /* A stencil takes the color in force where it is drawn. */
+  if (stencil) {
+    memcpy(out->color, tint, sizeof tint);
+  }
+  out->stencil = stencil;
   return GSHSCENE_OK;
 }
 
@@ -2279,7 +2463,7 @@ static GSHSCENE_Result fill_path(Gpdfw_Run * run, const GSHGEOM_Path * path,
     if (shade->image) {
       gpdfw_matrix(content(run), &shade->square);
       if (shade->stencil) {
-        write_color(run, shade->stencil, "rg\n");
+        write_color(run, shade->color, "rg\n");
       }
       if (result == GSHSCENE_OK) {
         result = draw_form(run, shade->index);
@@ -2586,7 +2770,7 @@ static GSHSCENE_Result fill_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   if (result == GSHSCENE_OK && image) {
     result = outline_of(run, item->resource, &path, &owned);
     if (result == GSHSCENE_OK) {
-      result = image_of(run, &item->paint, path, rgba, &shade);
+      result = image_of(run, &item->paint, path, 0, rgba, &shade);
     }
     if (result == GSHSCENE_ERR_REFUSED) {
       gshgeom_path_destroy(owned);
@@ -2944,8 +3128,9 @@ static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     return GSHSCENE_OK;
   }
   const bool pattern = item->paint.kind == GSHSCENE_PAINT_PATTERN;
+  const bool image = item->paint.kind == GSHSCENE_PAINT_IMAGE;
   const bool shaded = item->paint.kind == GSHSCENE_PAINT_GRADIENT ||
-      item->paint.kind == GSHSCENE_PAINT_MESH || pattern;
+      item->paint.kind == GSHSCENE_PAINT_MESH || pattern || image;
   if (!solid(&item->paint) && !shaded) {
     return refuse_here(run, item, chain, count, paint_reason(&item->paint));
   }
@@ -2983,7 +3168,9 @@ static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const double margin = style.width_space == GSHSCENE_STROKE_WIDTH_DEVICE
         ? -1
         : style.width * (style.miter_limit + 1);
-    result = shading_of(run, &item->paint, path, margin, &shade);
+    result = image
+        ? image_of(run, &item->paint, path, margin, rgba, &shade)
+        : shading_of(run, &item->paint, path, margin, &shade);
     if (result == GSHSCENE_ERR_REFUSED) {
       gshgeom_path_destroy(owned);
       return refuse_here(
