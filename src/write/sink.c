@@ -38,6 +38,7 @@
 #include <ghoti.io/shape-scene/pattern.h>
 
 #include <ghoti.io/color/color.h>
+#include <ghoti.io/shape-scene/filter.h>
 #include <ghoti.io/color/transform.h>
 #include <ghoti.io/shape-geometry/device.h>
 #include <ghoti.io/shape-geometry/stroke_curves.h>
@@ -588,8 +589,17 @@ static int skip_step(
   return 1;
 }
 
+static GSHSCENE_Result fall_back(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const size_t * chain, size_t count, GSHSCENE_Reason reason, bool * drawn);
+
 static GSHSCENE_Result refuse_here(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count, GSHSCENE_Reason reason) {
+  bool drawn = false;
+  GSHSCENE_Result fell =
+      fall_back(run, item, chain, count, reason, &drawn);
+  if (fell != GSHSCENE_OK || drawn) {
+    return fell;
+  }
   if (run->tile_depth) {
     /* The paint that draws the tile is what is refused. */
     run->tile_refused = true;
@@ -3560,6 +3570,144 @@ static GSHSCENE_Result instance_unit(
   return GSHSCENE_OK;
 }
 
+/* ---- The caller's fallback --------------------------------------------- */
+
+static double points_per_unit(uint32_t unit_of_target);
+
+/* The inverse of an affine map of the plane; false where it flattens it. */
+static bool inverted(const GSHGEOM_Map * map, double linear[4], double move[2]) {
+  const double det =
+      map->m[0][0] * map->m[1][1] - map->m[0][1] * map->m[1][0];
+  if (!(det > 0 || det < 0)) {
+    return false;
+  }
+  linear[0] = map->m[1][1] / det;
+  linear[1] = -map->m[0][1] / det;
+  linear[2] = -map->m[1][0] / det;
+  linear[3] = map->m[0][0] / det;
+  move[0] = -(linear[0] * map->t[0] + linear[1] * map->t[1]);
+  move[1] = -(linear[2] * map->t[0] + linear[3] * map->t[1]);
+  return true;
+}
+
+/* Have the caller draw a unit this writer refuses, and place its picture.
+ * `*drawn` is false where there is no fallback for it. */
+static GSHSCENE_Result fall_back(Gpdfw_Run * run, const GSHSCENE_Item * item,
+    const size_t * chain, size_t count, GSHSCENE_Reason reason, bool * drawn) {
+  const Gpdfw_Config * config = &run->sink->config;
+  *drawn = false;
+  /* A tile's and a mask's own space has no page to take a picture of. */
+  if (!config->fallback || run->tile_depth ||
+      (item->kind != GSHSCENE_ITEM_FILL &&
+          item->kind != GSHSCENE_ITEM_STROKE &&
+          item->kind != GSHSCENE_ITEM_GROUP_PUSH)) {
+    return GSHSCENE_OK;
+  }
+  const double unit_size =
+      points_per_unit(gshscene_job_request(run->job)->target->unit);
+  const double scale = config->fallback_resolution / 72.0 * unit_size;
+  const double wide = config->width * scale, high = config->height * scale;
+  if (!(wide > 0 && high > 0 && wide < GPDFW_MOST_PIXELS &&
+          high < GPDFW_MOST_PIXELS)) {
+    return GSHSCENE_OK;
+  }
+  GPDFSCENE_Fallback_Request request;
+  memset(&request, 0, sizeof request);
+  request.width = (uint32_t)wide + ((double)(uint32_t)wide < wide);
+  request.height = (uint32_t)high + ((double)(uint32_t)high < high);
+  request.reason = reason;
+  if ((uint64_t)request.width * request.height > GPDFW_MOST_PIXELS) {
+    return GSHSCENE_OK;
+  }
+  /* The list the unit is in, to the page; then the page to pixels. */
+  GSHGEOM_Map placed;
+  GSHSCENE_Result result = geometry(gshgeom_map_compose_chain(
+      run->maps, count - 1, &run->target_map, &placed));
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  const double to_pixels[4] = {placed.m[0][0] * scale, placed.m[0][1] * scale,
+      placed.m[1][0] * scale, placed.m[1][1] * scale};
+  const double offset[2] = {placed.t[0] * scale, placed.t[1] * scale};
+  result = geometry(
+      gshgeom_map_from_matrix(2, to_pixels, offset, &request.map));
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  /* Inside a picture, content is in the picture's units. */
+  size_t base = 0;
+  for (size_t i = run->frame_count; i > 0; i--) {
+    if (run->frames[i - 1].is_form) {
+      base = run->frames[i - 1].base;
+      break;
+    }
+  }
+  double back[4] = {1, 0, 0, 1}, away[2] = {0, 0};
+  if (base) {
+    GSHGEOM_Map outer;
+    result = geometry(gshgeom_map_compose_chain(
+        run->maps, base, &run->target_map, &outer));
+    if (result != GSHSCENE_OK || !inverted(&outer, back, away)) {
+      return result;
+    }
+  }
+  GPDF_Ref image = {0, 0};
+  uint32_t window[4];
+  result = gpdfw_fallback_image(run->document, &run->sink->allocator, config,
+      run->walk.lists[count - 1], run->walk.chain[count - 1],
+      &run->foreground, run->palette, &request, &image, window, drawn);
+  if (result != GSHSCENE_OK || !*drawn) {
+    return result;
+  }
+  result = gshscene_job_report(
+      run->job, GSHSCENE_ENTRY_APPROXIMATED, reason, chain, count);
+  if (result == GSHSCENE_OK && window[2] > window[0]) {
+    Gpdfw_Form * grown = grow(run, run->forms, run->form_count,
+        &run->form_capacity, sizeof *grown);
+    if (!grown) {
+      return GSHSCENE_ERR_OOM;
+    }
+    run->forms = grown;
+    Gpdfw_Form * form = &run->forms[run->form_count];
+    memset(form, 0, sizeof *form);
+    form->ref = image;
+    run->transparency = 1;
+    /* The image's unit square, its first row at its top, over its pixels. */
+    const double left = window[0] / scale, top_of = window[1] / scale;
+    const double w = (window[2] - window[0]) / scale;
+    const double h = (window[3] - window[1]) / scale;
+    const double linear[4] = {
+        back[0] * w, back[1] * -h, back[2] * w, back[3] * -h};
+    const double move[2] = {
+        back[0] * left + back[1] * (top_of + h) + away[0],
+        back[2] * left + back[3] * (top_of + h) + away[1]};
+    GSHGEOM_Map square;
+    result = geometry(gshgeom_map_from_matrix(2, linear, move, &square));
+    if (result == GSHSCENE_OK) {
+      gpdfw_text(content(run), "q\n");
+      if (item->kind == GSHSCENE_ITEM_GROUP_PUSH &&
+          (item->group.opacity < 1 ||
+              item->group.composite != GSHSCENE_COMPOSITE_SRC_OVER)) {
+        result = use_state(run, item->group.opacity, item->group.opacity,
+            item->group.composite, 0, NULL);
+      }
+      if (result == GSHSCENE_OK) {
+        gpdfw_matrix(content(run), &square);
+        result = draw_form(run, run->form_count++);
+      }
+      gpdfw_text(content(run), "Q\n");
+    }
+  }
+  if (result == GSHSCENE_OK) {
+    /* The picture is of this placement, so no other may share it. */
+    for (size_t i = 0; i < run->frame_count; i++) {
+      run->frames[i].picture = 0;
+    }
+    skip_begin(run, item, count);
+  }
+  return result;
+}
+
 /* ---- The walk ---------------------------------------------------------- */
 
 static GSHSCENE_Result mask_of(Gpdfw_Run * run, const GSHSCENE_Item * item,
@@ -3632,6 +3780,9 @@ static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   case GSHSCENE_ITEM_GROUP_PUSH: {
     double scaling = top(run)->scaling;
     size_t mask = 0;
+    if (item->group.filter) {
+      return refuse_here(run, item, chain, count, GSHSCENE_REASON_FILTER);
+    }
     if (item->group.soft_mask) {
       result = mask_of(run, item, count, &mask);
       if (result == GSHSCENE_ERR_REFUSED) {
@@ -4404,6 +4555,13 @@ static GSHSCENE_Result op_caps(void * impl, const GSHSCENE_Target * target,
   out->mesh_kinds = (UINT32_C(1) << GSHSCENE_MESH_TRIANGLES) |
       (UINT32_C(1) << GSHSCENE_MESH_COONS) |
       (UINT32_C(1) << GSHSCENE_MESH_TENSOR);
+  if (((const Gpdfw_Sink *)impl)->config.fallback) {
+    /* What the fallback draws is not refused before the writer is asked.  A
+     * filter of what lies under it is beyond a picture of the group. */
+    out->flags |= GSHSCENE_CAP_HATCH | GSHSCENE_CAP_GROUP_FILTER;
+    out->filter_native =
+        GSHSCENE_FILTER_NATIVE_ALL & ~GSHSCENE_FILTER_NATIVE_BACKDROP;
+  }
   out->cancel_unit = GSHSCENE_CANCEL_BETWEEN_UNITS;
   out->cancel_work_bound = 1;
   out->work_measure = "units";

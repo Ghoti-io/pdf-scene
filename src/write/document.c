@@ -261,8 +261,12 @@ static GPDFSCENE_Result scene_result(GSHSCENE_Result result) {
 }
 
 static bool options_valid(const GPDFSCENE_Write_Options * options) {
-  return !options || options->tolerance == 0.0 ||
-      (options->tolerance >= 0x1p-14 && options->tolerance <= 16.0);
+  return !options ||
+      ((options->tolerance == 0.0 ||
+           (options->tolerance >= 0x1p-14 && options->tolerance <= 16.0)) &&
+          (options->fallback_resolution == 0.0 ||
+              (options->fallback_resolution >= 1.0 &&
+                  options->fallback_resolution <= 2400.0)));
 }
 
 static void configure(
@@ -275,6 +279,14 @@ static void configure(
   config->max_content_bytes = options && options->max_content_bytes
       ? options->max_content_bytes
       : (size_t)256 * 1024 * 1024;
+  if (options) {
+    config->fallback = options->fallback;
+    config->fallback_context = options->fallback_context;
+  }
+  config->fallback_resolution =
+      options && options->fallback_resolution != 0.0
+      ? options->fallback_resolution
+      : GPDFSCENE_FALLBACK_RESOLUTION;
 }
 
 static bool size_valid(double size) {

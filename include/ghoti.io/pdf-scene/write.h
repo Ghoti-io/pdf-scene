@@ -39,7 +39,7 @@
  * where the outline leaves them, tiling patterns, and soft masks in the graphics state.  Sweep gradients, which PDF
  * has no shading for, are written as patch meshes, a wedge to a patch.  Other
  * gradients, patterns and masks, hatches and filters are refused, and the render's
- * report says so.
+ * report says so, unless the options give a fallback to draw them.
  *
  * Glyphs named by a font are written as text with a subset of the font, or as
  * outlines under invisible text where the font cannot be embedded.
@@ -68,6 +68,36 @@ extern "C" {
  * it stands for, when the options give none. */
 #define GPDFSCENE_WRITE_TOLERANCE 0.01
 
+/** The pixels an inch a fallback's picture has, when the options give none. */
+#define GPDFSCENE_FALLBACK_RESOLUTION 150.0
+
+/** @brief What a fallback is asked to draw. */
+typedef struct GPDFSCENE_Fallback_Request {
+  /** One item the writer cannot say, a group with all that is in it, alone in a
+   * closed list of a store of its own.  Both last until the callback
+   * returns. */
+  const GSHSCENE_List * list;
+  /** From the list's units to the picture's pixels, y down: the render
+   * target's map. */
+  GSHGEOM_Map map;
+  uint32_t width;         ///< The picture's, in pixels.
+  uint32_t height;        ///< Its height.
+  GSHSCENE_Reason reason; ///< Why the writer cannot say it.
+} GPDFSCENE_Fallback_Request;
+
+/**
+ * Draw what the writer cannot say as pixels.  The library renders nothing
+ * itself, so the caller does, with a sink of its choosing.
+ *
+ * @param context The options' `fallback_context`.
+ * @param request What to draw.
+ * @param rgba `width * height * 4` bytes, all zero: straight (not
+ *   premultiplied) sRGB and alpha, a row after another from the top.
+ * @return False to leave the item refused.
+ */
+typedef bool (*GPDFSCENE_Fallback)(void * context,
+    const GPDFSCENE_Fallback_Request * request, uint8_t * rgba);
+
 /** @brief How to write.  All zero is the default. */
 typedef struct GPDFSCENE_Write_Options {
   /** 0 for ::GPDFSCENE_WRITE_TOLERANCE; otherwise from 2^-14 to 16. */
@@ -77,6 +107,20 @@ typedef struct GPDFSCENE_Write_Options {
   bool uncompressed;
   /** The most bytes of content for one page; 0 for 256 MiB. */
   size_t max_content_bytes;
+  /**
+   * Draws what the writer would refuse among fills, strokes and groups, hatches
+   * and filtered groups among them; NULL for none.  What it draws is written as
+   * an image and reported as approximated.  Its picture is of the whole page,
+   * cut to what is not clear; the page's clips and enclosing groups, and the
+   * item's own opacity and blend if it is a group, are written as PDF's.  A
+   * filter of the backdrop, and what is inside a tiling pattern or a mask, stay
+   * refused.
+   */
+  GPDFSCENE_Fallback fallback;
+  void * fallback_context; ///< Passed to it.
+  /** Pixels an inch; 0 for ::GPDFSCENE_FALLBACK_RESOLUTION, else 1 to 2400.
+   * A page whose picture would pass 2^26 pixels stays refused. */
+  double fallback_resolution;
 } GPDFSCENE_Write_Options;
 
 /**

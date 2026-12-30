@@ -2896,5 +2896,86 @@
     "tests": [
       "testWrite"
     ]
-  }
+  },
+ {
+  "id": "fallback-group-opacity-twice",
+  "file": "write/fallback.c",
+  "find": "      group.opacity = 1;\n",
+  "replace": "\n",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-picture-loses-its-last-row",
+  "file": "write/fallback.c",
+  "find": "box[3] = y + 1;",
+  "replace": "box[3] = y;",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-image-upside-down",
+  "file": "write/sink.c",
+  "find": "back[0] * w, back[1] * -h, back[2] * w, back[3] * -h};",
+  "replace": "back[0] * w, back[1] * h, back[2] * w, back[3] * h};",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-picture-not-turned-back",
+  "file": "write/sink.c",
+  "find": "back[2] * left + back[3] * (top_of + h) + away[1]};",
+  "replace": "back[2] * left + back[3] * (top_of + h)};",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-form-shared",
+  "file": "write/sink.c",
+  "find": "      run->frames[i].picture = 0;\n",
+  "replace": "      (void)i;\n",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-content-drawn-twice",
+  "file": "write/sink.c",
+  "find": "    skip_begin(run, item, count);\n  }\n  return result;\n}",
+  "replace": "  }\n  return result;\n}",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-unit-ignored",
+  "file": "write/sink.c",
+  "find": "config->fallback_resolution / 72.0 * unit_size",
+  "replace": "config->fallback_resolution / 72.0 + 0 * unit_size",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-claims-backdrop",
+  "file": "write/sink.c",
+  "find": "GSHSCENE_FILTER_NATIVE_ALL & ~GSHSCENE_FILTER_NATIVE_BACKDROP;",
+  "replace": "GSHSCENE_FILTER_NATIVE_ALL;",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "fallback-resolution-unbounded",
+  "file": "write/document.c",
+  "find": "options->fallback_resolution <= 2400.0",
+  "replace": "options->fallback_resolution <= 1e9",
+  "tests": [
+   "testWrite"
+  ]
+ }
 ]

@@ -28,6 +28,8 @@
  */
 
 #include <ghoti.io/shape-scene/mesh.h>
+#include <ghoti.io/shape-scene/hatch.h>
+#include <ghoti.io/shape-scene/filter.h>
 #include <ghoti.io/shape-scene/mask.h>
 #include <ghoti.io/shape-scene/pattern.h>
 #include <ghoti.io/shape-scene/image_paint.h>
@@ -780,6 +782,361 @@ TEST(Write, GradientsAreShadings) {
   /* The stops begin a fifth of the way along the third line. */
   EXPECT_TRUE(has(pdf, "10.4 0.0 35.6 0.0"));
   dump("gradients", pdf, draw(s.list));
+}
+
+/* ---- The caller's fallback --------------------------------------------- */
+
+/** What the fallback was asked, and what it answers. */
+struct Asked {
+  int calls = 0;
+  bool decline = false;
+  bool blank = false;
+  std::vector<GPDFSCENE_Fallback_Request> requests;
+};
+
+bool by_cpu(void * context, const GPDFSCENE_Fallback_Request * request,
+    uint8_t * out) {
+  Asked * asked = static_cast<Asked *>(context);
+  asked->calls++;
+  asked->requests.push_back(*request);
+  if (asked->decline) {
+    /* What was drawn before declining is not used. */
+    memset(out, 255, 4 * size_t{request->width} * request->height);
+    return false;
+  }
+  if (asked->blank) {
+    return true;
+  }
+  GIMG_Pixel_Format format = GIMG_PIXEL_RGBA8;
+  GIMG_Raster * raster = nullptr;
+  EXPECT_EQ(gimg_raster_create(request->width, request->height, &format,
+                GIMG_RASTER_OWNED, nullptr, 0, &raster),
+      GIMG_OK);
+  GSHSCENE_Sink * sink = nullptr;
+  EXPECT_EQ(gshcpu_sink_create(nullptr, nullptr, nullptr, &sink), GSHCPU_OK);
+  GSHSCENE_Target target = {};
+  target.kind = GSHSCENE_TARGET_RASTER;
+  target.surface = raster;
+  target.map = request->map;
+  GSHSCENE_Render_Request render = {};
+  render.list = request->list;
+  render.target = &target;
+  GSHSCENE_Report * report = nullptr;
+  EXPECT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  render.report = report;
+  EXPECT_EQ(gshscene_sink_render(sink, &render), GSHSCENE_OK);
+  gshscene_report_destroy(report);
+  const uint8_t * pixels =
+      static_cast<const uint8_t *>(gimg_raster_pixels_const(raster));
+  for (uint32_t y = 0; y < request->height; y++) {
+    memcpy(out + 4 * size_t{request->width} * y,
+        pixels + gimg_raster_stride_bytes(raster) * y,
+        4 * size_t{request->width});
+  }
+  gshscene_sink_destroy(sink);
+  gimg_raster_destroy(raster);
+  return true;
+}
+
+/** The list written with a fallback, and what the report counted. */
+string write_with(const GSHSCENE_List * list, Asked * asked,
+    GSHSCENE_Report_Summary * summary, double resolution = 144) {
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  options.fallback = by_cpu;
+  options.fallback_context = asked;
+  options.fallback_resolution = resolution;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  GSHSCENE_Report * report = nullptr;
+  EXPECT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, list, WIDTH, HEIGHT, 0, report),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gshscene_report_summary(report, summary), GSHSCENE_OK);
+  string out;
+  EXPECT_EQ(
+      gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+  gshscene_report_destroy(report);
+  gpdfscene_writer_destroy(writer);
+  return out;
+}
+
+GSHSCENE_Paint hatched(Scene & s, double r, double g, double b) {
+  GSHSCENE_Hatch_Family family = {};
+  GSHSCENE_Hatch hatch;
+  gshscene_hatch_init(&hatch);
+  hatch.style =
+      s.style([](GSHSCENE_Stroke_Style & st) { st.width = 2; });
+  hatch.ink = rgba(r, g, b);
+  family.angle = 45;
+  family.offset_across = 6;
+  hatch.family_count = 1;
+  hatch.families = &family;
+  const GSHSCENE_Resource * resource = nullptr;
+  EXPECT_EQ(gshscene_store_intern_hatch(s.store, &hatch, &resource),
+      GSHSCENE_OK);
+  s.held.push_back(resource);
+  GSHSCENE_Paint paint = {};
+  paint.kind = GSHSCENE_PAINT_HATCH;
+  paint.rgba[3] = 1;
+  paint.resource = resource;
+  return paint;
+}
+
+/** A group of `opacity` whose filter swaps red and blue. */
+void swapped(Scene & s, double opacity,
+    GSHSCENE_Composite op = GSHSCENE_COMPOSITE_SRC_OVER) {
+  static const double values[20] = {0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+      1, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+  GSHSCENE_Filter_Input input = {};
+  GSHSCENE_Filter_Primitive primitive = {};
+  primitive.kind = GSHSCENE_FILTER_COLOR_MATRIX;
+  primitive.color_space = GSHSCENE_FILTER_SPACE_SRGB;
+  primitive.input_count = 1;
+  primitive.inputs = &input;
+  primitive.mode = GSHSCENE_FILTER_MATRIX_MATRIX;
+  primitive.value_count = 20;
+  primitive.values = values;
+  GSHSCENE_Filter filter = {};
+  filter.color_space = GSHSCENE_FILTER_SPACE_SRGB;
+  filter.region_mode = GSHSCENE_FILTER_REGION_AUTO;
+  filter.primitive_count = 1;
+  filter.primitives = &primitive;
+  const GSHSCENE_Resource * resource = nullptr;
+  ASSERT_EQ(gshscene_store_intern_filter(s.store, &filter, &resource),
+      GSHSCENE_OK);
+  s.held.push_back(resource);
+  GSHSCENE_Group g = {};
+  g.opacity = opacity;
+  g.composite = op;
+  g.filter = resource;
+  ASSERT_EQ(gshscene_list_group_push(s.list, &g, 0, 0), GSHSCENE_OK);
+}
+
+TEST(Write, AHatchGoesToTheFallbackInItsPlace) {
+  Scene s;
+  s.fill(s.box(0, 0, 100, 80), rgba(1, 1, 0.8));
+  s.clip(s.box(10, 10, 60, 40));
+  s.fill(s.box(20, 0, 70, 70), hatched(s, 0, 0, 0.8));
+  s.unclip();
+  s.fill(s.box(50, 30, 10, 10), rgba(1, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  size_t refused = 0;
+  write(s.list, &refused);
+  EXPECT_EQ(refused, 1u);
+
+  Asked asked;
+  GSHSCENE_Report_Summary summary = {};
+  const string pdf = write_with(s.list, &asked, &summary);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 0u);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_APPROXIMATED], 1u);
+  ASSERT_EQ(asked.calls, 1);
+  EXPECT_EQ(asked.requests[0].width, 200u);
+  EXPECT_EQ(asked.requests[0].height, 160u);
+  EXPECT_EQ(asked.requests[0].reason, GSHSCENE_REASON_HATCH);
+  EXPECT_TRUE(has(pdf, "/Subtype /Image"));
+  /* Cut to what was drawn: the box, not the page. */
+  EXPECT_TRUE(has(pdf, "/Width 144"));
+  EXPECT_TRUE(has(pdf, "/Height 142"));
+  EXPECT_EQ(unmatched(read_back(pdf), draw(s.list)), 0);
+  EXPECT_EQ(unmatched(draw(s.list), read_back(pdf)), 0);
+}
+
+TEST(Write, AFilteredGroupGoesToTheFallbackWhole) {
+  Scene s;
+  s.fill(s.box(0, 0, 100, 80), rgba(0.6, 0.6, 0.6));
+  swapped(s, 0.5, GSHSCENE_COMPOSITE_MULTIPLY);
+  s.fill(s.box(10, 10, 40, 40), rgba(1, 0, 0));
+  s.group(1);
+  s.fill(s.box(30, 30, 40, 30), rgba(0, 1, 0));
+  s.ungroup();
+  s.fill(s.box(40, 20, 40, 20), rgba(1, 0.5, 0, 0.5));
+  s.ungroup();
+  s.fill(s.box(80, 60, 10, 10), rgba(1, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  Asked asked;
+  GSHSCENE_Report_Summary summary = {};
+  const string pdf = write_with(s.list, &asked, &summary);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 0u);
+  ASSERT_EQ(asked.calls, 1);
+  EXPECT_EQ(asked.requests[0].reason, GSHSCENE_REASON_FILTER);
+  EXPECT_TRUE(has(pdf, "/BM /Multiply"));
+  /* Red made blue, multiplied with the gray, at half: the opacity once. */
+  const std::vector<uint8_t> drawn = read_back(pdf);
+  const size_t at = 3 * (size_t{40} * WIDTH * SCALE + 40);
+  EXPECT_NEAR(drawn[at], 77, 3);
+  EXPECT_NEAR(drawn[at + 2], 153, 3);
+  EXPECT_EQ(unmatched(read_back(pdf), draw(s.list)), 0);
+  EXPECT_EQ(unmatched(draw(s.list), read_back(pdf)), 0);
+}
+
+TEST(Write, WhatTheFallbackDeclinesStaysRefused) {
+  Scene s;
+  s.fill(s.box(0, 0, 50, 50), hatched(s, 0, 0, 0));
+  swapped(s, 1);
+  s.fill(s.box(10, 10, 40, 40), rgba(1, 0, 0));
+  s.ungroup();
+  s.fill(s.box(60, 60, 10, 10), rgba(1, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Asked asked;
+  asked.decline = true;
+  GSHSCENE_Report_Summary summary = {};
+  const string pdf = write_with(s.list, &asked, &summary);
+  EXPECT_EQ(asked.calls, 2);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 2u);
+  EXPECT_FALSE(has(pdf, "/Subtype /Image"));
+  /* What follows a refused group is still drawn. */
+  EXPECT_TRUE(has(pdf, "60 60 m"));
+}
+
+TEST(Write, AFallbackThatDrawsNothingWritesNoImage) {
+  Scene s;
+  s.fill(s.box(0, 0, 50, 50), hatched(s, 0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Asked asked;
+  asked.blank = true;
+  GSHSCENE_Report_Summary summary = {};
+  const string pdf = write_with(s.list, &asked, &summary);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 0u);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_APPROXIMATED], 1u);
+  EXPECT_FALSE(has(pdf, "/Subtype /Image"));
+}
+
+TEST(Write, EachPlacementOfAPictureHasItsOwnFallback) {
+  Scene s;
+  const GSHSCENE_Resource * picture = s.picture([&](Scene & p) {
+    p.fill(p.box(0, 0, 20, 20), rgba(0, 0.6, 0));
+    p.fill(p.box(5, 5, 20, 20), hatched(p, 0.8, 0, 0));
+  });
+  for (const GSHGEOM_Map & at : {move(5, 5), move(50, 40)}) {
+    ASSERT_EQ(gshscene_list_instance(s.list, picture, &at, 0, 0),
+        GSHSCENE_OK);
+  }
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Asked asked;
+  GSHSCENE_Report_Summary summary = {};
+  const string pdf = write_with(s.list, &asked, &summary);
+  EXPECT_EQ(asked.calls, 2);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 0u);
+  EXPECT_EQ(unmatched(read_back(pdf), draw(s.list)), 0);
+  EXPECT_EQ(unmatched(draw(s.list), read_back(pdf)), 0);
+}
+
+TEST(Write, AFallbackInATurnedPictureIsPlacedOnThePage) {
+  Scene s;
+  const GSHSCENE_Resource * picture = s.picture([&](Scene & p) {
+    p.fill(p.box(0, 0, 30, 12), hatched(p, 0, 0, 0.8));
+    p.fill(p.box(0, 0, 4, 4), rgba(0, 0.6, 0));
+  });
+  const double turn[4] = {0.8, -0.5, 0.5, 0.8}, away[2] = {40, 10};
+  GSHGEOM_Map at;
+  ASSERT_EQ(gshgeom_map_from_matrix(2, turn, away, &at), GSHGEOM_OK);
+  ASSERT_EQ(
+      gshscene_list_instance(s.list, picture, &at, 0, 0), GSHSCENE_OK);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Asked asked;
+  GSHSCENE_Report_Summary summary = {};
+  const string pdf = write_with(s.list, &asked, &summary);
+  EXPECT_EQ(asked.calls, 1);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 0u);
+  EXPECT_EQ(unmatched(read_back(pdf), draw(s.list)), 0);
+  EXPECT_EQ(unmatched(draw(s.list), read_back(pdf)), 0);
+}
+
+TEST(Write, AFilterOfTheBackdropIsNotTheFallbacks) {
+  Scene s;
+  s.fill(s.box(0, 0, 50, 50), rgba(1, 0, 0));
+  GSHSCENE_Filter_Input input = {};
+  GSHSCENE_Filter_Primitive blur = {};
+  blur.kind = GSHSCENE_FILTER_GAUSSIAN_BLUR;
+  blur.input_count = 1;
+  blur.inputs = &input;
+  blur.sx = blur.sy = 2;
+  GSHSCENE_Filter filter = {};
+  filter.color_space = GSHSCENE_FILTER_SPACE_SRGB;
+  filter.region_mode = GSHSCENE_FILTER_REGION_AUTO;
+  filter.primitive_count = 1;
+  filter.primitives = &blur;
+  const GSHSCENE_Resource * resource = nullptr;
+  ASSERT_EQ(gshscene_store_intern_filter(s.store, &filter, &resource),
+      GSHSCENE_OK);
+  s.held.push_back(resource);
+  GSHSCENE_Group g = {};
+  g.opacity = 1;
+  g.filter = resource;
+  g.filter_mode = GSHSCENE_FILTER_MODE_BACKDROP;
+  ASSERT_EQ(gshscene_list_group_push(s.list, &g, 0, 0), GSHSCENE_OK);
+  s.fill(s.box(10, 10, 20, 20), rgba(0, 0, 1));
+  s.ungroup();
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Asked asked;
+  GSHSCENE_Report_Summary summary = {};
+  write_with(s.list, &asked, &summary);
+  EXPECT_EQ(asked.calls, 0);
+  EXPECT_EQ(summary.by_class[GSHSCENE_ENTRY_REFUSED], 1u);
+}
+
+TEST(Write, AFallbacksPixelsFollowTheTargetsUnit) {
+  Scene s;
+  s.fill(s.box(0, 0, 50, 50), hatched(s, 0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Asked asked;
+  GPDFSCENE_Write_Options options = {};
+  options.fallback = by_cpu;
+  options.fallback_context = &asked;
+  options.fallback_resolution = 144;
+  GSHSCENE_Sink * sink = nullptr;
+  ASSERT_EQ(gpdfscene_sink_create(
+                nullptr, nullptr, 100, 80, &options, &sink),
+      GPDFSCENE_OK);
+  string out;
+  GSHSCENE_Writer stream = {[](void * ctx, const void * b, size_t n) {
+                              static_cast<string *>(ctx)->append(
+                                  static_cast<const char *>(b), n);
+                              return GSHSCENE_OK;
+                            },
+      &out};
+  GSHSCENE_Report * report = nullptr;
+  ASSERT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  GSHSCENE_Target target = {};
+  target.kind = GSHSCENE_TARGET_STREAM;
+  target.surface = &stream;
+  target.unit = GSHSCENE_UNIT_PIXEL;
+  GSHSCENE_Render_Request request = {};
+  request.list = s.list;
+  request.target = &target;
+  request.report = report;
+  EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_OK);
+  ASSERT_EQ(asked.calls, 1);
+  /* 100 and 80 CSS pixels are 75 and 60 points. */
+  EXPECT_EQ(asked.requests[0].width, 150u);
+  EXPECT_EQ(asked.requests[0].height, 120u);
+  gshscene_report_destroy(report);
+  gshscene_sink_destroy(sink);
+}
+
+TEST(Write, AFallbacksResolutionIsBounded) {
+  for (double resolution : {0.5, 2401.0, -1.0}) {
+    GPDFSCENE_Write_Options options = {};
+    options.fallback_resolution = resolution;
+    GPDFSCENE_Writer * writer = nullptr;
+    EXPECT_EQ(gpdfscene_writer_create(nullptr, &options, &writer),
+        GPDFSCENE_ERR_INVALID);
+  }
+  Scene s;
+  s.fill(s.box(0, 0, 50, 50), hatched(s, 0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Asked asked;
+  GSHSCENE_Report_Summary summary = {};
+  write_with(s.list, &asked, &summary, 0);
+  ASSERT_EQ(asked.calls, 1);
+  /* 100 and 80 points at 150 pixels an inch, rounded up. */
+  EXPECT_EQ(asked.requests[0].width, 209u);
+  EXPECT_EQ(asked.requests[0].height, 167u);
 }
 
 TEST(Write, SlantedIsolinesMoveTheEndOfTheLine) {

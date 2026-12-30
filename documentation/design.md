@@ -109,9 +109,22 @@ approximated as every sink does, and it includes nothing of the reading half
   since a form's matrix would scale the width.
 - Colors are written as DeviceRGB, taken to be sRGB; a color given in another
   space is converted.
-- Not yet written, and refused: gradients, images, patterns, hatches, soft
-  masks and filters. Glyph runs are filled as paths, whether they carry their
-  outlines or name a font's glyphs, so their text cannot be extracted.
+- Glyph runs are filled as paths, whether they carry their outlines or name a
+  font's glyphs, so their text cannot be extracted.
+- Hatches, filtered groups, and whatever else the writer cannot say among
+  fills, strokes and groups are refused, unless the caller gives a fallback.
+  The library renders nothing, so the caller does: it is handed the one item,
+  a group with what is in it, in a list of its own, with the map to the pixels
+  of a picture of the page at a stated resolution (150 an inch unless the
+  options say otherwise). What it draws is cut to what is not clear, written
+  as an image where the item was, and reported as approximated. The page's
+  clips and enclosing groups stay PDF's, and so do the item's own opacity and
+  blend where it is a group, so those are not applied twice. The cost is what
+  an image costs: its edges are those of the pixels, its text is not text, and
+  each placement of a picture that holds such an item is written by itself.
+  A filter of the backdrop is refused even so, since a picture of the group
+  alone has nothing under it, and so is what is inside a tiling pattern or a
+  mask, which has no page to take a picture of.
 - The same list gives the same bytes.
 
 The tests read the written files back with this library where it can read what

@@ -9,7 +9,8 @@ in for those not embedded; transparency; images; shadings; the appearances
 annotations state. What is not drawn is left out, and counted for the caller.
 Writing, it turns paths, strokes, clips, solid colors, groups, text, and the
 gradients, meshes, images, patterns and masks PDF can state into PDF; the rest
-are refused, and reported.
+are refused, and reported, unless the caller gives a fallback that draws them
+as pictures.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF
 pages. It is written in C17, works from C++, and is part of the

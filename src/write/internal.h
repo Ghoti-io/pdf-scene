@@ -150,7 +150,25 @@ typedef struct {
   bool uncompressed;
   size_t max_content_bytes;
   Gpdfw_Document * document; ///< The builder's, or NULL for a file a render.
+  GPDFSCENE_Fallback fallback;
+  void * fallback_context;
+  double fallback_resolution;
 } Gpdfw_Config;
+
+/* The most pixels a fallback's picture has. */
+#define GPDFW_MOST_PIXELS (UINT32_C(1) << 26)
+
+/* Item `index` of `list`, a group with what is in it, drawn by the caller's
+ * fallback into a picture of `request`'s size, and written as an image of its
+ * part that is not clear: `window` receives it, left, top, right, bottom.
+ * `*drawn` is false, and nothing written, where the fallback declines; an
+ * image is written where `window` is not empty. */
+GSHSCENE_Result gpdfw_fallback_image(Gpdfw_Document * document,
+    const GPDF_Allocator * allocator, const Gpdfw_Config * config,
+    const GSHSCENE_List * list, size_t index,
+    const GSHSCENE_Color * foreground, const GSHSCENE_Resource * palette,
+    GPDFSCENE_Fallback_Request * request, GPDF_Ref * out, uint32_t window[4],
+    bool * drawn);
 
 GSHSCENE_Result gpdfw_sink_create(const GPDF_Allocator * allocator,
     const GSHSCENE_Limits * limits, const Gpdfw_Config * config,
