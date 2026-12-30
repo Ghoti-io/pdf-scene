@@ -120,6 +120,59 @@ static GSHSCENE_Result tree_root(Gpdfw_Document * document, GPDF_Ref * out) {
       gpdf_dictionary_find(catalog, "Pages"), out));
 }
 
+GSHSCENE_Result gpdfw_put(Gpdfw_Document * document, GPDF_Ref ref,
+    const char * const * names, const GPDF_Object * const * values,
+    size_t count) {
+  const GPDF_Object * named = NULL;
+  const GPDF_Object * held = NULL;
+  GSHSCENE_Result result = gpdfw_result(
+      gpdf_object_new_reference(document->arena, ref, &named));
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_get(document->doc, named, &held));
+  }
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  const size_t before = gpdf_dictionary_count(held);
+  const GPDF_Allocator * a = document->allocator;
+  const GPDF_Object ** keys =
+      a->malloc_fn(a->ctx, 2 * (before + count) * sizeof *keys);
+  if (!keys) {
+    return GSHSCENE_ERR_OOM;
+  }
+  const GPDF_Object ** entries = keys + before + count;
+  size_t used = 0;
+  for (size_t i = 0; i < before; i++) {
+    const GPDF_Object * key = gpdf_dictionary_key(held, i);
+    const uint8_t * name = NULL;
+    size_t length = 0;
+    bool replaced = false;
+    gpdf_object_name(key, &name, &length);
+    for (size_t k = 0; k < count; k++) {
+      replaced = replaced ||
+          (length == strlen(names[k]) && !memcmp(name, names[k], length));
+    }
+    if (!replaced) {
+      keys[used] = key;
+      entries[used++] = gpdf_dictionary_value(held, i);
+    }
+  }
+  for (size_t k = 0; k < count && result == GSHSCENE_OK; k++) {
+    entries[used] = values[k];
+    result = gpdfw_name(document, names[k], &keys[used++]);
+  }
+  const GPDF_Object * written = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_dictionary(
+        document->arena, keys, entries, used, &written));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_set(document->doc, ref, written));
+  }
+  a->free_fn(a->ctx, keys);
+  return result;
+}
+
 static GSHSCENE_Result write_tree(
     Gpdfw_Document * document, GPDF_Ref root, size_t count) {
   const GPDF_Object ** kids = document->allocator->malloc_fn(
@@ -417,6 +470,20 @@ GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer) {
           gpdfw_structure_finish(&writer->document) == GSHSCENE_OK
       ? writer->document.doc
       : NULL;
+}
+
+GPDFSCENE_Result gpdfscene_writer_add_link(
+    GPDFSCENE_Writer * writer, const GPDFSCENE_Link * link) {
+  return writer && link
+      ? scene_result(gpdfw_add_link(&writer->document, link))
+      : GPDFSCENE_ERR_INVALID;
+}
+
+GPDFSCENE_Result gpdfscene_writer_set_outline(GPDFSCENE_Writer * writer,
+    const GPDFSCENE_Outline_Item * items, size_t count) {
+  return writer
+      ? scene_result(gpdfw_set_outline(&writer->document, items, count))
+      : GPDFSCENE_ERR_INVALID;
 }
 
 GPDFSCENE_Result gpdfscene_writer_set_structure(GPDFSCENE_Writer * writer,

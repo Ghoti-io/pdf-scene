@@ -45,7 +45,17 @@ typedef struct {
   size_t page;
 } Stream;
 
+/* A link that is content of an element. */
+typedef struct {
+  size_t element;
+  size_t page;
+  GPDF_Ref ref;
+} Annotation;
+
 struct Gpdfw_Structure {
+  Annotation * annotations;
+  size_t annotation_count;
+  size_t annotation_capacity;
   Element * elements;
   size_t count;
   char * language;
@@ -84,6 +94,7 @@ void gpdfw_structure_clear(Gpdfw_Document * document) {
     release(a, s->elements[i].language);
   }
   gpdfw_structure_truncate(document, 0);
+  release(a, s->annotations);
   release(a, s->elements);
   release(a, s->language);
   release(a, s->streams);
@@ -125,7 +136,7 @@ static bool next_point(const unsigned char ** text, uint32_t * out) {
   return true;
 }
 
-static bool is_utf8(const char * text) {
+bool gpdfw_is_utf8(const char * text) {
   const unsigned char * p = (const unsigned char *)text;
   uint32_t point;
   while (p && *p) {
@@ -170,16 +181,16 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
     const GPDFSCENE_Element * elements, size_t count, const char * language) {
   const GPDF_Allocator * a = document->allocator;
   if (document->structure || document->page_count || !elements || !count ||
-      count > GPDFW_MOST_ELEMENTS || !is_utf8(language)) {
+      count > GPDFW_MOST_ELEMENTS || !gpdfw_is_utf8(language)) {
     return GSHSCENE_ERR_INVALID;
   }
   for (size_t i = 0; i < count; i++) {
     if (!is_type(elements[i].type) ||
         (elements[i].parent != GPDFSCENE_NO_PARENT &&
             elements[i].parent >= i) ||
-        !is_utf8(elements[i].alternate) ||
-        !is_utf8(elements[i].actual_text) ||
-        !is_utf8(elements[i].language)) {
+        !gpdfw_is_utf8(elements[i].alternate) ||
+        !gpdfw_is_utf8(elements[i].actual_text) ||
+        !gpdfw_is_utf8(elements[i].language)) {
       return GSHSCENE_ERR_INVALID;
     }
   }
@@ -269,8 +280,28 @@ void gpdfw_structure_truncate(Gpdfw_Document * document, size_t streams) {
 
 /* ---- The objects -------------------------------------------------------- */
 
+GSHSCENE_Result gpdfw_structure_annotation(Gpdfw_Document * document,
+    size_t element, size_t page, GPDF_Ref annotation) {
+  Gpdfw_Structure * s = document->structure;
+  const GPDF_Allocator * a = document->allocator;
+  if (s->annotation_count == s->annotation_capacity) {
+    const size_t capacity =
+        s->annotation_capacity ? s->annotation_capacity * 2 : 8;
+    Annotation * grown = a->realloc_fn(
+        a->ctx, s->annotations, capacity * sizeof *grown);
+    if (!grown) {
+      return GSHSCENE_ERR_OOM;
+    }
+    s->annotations = grown;
+    s->annotation_capacity = capacity;
+  }
+  s->annotations[s->annotation_count++] =
+      (Annotation){element, page, annotation};
+  return GSHSCENE_OK;
+}
+
 /* A text string: the bytes where they are ASCII, else UTF-16BE. */
-static GSHSCENE_Result text_string(Gpdfw_Document * document,
+GSHSCENE_Result gpdfw_text_string(Gpdfw_Document * document,
     const char * text, const GPDF_Object ** out) {
   const unsigned char * p = (const unsigned char *)text;
   size_t length = strlen(text);
@@ -359,12 +390,41 @@ static GSHSCENE_Result marked(Gpdfw_Document * document, const Placed * p,
   return result;
 }
 
+static int by_owner(const void * a, const void * b) {
+  const Annotation * x = a;
+  const Annotation * y = b;
+  if (x->element != y->element) {
+    return x->element < y->element ? -1 : 1;
+  }
+  return x->ref.number < y->ref.number ? -1 : x->ref.number > y->ref.number;
+}
+
+/* The /OBJR that names an annotation. */
+static GSHSCENE_Result object_reference(Gpdfw_Document * document,
+    const Annotation * annotation, const GPDF_Object ** out) {
+  static const char * const keys[3] = {"Type", "Pg", "Obj"};
+  const GPDF_Object * values[3] = {0};
+  GSHSCENE_Result result = gpdfw_name(document, "OBJR", &values[0]);
+  if (result == GSHSCENE_OK) {
+    result =
+        reference(document, document->pages[annotation->page], &values[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = reference(document, annotation->ref, &values[2]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, 3, out);
+  }
+  return result;
+}
+
 /* One element's dictionary.  Its kids are its child elements in the caller's
  * order, which is the order of reading, and its own marked content, each
  * sequence before the first child painted after it. */
 static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
     const Placed * own, size_t own_count, const size_t * first_child,
     const size_t * next_sibling, const uint64_t * first,
+    const Annotation * annotations, size_t annotation_count,
     const GPDF_Object ** kids, const GPDF_Object ** out) {
   const Gpdfw_Structure * s = document->structure;
   const Element * e = &s->elements[index];
@@ -383,6 +443,9 @@ static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
   }
   while (result == GSHSCENE_OK && at < own_count) {
     result = marked(document, &own[at++], &kids[count++]);
+  }
+  for (size_t i = 0; i < annotation_count && result == GSHSCENE_OK; i++) {
+    result = object_reference(document, &annotations[i], &kids[count++]);
   }
   const char * keys[7] = {"Type", "S", "P", "K"};
   const GPDF_Object * values[7] = {0};
@@ -407,7 +470,7 @@ static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
   for (int i = 0; i < 3 && result == GSHSCENE_OK; i++) {
     if (texts[i]) {
       keys[used] = names[i];
-      result = text_string(document, texts[i], &values[used++]);
+      result = gpdfw_text_string(document, texts[i], &values[used++]);
     }
   }
   if (result == GSHSCENE_OK) {
@@ -419,43 +482,13 @@ static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
 /* The catalog with the tree, the marking and the language named. */
 static GSHSCENE_Result name_in_catalog(Gpdfw_Document * document) {
   const Gpdfw_Structure * s = document->structure;
-  const GPDF_Object * trailer = gpdf_doc_trailer(document->doc);
-  const GPDF_Object * catalog = NULL;
   GPDF_Ref ref;
   GSHSCENE_Result result = gpdfw_result(gpdf_object_reference(
-      gpdf_dictionary_find(trailer, "Root"), &ref));
+      gpdf_dictionary_find(gpdf_doc_trailer(document->doc), "Root"), &ref));
+  static const char * const names[3] = {"StructTreeRoot", "MarkInfo", "Lang"};
+  const GPDF_Object * values[3] = {0};
   if (result == GSHSCENE_OK) {
-    result = gpdfw_result(
-        gpdf_doc_dictionary_get(document->doc, trailer, "Root", &catalog));
-  }
-  if (result != GSHSCENE_OK) {
-    return result;
-  }
-  const size_t held = gpdf_dictionary_count(catalog);
-  const GPDF_Allocator * a = document->allocator;
-  const GPDF_Object ** keys =
-      a->malloc_fn(a->ctx, 2 * (held + 3) * sizeof *keys);
-  if (!keys) {
-    return GSHSCENE_ERR_OOM;
-  }
-  const GPDF_Object ** values = keys + held + 3;
-  size_t count = 0;
-  for (size_t i = 0; i < held; i++) {
-    const GPDF_Object * key = gpdf_dictionary_key(catalog, i);
-    const uint8_t * name = NULL;
-    size_t length = 0;
-    gpdf_object_name(key, &name, &length);
-    if ((length == 14 && !memcmp(name, "StructTreeRoot", 14)) ||
-        (length == 8 && !memcmp(name, "MarkInfo", 8)) ||
-        (s->language && length == 4 && !memcmp(name, "Lang", 4))) {
-      continue;
-    }
-    keys[count] = key;
-    values[count++] = gpdf_dictionary_value(catalog, i);
-  }
-  result = gpdfw_name(document, "StructTreeRoot", &keys[count]);
-  if (result == GSHSCENE_OK) {
-    result = reference(document, s->refs[s->count], &values[count++]);
+    result = reference(document, s->refs[s->count], &values[0]);
   }
   const GPDF_Object * yes = NULL;
   static const char * const marked_key[1] = {"Marked"};
@@ -464,27 +497,15 @@ static GSHSCENE_Result name_in_catalog(Gpdfw_Document * document) {
         gpdf_object_new_boolean(document->arena, true, &yes));
   }
   if (result == GSHSCENE_OK) {
-    result = gpdfw_name(document, "MarkInfo", &keys[count]);
+    result = gpdfw_dictionary(document, marked_key, &yes, 1, &values[1]);
+  }
+  if (result == GSHSCENE_OK && s->language) {
+    result = gpdfw_text_string(document, s->language, &values[2]);
   }
   if (result == GSHSCENE_OK) {
     result =
-        gpdfw_dictionary(document, marked_key, &yes, 1, &values[count++]);
+        gpdfw_put(document, ref, names, values, s->language ? 3 : 2);
   }
-  if (result == GSHSCENE_OK && s->language) {
-    result = gpdfw_name(document, "Lang", &keys[count]);
-    if (result == GSHSCENE_OK) {
-      result = text_string(document, s->language, &values[count++]);
-    }
-  }
-  const GPDF_Object * written = NULL;
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_result(gpdf_object_new_dictionary(
-        document->arena, keys, values, count, &written));
-  }
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_result(gpdf_doc_set(document->doc, ref, written));
-  }
-  a->free_fn(a->ctx, keys);
   return result;
 }
 
@@ -518,7 +539,8 @@ static GSHSCENE_Result parent_tree(Gpdfw_Document * document,
     const GPDF_Object ** scratch, GPDF_Ref ref) {
   const Gpdfw_Structure * s = document->structure;
   const GPDF_Object ** nums = scratch;
-  const GPDF_Object ** row = scratch + 2 * s->stream_count;
+  const size_t keys_used = s->stream_count + s->annotation_count;
+  const GPDF_Object ** row = scratch + 2 * keys_used;
   GSHSCENE_Result result = GSHSCENE_OK;
   for (size_t i = 0; i < s->stream_count && result == GSHSCENE_OK; i++) {
     const Gpdfw_Marks * marks = &s->streams[i].marks;
@@ -534,12 +556,28 @@ static GSHSCENE_Result parent_tree(Gpdfw_Document * document,
           document->arena, row, marks->count, &nums[2 * i + 1]));
     }
   }
+  /* An annotation's key names its element itself. */
+  for (size_t i = 0; i < s->annotation_count && result == GSHSCENE_OK; i++) {
+    const size_t key = s->stream_count + i;
+    static const char * const struct_parent[1] = {"StructParent"};
+    const GPDF_Object * value = NULL;
+    result = integer(document, key, &value);
+    if (result == GSHSCENE_OK) {
+      nums[2 * key] = value;
+      result = reference(document, s->refs[s->annotations[i].element],
+          &nums[2 * key + 1]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_put(
+          document, s->annotations[i].ref, struct_parent, &value, 1);
+    }
+  }
   static const char * const keys[1] = {"Nums"};
   const GPDF_Object * values[1] = {0};
   const GPDF_Object * tree = NULL;
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(gpdf_object_new_array(
-        document->arena, nums, 2 * s->stream_count, &values[0]));
+        document->arena, nums, 2 * keys_used, &values[0]));
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_dictionary(document, keys, values, 1, &tree);
@@ -568,11 +606,13 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
   Placed * placed = a->malloc_fn(a->ctx, (marks + 1) * sizeof *placed);
   size_t * links = a->malloc_fn(a->ctx, 2 * n * sizeof *links);
   uint64_t * first = a->malloc_fn(a->ctx, n * sizeof *first);
+  const size_t l = s->annotation_count;
+  Annotation * owned = a->malloc_fn(a->ctx, (l + 1) * sizeof *owned);
   /* Room for any element's kids, the root's, or the parent tree's arrays. */
   const GPDF_Object ** scratch = a->malloc_fn(a->ctx,
-      (marks + n + 2 * s->stream_count + 1) * sizeof *scratch);
-  result = placed && links && first && scratch ? GSHSCENE_OK
-                                               : GSHSCENE_ERR_OOM;
+      (marks + n + 2 * s->stream_count + 3 * l + 1) * sizeof *scratch);
+  result = placed && links && first && owned && scratch ? GSHSCENE_OK
+                                                        : GSHSCENE_ERR_OOM;
   if (result == GSHSCENE_OK) {
     size_t used = 0;
     for (size_t i = 0; i < s->stream_count; i++) {
@@ -582,6 +622,10 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
       }
     }
     qsort(placed, used, sizeof *placed, by_element);
+    if (l) {
+      memcpy(owned, s->annotations, l * sizeof *owned);
+      qsort(owned, l, sizeof *owned, by_owner);
+    }
     size_t * first_child = links;
     size_t * next_sibling = links + n;
     size_t root_first = GPDFSCENE_NO_PARENT;
@@ -605,14 +649,20 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
       }
     }
     size_t at = 0;
+    size_t link = 0;
     for (size_t i = 0; i < n && result == GSHSCENE_OK; i++) {
+      size_t links_of = 0;
+      while (link + links_of < l && owned[link + links_of].element == i) {
+        links_of++;
+      }
       size_t own = 0;
       while (at + own < used && placed[at + own].element == i) {
         own++;
       }
       const GPDF_Object * object = NULL;
       result = element_object(document, i, placed + at, own, first_child,
-          next_sibling, first, scratch, &object);
+          next_sibling, first, owned + link, links_of, scratch, &object);
+      link += links_of;
       if (result == GSHSCENE_OK) {
         result = gpdfw_result(
             gpdf_doc_set(document->doc, s->refs[i], object));
@@ -640,7 +690,7 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
       result = reference(document, s->refs[n + 1], &values[2]);
     }
     if (result == GSHSCENE_OK) {
-      result = integer(document, s->stream_count, &values[3]);
+      result = integer(document, s->stream_count + l, &values[3]);
     }
     if (result == GSHSCENE_OK) {
       result = gpdfw_dictionary(document, keys, values, 4, &root);
@@ -658,6 +708,7 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
   release(a, placed);
   release(a, links);
   release(a, first);
+  release(a, owned);
   release(a, scratch);
   return result;
 }

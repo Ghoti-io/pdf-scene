@@ -238,6 +238,17 @@ outlines; where the run has text, it is written over them in invisible glyphs
 of a `Type3` font that draws nothing, standing where the run's glyphs stand. A
 rewritten page is then searchable, and stays so when it is rewritten again.
 
+### Links and the outline
+
+The writer takes both beside the lists, in the lists' own coordinates (points,
+y down from the page's top), and only for pages already added.
+`gpdfscene_writer_add_link()` makes a link annotation with no border, leading to
+an address or to a point of a page; in a tagged document it can name its
+element, which then holds it as an object reference, and the parent tree names
+the element back. `gpdfscene_writer_set_outline()` takes the entries in reading
+order with their depth, and writes them all shown open. No named destinations
+are made.
+
 ## Color
 
 Colors reach the list as sRGB doubles, converted through

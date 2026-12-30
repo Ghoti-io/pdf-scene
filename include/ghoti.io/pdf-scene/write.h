@@ -219,6 +219,56 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_set_structure(
     GPDFSCENE_Writer * writer, const GPDFSCENE_Element * elements,
     size_t count, const char * language);
 
+/** An area of a page that leads somewhere (ISO 32000-1 12.5.6.5).  All in
+ * points, from the page's top left, y down, as a list is. */
+typedef struct GPDFSCENE_Link {
+  size_t page;   ///< The page it is on, from 0; already added.
+  double x;      ///< Its left edge.
+  double y;      ///< Its top edge.
+  double width;  ///< Positive.
+  double height; ///< Positive.
+  /** Where it leads: an address, in ASCII with no spaces or control
+   * characters, or NULL for a place in the document. */
+  const char * uri;
+  size_t to_page; ///< Without `uri`: the page, already added.
+  double to_x;    ///< And the point of it to show at the window's top left.
+  double to_y;
+  /** What it says to someone who cannot see it, UTF-8, or NULL. */
+  const char * description;
+  /** In a tagged document, the element it belongs to, numbered as an item's
+   * tag is (usually a `Link`); 0 for none. */
+  size_t element;
+} GPDFSCENE_Link;
+
+/**
+ * Add a link to a page.
+ * @return ::GPDFSCENE_OK, ::GPDFSCENE_ERR_OOM, ::GPDFSCENE_ERR_LIMIT past
+ *   65536 links, or ::GPDFSCENE_ERR_INVALID, with nothing added: a page that
+ *   has not been added, an empty or non-finite area, an address or text that is
+ *   not as said, or an element the document has not.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_add_link(
+    GPDFSCENE_Writer * writer, const GPDFSCENE_Link * link);
+
+/** An entry of the outline, or bookmarks. */
+typedef struct GPDFSCENE_Outline_Item {
+  const char * title; ///< UTF-8.
+  /** How deep: 0 at the top, and at most one more than the entry before. */
+  size_t level;
+  size_t page; ///< The page it shows, from 0; already added.
+  double y;    ///< How far down that page, in points.
+} GPDFSCENE_Outline_Item;
+
+/**
+ * Give the document its outline, once, after the pages it names.  Entries are
+ * in reading order, each before those under it, and all are shown open.
+ * @return ::GPDFSCENE_OK, ::GPDFSCENE_ERR_OOM, or ::GPDFSCENE_ERR_INVALID: a
+ *   second call, no entries or more than 2^20, or one that is not as said.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_set_outline(
+    GPDFSCENE_Writer * writer, const GPDFSCENE_Outline_Item * items,
+    size_t count);
+
 /**
  * The document so far, for what this writer does not do: set its information
  * dictionary, its metadata or its encryption.  The writer owns it, and it is

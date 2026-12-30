@@ -99,7 +99,12 @@ def link_and_run(tests, objs, tag):
             results[t] = ("link-error", r.stdout)
             continue
         e = dict(os.environ, LD_LIBRARY_PATH=LD_PATH)
-        r = run([exe, "--gtest_brief=1"], env=e, cwd=ROOT)
+        # A planted loop may never end: a test that does not finish has not passed.
+        try:
+            r = run([exe, "--gtest_brief=1"], env=e, cwd=ROOT, timeout=600)
+        except subprocess.TimeoutExpired:
+            results[t] = ("fail", "%s did not finish" % t)
+            continue
         results[t] = ("pass" if r.returncode == 0 else "fail", r.stdout)
     return results
 
@@ -162,7 +167,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as ex:
         for pid, verdict, detail in ex.map(plant_one, plants):
             if verdict == "caught":
-                print("  caught   %-40s by %s" % (pid, detail))
+                print("  caught   %-40s by %s" % (pid, detail), flush=True)
             elif verdict == "equivalent":
                 print("  equivalent %-38s %s" % (pid, detail))
             else:

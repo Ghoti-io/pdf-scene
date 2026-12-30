@@ -11,7 +11,8 @@ Writing, it turns paths, strokes, clips, solid colors, groups, text, and the
 gradients, meshes, images, patterns and masks PDF can state into PDF; the rest
 are refused, and reported, unless the caller gives a fallback that draws them
 as pictures. Given a tree of structure elements, and a list whose items say
-which they belong to, it writes a tagged PDF.
+which they belong to, it writes a tagged PDF. Links and an outline (bookmarks)
+can be added to what it writes.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF
 pages. It is written in C17, works from C++, and is part of the
@@ -21,8 +22,6 @@ files is the job of [PDF](https://github.com/Ghoti-io/pdf).
 ## What's planned
 
 - The rest of what a page holds, and extracting its text.
-- Writing gradients, images and patterns, and document structure.
-- Making the appearance of form fields.
 
 The [design](documentation/design.md) has the details, and what is left out.
 
@@ -48,6 +47,10 @@ The library has not had its first release, so all of this can still change.
   builds a document a page at a time, and `gpdfscene_sink_create()` makes a
   [Shape Scene](https://github.com/Ghoti-io/shape-scene) sink that writes one
   page. What a list holds that is not written is in the render's report.
+  Beside the pages a writer takes structure elements for a tagged document
+  (`gpdfscene_writer_set_structure()`), links
+  (`gpdfscene_writer_add_link()`) and an outline
+  (`gpdfscene_writer_set_outline()`).
 - The [operator list](documentation/operators.md): what is done with each
   content stream operator.
 

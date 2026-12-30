@@ -36,6 +36,8 @@
 #include <ghoti.io/shape-scene/image.h>
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf-scene/write.h>
+#include <ghoti.io/pdf/outline.h>
+#include <ghoti.io/pdf/annotation.h>
 #include <ghoti.io/pdf/page.h>
 #include <ghoti.io/pdf/structure.h>
 #include <ghoti.io/shape-cpu/shape-cpu.h>
@@ -55,6 +57,7 @@
 #include "test_fonts.h"
 
 #include <gtest/gtest.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1272,6 +1275,226 @@ TEST(Write, TaggedContentIsReadInTheElementsOrder) {
   EXPECT_EQ(occurrences(pdf, "/X1 Do"), 2u);
   EXPECT_EQ(unmatched(read_back(pdf), draw(s.list)), 0);
   EXPECT_EQ(unmatched(draw(s.list), read_back(pdf)), 0);
+}
+
+/** A writer with two blank pages, the second half as tall. */
+struct Pages {
+  GPDFSCENE_Writer * writer = nullptr;
+  Scene s;
+
+  explicit Pages(bool tag = false) {
+    GPDFSCENE_Write_Options options = {};
+    options.uncompressed = true;
+    EXPECT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    if (tag) {
+      EXPECT_EQ(
+          gpdfscene_writer_set_structure(writer, ELEMENTS, 5, nullptr),
+          GPDFSCENE_OK);
+    }
+    s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+    tagged(s.list, tag ? 3 : 0);
+    EXPECT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    for (double height : {200.0, 100.0}) {
+      EXPECT_EQ(gpdfscene_writer_add_page(
+                    writer, s.list, 100, height, 0, nullptr),
+          GPDFSCENE_OK);
+    }
+  }
+  ~Pages() {
+    gpdfscene_writer_destroy(writer);
+  }
+  string save() {
+    string out;
+    EXPECT_EQ(
+        gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+    return out;
+  }
+};
+
+/** The library's reading of a saved file. */
+struct Reading {
+  string bytes;
+  GPDF_Source * source = nullptr;
+  GPDF_Doc * doc = nullptr;
+
+  explicit Reading(const string & pdf) : bytes(pdf) {
+    EXPECT_EQ(gpdf_source_create_memory(
+                  nullptr, bytes.data(), bytes.size(), &source),
+        GPDF_OK);
+    EXPECT_EQ(gpdf_doc_load(nullptr, source, nullptr, &doc), GPDF_OK);
+  }
+  ~Reading() {
+    gpdf_doc_free(doc);
+    gpdf_source_destroy(source);
+  }
+};
+
+GPDFSCENE_Link a_link() {
+  GPDFSCENE_Link link = {};
+  link.x = 10;
+  link.y = 20;
+  link.width = 30;
+  link.height = 5;
+  link.to_page = 1;
+  link.to_x = 4;
+  link.to_y = 8;
+  return link;
+}
+
+TEST(Write, LinksLeadToAPlaceOrAnAddress) {
+  Pages pages;
+  GPDFSCENE_Link link = a_link();
+  ASSERT_EQ(gpdfscene_writer_add_link(pages.writer, &link), GPDFSCENE_OK);
+  link.page = 1;
+  link.uri = "https://example.org/a?b=c";
+  link.description = "An example";
+  ASSERT_EQ(gpdfscene_writer_add_link(pages.writer, &link), GPDFSCENE_OK);
+  Reading r(pages.save());
+  GPDF_Annotation a;
+  ASSERT_EQ(gpdf_doc_annotation(r.doc, 0, 0, &a), GPDF_OK);
+  EXPECT_EQ(a.type, GPDF_ANNOT_LINK);
+  EXPECT_EQ(a.rect.left, 10);
+  EXPECT_EQ(a.rect.right, 40);
+  EXPECT_EQ(a.rect.top, 180);
+  EXPECT_EQ(a.rect.bottom, 175);
+  EXPECT_EQ(a.border_width, 0);
+  EXPECT_EQ(a.destination.kind, GPDF_DESTINATION_XYZ);
+  EXPECT_EQ(a.destination.page, 1u);
+  EXPECT_EQ(a.destination.left, 4);
+  EXPECT_EQ(a.destination.top, 92);
+  ASSERT_EQ(gpdf_doc_annotation(r.doc, 1, 0, &a), GPDF_OK);
+  EXPECT_EQ(a.rect.top, 80);
+  ASSERT_NE(a.uri, nullptr);
+  EXPECT_EQ(string(reinterpret_cast<const char *>(a.uri), a.uri_length),
+      "https://example.org/a?b=c");
+  EXPECT_STREQ(a.contents, "An example");
+}
+
+TEST(Write, ALinkThatIsNotOneIsRefused) {
+  Pages pages;
+  std::vector<GPDFSCENE_Link> bad(9, a_link());
+  bad[0].page = 2;
+  bad[1].to_page = 2;
+  bad[2].width = 0;
+  bad[3].height = -1;
+  bad[4].x = std::nan("");
+  bad[5].uri = "has space";
+  bad[6].uri = "";
+  bad[7].description = "\x80";
+  bad[8].element = 1;
+  for (size_t i = 0; i < bad.size(); i++) {
+    EXPECT_EQ(gpdfscene_writer_add_link(pages.writer, &bad[i]),
+        GPDFSCENE_ERR_INVALID)
+        << i;
+  }
+  EXPECT_FALSE(has(pages.save(), "/Annot"));
+}
+
+TEST(Write, ATaggedLinkIsContentOfItsElement) {
+  Pages pages(true);
+  GPDFSCENE_Link link = a_link();
+  link.element = 6;
+  EXPECT_EQ(gpdfscene_writer_add_link(pages.writer, &link),
+      GPDFSCENE_ERR_INVALID);
+  link.element = 4;
+  ASSERT_EQ(gpdfscene_writer_add_link(pages.writer, &link), GPDFSCENE_OK);
+  link.page = 1;
+  link.element = 2;
+  ASSERT_EQ(gpdfscene_writer_add_link(pages.writer, &link), GPDFSCENE_OK);
+  const string pdf = pages.save();
+  EXPECT_EQ(pages.save(), pdf);
+  EXPECT_EQ(occurrences(pdf, "/Type /OBJR"), 2u);
+  /* Two pages' streams take keys 0 and 1, the links the next. */
+  EXPECT_TRUE(has(pdf, "/ParentTreeNextKey 4"));
+  EXPECT_EQ(occurrences(pdf, "/StructParent 2"), 1u);
+  EXPECT_EQ(occurrences(pdf, "/StructParent 3"), 1u);
+  Reading r(pdf);
+  const GPDF_Object * catalog = nullptr;
+  const GPDF_Object * root = nullptr;
+  const GPDF_Object * tree = nullptr;
+  const GPDF_Object * nums = nullptr;
+  ASSERT_EQ(gpdf_doc_dictionary_get(
+                r.doc, gpdf_doc_trailer(r.doc), "Root", &catalog),
+      GPDF_OK);
+  ASSERT_EQ(
+      gpdf_doc_dictionary_get(r.doc, catalog, "StructTreeRoot", &root),
+      GPDF_OK);
+  ASSERT_EQ(
+      gpdf_doc_dictionary_get(r.doc, root, "ParentTree", &tree), GPDF_OK);
+  ASSERT_EQ(gpdf_doc_dictionary_get(r.doc, tree, "Nums", &nums), GPDF_OK);
+  ASSERT_EQ(gpdf_array_count(nums), 8u);
+  /* Each link's key leads to its element: the figure, then the heading. */
+  const std::pair<size_t, const char *> expected[] = {
+      {5, ELEMENTS[3].type}, {7, ELEMENTS[1].type}};
+  for (const auto & each : expected) {
+    const GPDF_Object * element = nullptr;
+    ASSERT_EQ(
+        gpdf_doc_get(r.doc, gpdf_array_get(nums, each.first), &element),
+        GPDF_OK);
+    const uint8_t * name = nullptr;
+    size_t length = 0;
+    ASSERT_EQ(gpdf_object_name(gpdf_dictionary_find(element, "S"), &name,
+                  &length),
+        GPDF_OK);
+    EXPECT_EQ(string(reinterpret_cast<const char *>(name), length),
+        each.second);
+    const GPDF_Object * kids = gpdf_dictionary_find(element, "K");
+    ASSERT_GE(gpdf_array_count(kids), 1u);
+    const GPDF_Object * last =
+        gpdf_array_get(kids, gpdf_array_count(kids) - 1);
+    EXPECT_NE(gpdf_dictionary_find(last, "Obj"), nullptr) << each.first;
+  }
+}
+
+TEST(Write, TheOutlineIsATree) {
+  Pages pages;
+  const GPDFSCENE_Outline_Item items[] = {{"One", 0, 0, 0},
+      {"One a", 1, 0, 50}, {"One a i", 2, 0, 60}, {"One b", 1, 1, 0},
+      {"Tw\xC3\xB6", 0, 1, 25}};
+  ASSERT_EQ(gpdfscene_writer_set_outline(pages.writer, items, 5),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_set_outline(pages.writer, items, 5),
+      GPDFSCENE_ERR_INVALID);
+  const string pdf = pages.save();
+  /* The root's, "One"'s and "One a"'s. */
+  EXPECT_TRUE(has(pdf, "/Count 5"));
+  EXPECT_TRUE(has(pdf, "/Count 3"));
+  EXPECT_TRUE(has(pdf, "/Count 1"));
+  EXPECT_EQ(occurrences(pdf, "/Prev "), 2u);
+  EXPECT_EQ(occurrences(pdf, "/Next "), 2u);
+  EXPECT_EQ(occurrences(pdf, "/Last "), 3u);
+  Reading r(pdf);
+  size_t count = 0;
+  ASSERT_EQ(gpdf_doc_outline_count(r.doc, &count), GPDF_OK);
+  ASSERT_EQ(count, 5u);
+  const double tops[] = {200, 150, 140, 100, 75};
+  for (size_t i = 0; i < count; i++) {
+    const GPDF_OutlineItem * item = nullptr;
+    ASSERT_EQ(gpdf_doc_outline_item(r.doc, i, &item), GPDF_OK);
+    EXPECT_STREQ(item->title, items[i].title);
+    EXPECT_EQ(item->level, items[i].level);
+    EXPECT_EQ(item->destination.page, items[i].page);
+    EXPECT_EQ(item->destination.top, tops[i]) << i;
+    EXPECT_TRUE(item->open || i == 2 || i == 3 || i == 4);
+  }
+}
+
+TEST(Write, AnOutlineThatIsNotOneIsRefused) {
+  Pages pages;
+  const std::vector<std::vector<GPDFSCENE_Outline_Item>> bad = {
+      {{"a", 1, 0, 0}}, {{"a", 0, 0, 0}, {"b", 2, 0, 0}},
+      {{nullptr, 0, 0, 0}}, {{"\x80", 0, 0, 0}}, {{"a", 0, 2, 0}},
+      {{"a", 0, 0, HUGE_VAL}}};
+  for (const auto & items : bad) {
+    EXPECT_EQ(gpdfscene_writer_set_outline(
+                  pages.writer, items.data(), items.size()),
+        GPDFSCENE_ERR_INVALID);
+  }
+  const GPDFSCENE_Outline_Item one = {"a", 0, 0, 0};
+  EXPECT_EQ(gpdfscene_writer_set_outline(pages.writer, &one, 0),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_FALSE(has(pages.save(), "/Outlines"));
 }
 
 TEST(Write, NothingIsMarkedWhereNothingWasDrawn) {

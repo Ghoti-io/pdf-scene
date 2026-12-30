@@ -104,7 +104,28 @@ typedef struct {
   size_t font_count;
   Gpdfw_Blank * blank;
   Gpdfw_Structure * structure; /* NULL for an untagged document. */
+  size_t link_count;
+  bool outlined;
 } Gpdfw_Document;
+
+/* The most links a document is given. */
+#define GPDFW_MOST_LINKS 65536
+
+GSHSCENE_Result gpdfw_add_link(
+    Gpdfw_Document * document, const GPDFSCENE_Link * link);
+GSHSCENE_Result gpdfw_set_outline(Gpdfw_Document * document,
+    const GPDFSCENE_Outline_Item * items, size_t count);
+/* An annotation that is content of an element. */
+GSHSCENE_Result gpdfw_structure_annotation(Gpdfw_Document * document,
+    size_t element, size_t page, GPDF_Ref annotation);
+/* UTF-8, and a text string of it. */
+bool gpdfw_is_utf8(const char * text);
+GSHSCENE_Result gpdfw_text_string(Gpdfw_Document * document,
+    const char * text, const GPDF_Object ** out);
+/* Set entries of the dictionary `ref` is, keeping its others. */
+GSHSCENE_Result gpdfw_put(Gpdfw_Document * document, GPDF_Ref ref,
+    const char * const * names, const GPDF_Object * const * values,
+    size_t count);
 
 GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
     const GPDFSCENE_Element * elements, size_t count, const char * language);

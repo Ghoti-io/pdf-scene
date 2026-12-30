@@ -3094,5 +3094,15 @@
   "tests": [
    "testWrite"
   ]
- }
+ },
+  {"id": "link-rect-unflipped", "file": "write/links.c", "find": "annotation.rect.top = height - link->y;", "replace": "annotation.rect.top = link->y;", "tests": ["testWrite"]},
+  {"id": "link-target-unflipped", "file": "write/links.c", "find": "annotation.destination.top = target - link->to_y;", "replace": "annotation.destination.top = height - link->to_y;", "tests": ["testWrite"]},
+  {"id": "link-address-unread", "file": "write/links.c", "find": "if (*uri <= ' ' || *uri > '~') {", "replace": "if (0) {", "tests": ["testWrite"]},
+  {"id": "link-element-unkept", "file": "write/links.c", "find": "if (result == GSHSCENE_OK && link->element) {", "replace": "if (0 && link->element) {", "tests": ["testWrite"]},
+  {"id": "link-key-clashes", "file": "write/structure.c", "find": "const size_t key = s->stream_count + i;", "replace": "const size_t key = i;", "tests": ["testWrite"]},
+  {"id": "link-annotation-unkeyed", "file": "write/structure.c", "find": "s->annotations[i].ref, struct_parent, &value, 1);", "replace": "s->annotations[i].ref, struct_parent, &value, 0);", "tests": ["testWrite"]},
+  {"id": "link-not-a-kid", "file": "write/structure.c", "find": "i < annotation_count && result == GSHSCENE_OK; i++) {", "replace": "i < 0 * annotation_count && result == GSHSCENE_OK; i++) {", "tests": ["testWrite"]},
+  {"id": "outline-no-previous", "file": "write/links.c", "find": "node->previous = level < depth ? open[level] : count;", "replace": "node->previous = count;", "tests": ["testWrite"]},
+  {"id": "outline-counts-children-only", "file": "write/links.c", "find": "up = nodes[up].parent) {", "replace": "up = count) {", "tests": ["testWrite"]},
+  {"id": "outline-twice", "file": "write/links.c", "find": "document->outlined || !items", "replace": "!items", "tests": ["testWrite"]}
 ]
