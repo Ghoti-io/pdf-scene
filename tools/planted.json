@@ -2491,5 +2491,32 @@
     "tests": [
       "testWrite"
     ]
+  },
+  {
+    "id": "appearance-push-left-aligned",
+    "file": "appearance/appearance.c",
+    "find": "    words.quadding = 1;",
+    "replace": "    words.quadding = 0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-push-caption-ignored",
+    "file": "appearance/appearance.c",
+    "find": "    const char * value = caption ? caption\n",
+    "replace": "    const char * value = caption && !caption ? caption\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "appearance-push-remade",
+    "file": "appearance/appearance.c",
+    "find": "  if (push && normal && gpdf_object_type(normal) != GPDF_OBJECT_NULL) {",
+    "replace": "  if (push && !normal) {",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

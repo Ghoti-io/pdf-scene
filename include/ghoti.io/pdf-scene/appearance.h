@@ -51,15 +51,16 @@ typedef struct GPDFSCENE_Appearance_Options {
 /** @brief What was made. */
 typedef struct GPDFSCENE_Appearance_Report {
   size_t made;     ///< Widgets given an appearance.
-  /** Widgets left as they were: push buttons, signatures, composite fonts, and
-   * widgets written inline. */
+  /** Widgets left as they were: signatures, composite fonts, and widgets
+   * written inline. */
   size_t skipped;
   size_t replaced; ///< Characters the font's encoding lacks, written as `?`.
 } GPDFSCENE_Appearance_Report;
 
 /**
  * @brief Give the widgets of text, choice, check box and radio fields the
- * appearances their values call for.
+ * appearances their values call for, and push buttons that have none their
+ * captions.
  *
  * The document is changed, and is saved by the caller as any other change is.
  * Text is laid out as 12.7.3.3 has it, from the field's `DA`, `Q` and `MaxLen`

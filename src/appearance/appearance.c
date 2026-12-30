@@ -9,6 +9,7 @@
 
 #include <ghoti.io/pdf-scene/appearance.h>
 
+#include <ghoti.io/pdf/text.h>
 #include <ghoti.io/pdf/annotation.h>
 #include <ghoti.io/pdf/content.h>
 #include <ghoti.io/pdf/edit.h>
@@ -753,10 +754,11 @@ static GPDFSCENE_Result make_button(Maker * maker, const GPDF_Field * field,
   return result;
 }
 
-/* The appearance of a text field, combo box or list box. */
+/* The appearance of a text field, combo box or list box; or, given a
+ * `caption`, of a push button's words. */
 static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
     const GPDF_FieldWidget * widget, const GPDF_Object * dictionary,
-    const Look * look) {
+    const Look * look, const char * caption) {
   Appearance da = {"Helv", 0, {maker->allocator, NULL, 0, 0, false}};
   Buffer content = {maker->allocator, NULL, 0, 0, false};
   Buffer text = {maker->allocator, NULL, 0, 0, false};
@@ -842,7 +844,9 @@ static GPDFSCENE_Result make_text(Maker * maker, const GPDF_Field * field,
     }
   }
   else {
-    const char * value = field->value_count ? field->values[0] : NULL;
+    const char * value = caption ? caption
+        : field->value_count     ? field->values[0]
+                                 : NULL;
     for (i = 0; i < field->option_count; i++) {
       if (value && !strcmp(value, field->options[i].export_value)) {
         value = field->options[i].label;
@@ -941,7 +945,12 @@ static GPDFSCENE_Result make_widget(Maker * maker, const GPDF_Field * field,
       (button || !replace)) {
     return GPDFSCENE_OK;
   }
-  if (!button && !text) {
+  const bool push = field->type == GPDF_FIELD_PUSH_BUTTON;
+  /* A push button's appearance may be an icon, which is not remade. */
+  if (push && normal && gpdf_object_type(normal) != GPDF_OBJECT_NULL) {
+    return GPDFSCENE_OK;
+  }
+  if (!button && !text && !push) {
     maker->report.skipped++;
     return GPDFSCENE_OK;
   }
@@ -956,8 +965,31 @@ static GPDFSCENE_Result make_widget(Maker * maker, const GPDF_Field * field,
     result = make_button(maker, field, widget, &look);
     maker->report.made += result == GPDFSCENE_OK;
   }
+  else if (push) {
+    /* Its caption is set as one line, centered. */
+    GPDF_Field words = *field;
+    words.type = GPDF_FIELD_TEXT;
+    words.flags = 0;
+    words.quadding = 1;
+    words.max_length = 0;
+    words.value_count = 0;
+    words.option_count = 0;
+    const uint8_t * bytes = NULL;
+    size_t n = 0;
+    char * caption = NULL;
+    size_t length = 0;
+    read = gpdf_object_string(
+        entry(maker, entry(maker, dictionary, "MK"), "CA"), &bytes, &n);
+    read = read == GPDF_OK
+        ? gpdf_text_decode(maker->allocator, bytes, n, &caption, &length)
+        : GPDF_OK;
+    result = read == GPDF_OK ? make_text(maker, &words, widget, dictionary,
+                                   &look, caption ? caption : "")
+                             : from_pdf(read);
+    maker->allocator->free_fn(maker->allocator->ctx, caption);
+  }
   else {
-    result = make_text(maker, field, widget, dictionary, &look);
+    result = make_text(maker, field, widget, dictionary, &look, NULL);
   }
   maker->allocator->free_fn(maker->allocator->ctx, look.frame.data);
   return result;

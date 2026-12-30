@@ -2651,13 +2651,41 @@ TEST(Appearances, OneAlreadyThereIsKeptUnlessAskedOrNeeded) {
   EXPECT_EQ(make(asked).made, 1u);
 }
 
-TEST(Appearances, ACompositeFontAndAPushButtonAreLeft) {
+TEST(Appearances, APushButtonIsGivenItsCaptionCentered) {
+  const string button = "/FT /Btn /Ff 65536 /Rect [0 0 40 10] "
+                        "/DA (/Helv 8 Tf 0 g) ";
+  /* "Go", as UTF-16. */
+  /* A font with widths, without which text is set from the left. */
+  string widths;
+  for (int i = 71; i <= 111; i++) {
+    widths += " 500";
+  }
+  Loaded l(field_file(button + "/MK <</CA <FEFF0047006F> /BG [1 0 0]>>",
+      "/DR <</Font <</Helv <</Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+      " /FirstChar 71 /Widths [" + widths + "]>>>>>>"));
+  EXPECT_EQ(make(l).made, 1u);
+  const string made = appearance_of(l);
+  EXPECT_TRUE(has(made, "(Go) Tj")) << made;
+  EXPECT_TRUE(has(made, "0.0000 0.0000 40.0000 10.0000 re\nf")) << made;
+  /* Centered: the text starts past the left edge's inset. */
+  /* Two characters of half an em at 8 points, in the middle of 40. */
+  EXPECT_TRUE(has(made, "16.0000 2.7600 Td")) << made;
+  /* One already there is kept, even when all are asked for. */
+  Loaded kept(file_with("", "",
+      {"<</Type /Annot /Subtype /Widget /T (a) " + button +
+              "/MK <</CA (new)>> /AP <</N 6 0 R>>>>",
+          "<</Type /XObject /Subtype /Form /BBox [0 0 40 10] /Length 3>>"
+          "\nstream\nold\nendstream"},
+      "/Annots [5 0 R]", "/AcroForm <</Fields [5 0 R]>>"));
+  EXPECT_EQ(make(kept, true).made, 0u);
+  EXPECT_EQ(appearance_of(kept), "old");
+}
+
+TEST(Appearances, ACompositeFontIsLeft) {
   Loaded composite(field_file(TEXT + string("/V (x)"),
       "/DR <</Font <</Helv <</Type /Font /Subtype /Type0>>>>>>"));
   EXPECT_EQ(make(composite).skipped, 1u);
   EXPECT_EQ(appearance_of(composite), "none");
-  Loaded push(field_file(CHECK + string("/Ff 65536")));
-  EXPECT_EQ(make(push).skipped, 1u);
 }
 
 namespace {
