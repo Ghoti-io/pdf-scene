@@ -308,7 +308,8 @@ PDFium, Poppler and MuPDF smooth a moderate enlargement whatever the file
 says and Ghostscript does not; 8.9.5.3 leaves it to the reader.  An XObject is
 read once for each intent and resource dictionary it is drawn with.
 
-An image of more than 2^26 pixels is not drawn.  A JPEG is read by `image`.
+An image of more than 2^26 pixels is not drawn, unless the caller raises
+`max_image_pixels`.  A JPEG is read by `image`.
 
 Not yet drawn, and reported: JBIG2 and JPEG 2000 images,
 fonts that are not embedded where no stand-in is

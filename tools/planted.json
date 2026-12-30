@@ -2518,5 +2518,14 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "render-image-limit-ignored",
+    "file": "render/render.c",
+    "find": "    in->most_pixels = options && options->max_image_pixels\n",
+    "replace": "    in->most_pixels = options && !options->max_image_pixels\n",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

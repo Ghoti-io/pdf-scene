@@ -251,7 +251,7 @@ static GPDFSCENE_Result plane_load(const gpdfscene_ImageContext * context,
   }
   if (result != GPDFSCENE_OK || !(width >= 1 && width <= 65536) ||
       !(height >= 1 && height <= 65536) ||
-      (uint64_t)width * (uint64_t)height > GPDFSCENE_MOST_PIXELS) {
+      (uint64_t)width * (uint64_t)height > context->most_pixels) {
     return result;
   }
   if (object) {
@@ -270,7 +270,7 @@ static GPDFSCENE_Result plane_load(const gpdfscene_ImageContext * context,
   if (plane->decoded.stopped == GPDF_FILTER_DCT) {
     result = jpeg_plane(context, plane, ok);
     *ok = *ok && plane->components == components &&
-        (uint64_t)plane->width * plane->height <= GPDFSCENE_MOST_PIXELS;
+        (uint64_t)plane->width * plane->height <= context->most_pixels;
     return result;
   }
   if (plane->decoded.stopped == GPDF_FILTER_CCITT_FAX) {
@@ -711,7 +711,7 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
   if (mask.plane.data) {
     width = mask.plane.width > width ? mask.plane.width : width;
     height = mask.plane.height > height ? mask.plane.height : height;
-    if ((uint64_t)width * height > GPDFSCENE_MOST_PIXELS) {
+    if ((uint64_t)width * height > context->most_pixels) {
       width = plane.width;
       height = plane.height;
     }

@@ -2121,6 +2121,22 @@ const string RGB2 = "/Width 2 /Height 1 /BitsPerComponent 8 "
 
 } // namespace
 
+TEST(Images, TheCallerSaysHowLargeAnImageIsRead) {
+  const string page = image_page("/Width 2 /Height 2 /BitsPerComponent 8 "
+                                 "/ColorSpace /DeviceRGB "
+                                 "/Filter /ASCIIHexDecode",
+      "ff0000 0000ff 000000 ff0000>");
+  Loaded small(page);
+  small.options.max_image_pixels = 3;
+  small.draw();
+  EXPECT_EQ(small.at(4, 2), NONE);
+  EXPECT_EQ(small.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+  Loaded fits(page);
+  fits.options.max_image_pixels = 4;
+  fits.draw();
+  EXPECT_EQ(fits.at(4, 2), RED);
+}
+
 TEST(Images, TheFirstRowIsAtTheTopAndSamplesRunAcross) {
   Loaded l(image_page("/Width 2 /Height 2 /BitsPerComponent 8 "
                       "/ColorSpace /DeviceRGB /Filter /ASCIIHexDecode",

@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/** The most pixels an image is read with. */
+/** The most pixels an image is read with, unless the caller says. */
 #define GPDFSCENE_MOST_PIXELS ((uint64_t)1 << 26)
 
 typedef struct gpdfscene_ImageContext {
@@ -31,6 +31,7 @@ typedef struct gpdfscene_ImageContext {
   const GPDF_Allocator * allocator;
   const GPDF_Object * resources; /* Of the content drawing it. */
   int intent;                    /* A GCOL_Rendering_Intent. */
+  uint64_t most_pixels;
 } gpdfscene_ImageContext;
 
 typedef struct gpdfscene_Image {

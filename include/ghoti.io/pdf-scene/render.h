@@ -160,6 +160,10 @@ typedef struct GPDFSCENE_Render_Options {
   /** `GFNT_Limits` for the fonts read, `font`'s own type; NULL for its
    * defaults.  A font past them is not drawn, and is reported. */
   const GFNT_Limits * font_limits;
+  /** The most pixels an image is read with; 0 for 2^26.  One past it is left
+   * out and reported.  The list's store has limits of its own, which a larger
+   * figure may need raised. */
+  uint64_t max_image_pixels;
 } GPDFSCENE_Render_Options;
 
 /**
