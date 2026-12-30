@@ -19,6 +19,7 @@
  */
 
 #include "font.h"
+#include "widths.h"
 
 #include "cmap.h"
 
@@ -299,6 +300,40 @@ static const char * stated_name(const Encoding * encoding, unsigned code) {
   return encoding->has_base
       ? gfnt_pdf_encoding_glyph_name(encoding->base, (uint8_t)code)
       : NULL;
+}
+
+/* A standard font stated without widths, and not embedded, has its own.  Each
+ * code's is that of the character its name stands for. */
+static void standard_widths(GPDF_Doc * doc, const GPDF_Object * object,
+    const Encoding * encoding, gpdfscene_Font * font) {
+  const GPDF_Object * value = NULL;
+  const uint8_t * bytes = NULL;
+  size_t length = 0;
+  if (entry(doc, object, "BaseFont", &value) != GPDFSCENE_OK ||
+      gpdf_object_name(value, &bytes, &length) != GPDF_OK) {
+    return;
+  }
+  const int standard = gpdfscene_standard_font(bytes, length);
+  for (unsigned code = 0; standard >= 0 && code < 256; code++) {
+    const char * name = stated_name(encoding, code);
+    if (!name) {
+      name = gfnt_pdf_encoding_glyph_name(
+          GFNT_PDF_ENCODING_STANDARD, (uint8_t)code);
+    }
+    GFNT_Error error;
+    uint32_t characters[4];
+    size_t count = 0;
+    if (name &&
+        gfnt_glyph_name_to_unicode(
+            name, false, characters, 4, &count, &error) == GFNT_OK &&
+        count == 1) {
+      const uint16_t width =
+          gpdfscene_standard_width(standard, characters[0]);
+      if (width) {
+        font->width[code] = width;
+      }
+    }
+  }
 }
 
 /* Type 1 and CFF: codes go by name to glyph, and by the program's own
@@ -1398,6 +1433,10 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
       if (result == GPDFSCENE_OK && !font->face && find_font) {
         result = substitute(doc, store, object, descriptor, encoding,
             symbolic, widths_stated, find_font, find_font_user, font);
+      }
+      if (result == GPDFSCENE_OK && !widths_stated &&
+          gpdf_object_type(program) != GPDF_OBJECT_STREAM) {
+        standard_widths(doc, object, encoding, font);
       }
     }
   }

@@ -2626,5 +2626,41 @@
     "tests": [
       "testRender"
     ]
+  },
+  {
+    "id": "standard-widths-unused",
+    "file": "text/font.c",
+    "find": "        standard_widths(doc, object, encoding, font);",
+    "replace": "        (void)standard_widths;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "standard-widths-over-stated",
+    "file": "text/font.c",
+    "find": "      if (result == GPDFSCENE_OK && !widths_stated &&\n",
+    "replace": "      if (result == GPDFSCENE_OK &&\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "standard-widths-by-code",
+    "file": "text/font.c",
+    "find": "    const char * name = stated_name(encoding, code);\n    if (!name) {\n      name = gfnt_pdf_encoding_glyph_name(\n          GFNT_PDF_ENCODING_STANDARD",
+    "replace": "    const char * name = NULL;\n    if (!name) {\n      name = gfnt_pdf_encoding_glyph_name(\n          GFNT_PDF_ENCODING_STANDARD",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "standard-widths-courier",
+    "file": "text/widths.c",
+    "find": "  return font >= 8 ? 600 : WIDTHS[low].width[font];",
+    "replace": "  return font >= 8 ? 500 : WIDTHS[low].width[font];",
+    "tests": [
+      "testRender"
+    ]
   }
 ]

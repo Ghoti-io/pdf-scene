@@ -1652,7 +1652,7 @@ TEST(Substitution, ACodeMeansWhatTheStandardEncodingSays) {
   Finder finder;
   finder.bytes = fonts::truetype({{3, 1, {{0x2019, 3}, {'\'', 2}}}});
   Loaded l(bare_font_file("BT /F 10 Tf (') Tj ET",
-      "/Subtype /Type1 /BaseFont /Helvetica"));
+      "/Subtype /Type1 /BaseFont /Unnamed"));
   draw_substituted(l, finder);
   EXPECT_EQ(glyph_at(l, 0), 3);
 }
@@ -2839,6 +2839,41 @@ TEST(Appearances, ACompositeFontsCodesAreFoundByWhatTheyStandFor) {
   EXPECT_TRUE(has(cells, "<0003> Tj")) << cells;
   EXPECT_TRUE(has(cells, "10.0000 0.0000 Td <0004> Tj")) << cells;
   EXPECT_EQ(cells.find("<0003>"), cells.rfind("<0003>")) << cells;
+}
+
+TEST(Appearances, AStandardFontStatedWithoutWidthsHasItsOwn) {
+  /* "Go", centered at 8 points in 40. */
+  const string field = "/FT /Tx /Q 1 /Rect [0 0 40 10] "
+                       "/DA (/F 8 Tf 0 g) /V (Go)";
+  const struct {
+    const char * font;
+    const char * expected;
+  } cases[] = {
+      /* 778 and 556 thousandths. */
+      {"/BaseFont /Helvetica", "14.6640 2.7600 Td"},
+      /* 778 and 611. */
+      {"/BaseFont /Arial,Bold", "14.4440 2.7600 Td"},
+      /* 722 and 500. */
+      {"/BaseFont /Times-Roman", "15.1120 2.7600 Td"},
+      /* Every character is 600. */
+      {"/BaseFont /CourierNewPSMT", "15.2000 2.7600 Td"},
+      /* A code's width is that of the character it is given: m is 833. */
+      {"/BaseFont /Helvetica /Encoding <</Differences [111 /m]>>",
+          "13.5560 2.7600 Td"},
+      /* A width the file states is kept. */
+      {"/BaseFont /Helvetica /FirstChar 71 /Widths [1000] ",
+          "16.0000 2.7600 Td"},
+      /* One that is not a standard font has none. */
+      {"/BaseFont /Other", "1.0000 2.7600 Td"},
+  };
+  for (const auto & one : cases) {
+    Loaded l(field_file(field,
+        "/DR <</Font <</F <</Type /Font /Subtype /Type1 " + string(one.font) +
+            ">>>>>>"));
+    make(l);
+    EXPECT_TRUE(has(appearance_of(l), one.expected))
+        << one.font << appearance_of(l);
+  }
 }
 
 TEST(Appearances, ACompositeFontIsLeft) {

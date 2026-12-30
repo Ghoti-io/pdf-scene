@@ -69,8 +69,9 @@ typedef struct GPDFSCENE_Appearance_Report {
  *
  * The document is changed, and is saved by the caller as any other change is.
  * Text is laid out as 12.7.3.3 has it, from the field's `DA`, `Q` and `MaxLen`
- * and the widget's `MK` and `BS`.  Widths come from the font, or from the one
- * `find_font` gives; where neither has them, text is set from the left.
+ * and the widget's `MK` and `BS`.  Widths come from the font, from the one
+ * `find_font` gives, or, for Helvetica, Times and Courier, from the library;
+ * where none of these has them, text is set from the left.
  *
  * @param report What was made, if not NULL.
  */

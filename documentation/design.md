@@ -402,6 +402,16 @@ every code of every map with a second reading of the source.
 
 ## Fonts that are not embedded
 
+Helvetica, Times and Courier, in their four styles each, may be named without
+widths (ISO 32000-1 9.6.2.2).  The library holds theirs, so that such text takes
+its room, and can be centered, with no font at hand.  The names Windows gives
+the fonts drawn to replace them are taken for the same.  Only the advances are
+held, by character, and were measured from readers: `tools/widths/measure.py`
+writes pages that state none and takes each width from where PDFium, MuPDF and
+Poppler put what follows the character; its comment says what it does where they
+differ.  No font file is read.  Widths the file states, or an embedded
+program's, come first.  Symbol's and ZapfDingbats' are not held.
+
 The caller's `find_font` is asked for each.  A simple font's codes name glyphs,
 which the stand-in is searched for.  A composite font's codes are CIDs, which
 mean nothing in another font, so it is asked for only where the characters are
