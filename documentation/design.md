@@ -169,9 +169,11 @@ angle. An end that draws nothing has no patch.
 
 A mesh paint is written as a type 4, 6 or 7 shading, each element whole, with
 a color at each corner or a function for its color line. Alphas below one are
-the same mesh in gray, set as a soft mask. Alphas that differ and are to be
-interpolated premultiplied, and a parameter or stop outside `[0, 1]`, refuse
-it. Poppler draws such a mask nearly opaque; MuPDF and Ghostscript draw what
+the same mesh in gray, set as a soft mask. Colors to be interpolated
+premultiplied, where alphas differ, are followed: a color line by enough stops,
+and corner colors by cutting each element into 64, a Coons patch as a tensor
+patch. A parameter or stop outside `[0, 1]`, or more than 4096 elements to cut,
+refuse the mesh. Poppler draws such a mask nearly opaque; MuPDF and Ghostscript draw what
 was meant.
 
 A run with a glyph that has no outline to read is written without it, and the

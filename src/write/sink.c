@@ -1062,11 +1062,39 @@ static GSHSCENE_Result mesh_stream(Gpdfw_Run * run, uint32_t kind,
   return result;
 }
 
+static GSHSCENE_Result mesh_premultiplied(Gpdfw_Run * run,
+    const GSHSCENE_Resource * resource, const GSHSCENE_Mesh * mesh,
+    const double * given, Shade * out);
+
+/* Whether colors weighted by their alphas blend otherwise than as they are:
+ * where alphas differ along the color line, or within one element. */
+static bool weighs(const GSHSCENE_Mesh * mesh, const double * given) {
+  const size_t corners = gshscene_mesh_corners(mesh->kind);
+  for (size_t i = 1; i < mesh->stop_count; i++) {
+    if (mesh->stops[i].color.rgba[3] != mesh->stops[0].color.rgba[3]) {
+      return true;
+    }
+  }
+  for (size_t i = 0; !mesh->stop_count && i < mesh->element_count * corners;
+      i++) {
+    const size_t first = i - i % corners;
+    if (given ? given[4 * i + 3] != given[4 * first + 3]
+              : mesh->colors[i].rgba[3] != mesh->colors[first].rgba[3]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* A mesh as a type 4, 6 or 7 shading, kept for `resource`.  Its corner colors
  * are `given`, four numbers each, or where that is NULL the mesh's own. */
 static GSHSCENE_Result mesh_write(Gpdfw_Run * run,
     const GSHSCENE_Resource * resource, const GSHSCENE_Mesh * mesh,
     const double * given, Shade * out) {
+  /* A shading blends colors as they are, not weighted by their alphas. */
+  if (mesh->premultiplied && weighs(mesh, given)) {
+    return mesh_premultiplied(run, resource, mesh, given, out);
+  }
   GSHSCENE_Result result = GSHSCENE_OK;
   const GPDF_Allocator * a = &run->sink->allocator;
   const size_t points = gshscene_mesh_points(mesh->kind);
@@ -1103,7 +1131,6 @@ static GSHSCENE_Result mesh_write(Gpdfw_Run * run,
   unsigned char * const masked = data + element * mesh->element_count;
   unsigned char * mat = masked;
   double lowest = 1.0;
-  double highest = 0.0;
   for (size_t e = 0; result == GSHSCENE_OK && e < mesh->element_count; e++) {
     uint32_t shade[4][3];
     uint32_t alpha[4] = {0};
@@ -1126,7 +1153,6 @@ static GSHSCENE_Result mesh_write(Gpdfw_Run * run,
         }
         if (result == GSHSCENE_OK) {
           lowest = rgba[3] < lowest ? rgba[3] : lowest;
-          highest = rgba[3] > highest ? rgba[3] : highest;
           alpha[c] = (uint32_t)(rgba[3] * 65535 + 0.5);
         }
         for (int k = 0; result == GSHSCENE_OK && k < 3; k++) {
@@ -1197,7 +1223,6 @@ static GSHSCENE_Result mesh_write(Gpdfw_Run * run,
       }
       if (result == GSHSCENE_OK) {
         lowest = rgba[3] < lowest ? rgba[3] : lowest;
-        highest = rgba[3] > highest ? rgba[3] : highest;
         offsets[i] = offset;
         alphas[i] = rgba[3];
         memcpy(&colors[3 * i], rgba, 3 * sizeof *rgba);
@@ -1211,10 +1236,6 @@ static GSHSCENE_Result mesh_write(Gpdfw_Run * run,
     }
   }
   const bool translucent = lowest < 1.0;
-  /* A shading blends colors as they are, not weighted by their alphas. */
-  if (result == GSHSCENE_OK && mesh->premultiplied && lowest < highest) {
-    result = GSHSCENE_ERR_REFUSED;
-  }
   const GPDF_Object * stream = NULL;
   if (result == GSHSCENE_OK) {
     result = mesh_stream(run, mesh->kind, data, (size_t)(at - data), low, high,
@@ -1251,8 +1272,8 @@ static GSHSCENE_Result mesh_write(Gpdfw_Run * run,
 
 /* The shading of a mesh paint: its elements, each whole, as a type 4, 6 or 7
  * shading.  ::GSHSCENE_ERR_REFUSED for colors interpolated elsewhere than in
- * sRGB, alphas that differ and are interpolated premultiplied, a color line or
- * a parameter outside [0, 1], and a mesh with no element. */
+ * sRGB, a color line or a parameter outside [0, 1], too many elements to cut
+ * where their alphas weigh, and a mesh with no element. */
 static GSHSCENE_Result mesh_shading_of(
     Gpdfw_Run * run, const GSHSCENE_Paint * paint, Shade * out) {
   GSHSCENE_Mesh mesh;
@@ -1921,6 +1942,31 @@ static GSHSCENE_Result halve(Stretch * line, double u0, const double from[4],
       line->low->offset + u1 * (line->high->offset - line->low->offset), to);
 }
 
+/* Stops of sRGB, blended as they are, that follow the line `resolved` gives. */
+static GSHSCENE_Result follow(Stretch * line,
+    const GSHSCENE_Resolved_Stop * resolved, size_t count) {
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (size_t i = 0; result == GSHSCENE_OK && i + 1 < count; i++) {
+    line->low = &resolved[i];
+    line->high = &resolved[i + 1];
+    if (!(line->high->offset > line->low->offset)) {
+      continue;
+    }
+    double from[4], to[4];
+    result = stretch_color(line, 0, from);
+    if (result == GSHSCENE_OK) {
+      result = stretch_color(line, 1, to);
+    }
+    if (result == GSHSCENE_OK) {
+      result = add_stop(line, line->low->offset, from);
+    }
+    if (result == GSHSCENE_OK) {
+      result = halve(line, 0, from, 1, to, 0);
+    }
+  }
+  return result;
+}
+
 /* A shading blends the colors it is given, straight and in sRGB.  Where a
  * gradient blends otherwise, in another space or weighted by alphas that
  * differ, replace its stops by enough sRGB ones to follow it, which are
@@ -1953,24 +1999,7 @@ static GSHSCENE_Result straighten(Gpdfw_Run * run,
     even = even && resolved[i].rgba[3] == resolved[0].rgba[3];
   }
   if (result == GSHSCENE_OK && (elsewhere || !even)) {
-    for (size_t i = 0; result == GSHSCENE_OK && i + 1 < count; i++) {
-      line.low = &resolved[i];
-      line.high = &resolved[i + 1];
-      if (!(line.high->offset > line.low->offset)) {
-        continue;
-      }
-      double from[4], to[4];
-      result = stretch_color(&line, 0, from);
-      if (result == GSHSCENE_OK) {
-        result = stretch_color(&line, 1, to);
-      }
-      if (result == GSHSCENE_OK) {
-        result = add_stop(&line, line.low->offset, from);
-      }
-      if (result == GSHSCENE_OK) {
-        result = halve(&line, 0, from, 1, to, 0);
-      }
-    }
+    result = follow(&line, resolved, count);
     /* Stops all at one offset are left to the caller, which refuses a line of
      * no length and takes one stop for its color. */
     if (result == GSHSCENE_OK && line.count) {
@@ -1981,6 +2010,216 @@ static GSHSCENE_Result straighten(Gpdfw_Run * run,
       *owned = line.stops;
       line.stops = NULL;
     }
+  }
+  if (resolved) {
+    a->free_fn(a->ctx, resolved);
+  }
+  if (line.stops) {
+    a->free_fn(a->ctx, line.stops);
+  }
+  return result;
+}
+
+/* How finely an element is cut where its colors are weighted by alphas, a
+ * side, and the most elements that are. */
+enum { CUT = 8, MOST_CUT = 4096 };
+
+/* The colors of an element's corners weighted by `weights` and their alphas. */
+static void blend(const double * corner, const double * weights, size_t count,
+    double rgba[4]) {
+  double alpha = 0;
+  for (size_t c = 0; c < count; c++) {
+    alpha += weights[c] * corner[4 * c + 3];
+  }
+  for (int k = 0; k < 3; k++) {
+    double value = 0;
+    for (size_t c = 0; c < count; c++) {
+      value += weights[c] * corner[4 * c + k] *
+          (alpha > 0 ? corner[4 * c + 3] : 1);
+    }
+    rgba[k] = channel(alpha > 0 ? value / alpha : value);
+  }
+  rgba[3] = channel(alpha);
+}
+
+/* The control points of the part from `a` to `b` of a cubic, along one axis of
+ * a grid whose points lie `step` apart. */
+static void part(
+    const double * in, size_t step, double a, double b, double * out) {
+  for (int k = 0; k < 4; k++) {
+    double p[4] = {in[0], in[step], in[2 * step], in[3 * step]};
+    for (int level = 3; level > 0; level--) {
+      const double t = level > 3 - k ? b : a;
+      for (int i = 0; i < level; i++) {
+        p[i] += t * (p[i + 1] - p[i]);
+      }
+    }
+    out[(size_t)k * step] = p[0];
+  }
+}
+
+/* A patch's points as a grid, `u` down and `v` across, in the order a tensor
+ * patch and, its first twelve, a Coons patch state them. */
+static const unsigned char GRID[16] = {
+    0, 1, 2, 3, 7, 11, 15, 14, 13, 12, 8, 4, 5, 6, 10, 9};
+
+/* The grid of a patch, along one coordinate.  A Coons patch's inner points are
+ * the ones ISO 32000-1 8.7.4.5.8 gives the tensor patch that is the same. */
+static void grid_of(const double * points, size_t count, int k, double g[16]) {
+  for (size_t i = 0; i < count; i++) {
+    g[GRID[i]] = points[2 * i + (size_t)k];
+  }
+  for (int i = 0; count == 12 && i < 4; i++) {
+    /* Each inner point as the first is found, the grid turned to its corner. */
+    const int u = i / 2 ? 3 : 0, v = i % 2 ? 3 : 0;
+    const int du = u ? -1 : 1, dv = v ? -1 : 1;
+#define AT(x, y) g[4 * (u + du * (x)) + v + dv * (y)]
+    g[4 * (u + du) + v + dv] = (-4 * AT(0, 0) + 6 * (AT(0, 1) + AT(1, 0)) -
+        2 * (AT(0, 3) + AT(3, 0)) + 3 * (AT(3, 1) + AT(1, 3)) - AT(3, 3)) / 9;
+#undef AT
+  }
+}
+
+/* A mesh whose corner colors are weighted by their alphas, as a mesh of finer
+ * elements that are not: each element cut, its new corners given the colors
+ * the weighting gives there.  A patch is cut as a tensor patch. */
+static GSHSCENE_Result cut_mesh(Gpdfw_Run * run,
+    const GSHSCENE_Resource * resource, const GSHSCENE_Mesh * mesh,
+    const double * given, Shade * out) {
+  const bool triangles = mesh->kind == GSHSCENE_MESH_TRIANGLES;
+  const size_t points = gshscene_mesh_points(mesh->kind);
+  const size_t corners = gshscene_mesh_corners(mesh->kind);
+  const size_t new_points = triangles ? 3 : 16;
+  const GPDF_Allocator * a = &run->sink->allocator;
+  if (mesh->element_count > MOST_CUT) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const size_t made = mesh->element_count * CUT * CUT;
+  double * p = a->malloc_fn(a->ctx, made * new_points * 2 * sizeof *p);
+  double * colors = a->malloc_fn(a->ctx, made * corners * 4 * sizeof *colors);
+  GSHSCENE_Result result = p && colors ? GSHSCENE_OK : GSHSCENE_ERR_OOM;
+  size_t n = 0;
+  for (size_t e = 0; result == GSHSCENE_OK && e < mesh->element_count; e++) {
+    double corner[16];
+    for (size_t c = 0; result == GSHSCENE_OK && c < corners; c++) {
+      if (given) {
+        memcpy(&corner[4 * c], &given[4 * (e * corners + c)],
+            4 * sizeof *corner);
+      }
+      else {
+        result =
+            paint_rgba(run, &mesh->colors[e * corners + c], &corner[4 * c]);
+      }
+    }
+    if (result != GSHSCENE_OK) {
+      break;
+    }
+    const double * from = &mesh->points[2 * e * points];
+    if (triangles) {
+      /* Those that stand as the whole does, then those turned over. */
+      for (int turned = 0; turned < 2; turned++) {
+        for (int i = 0; i < CUT - turned; i++) {
+          for (int j = 0; i + j < CUT - turned; j++) {
+            const int at[2][3][2] = {{{i, j}, {i + 1, j}, {i, j + 1}},
+                {{i + 1, j}, {i + 1, j + 1}, {i, j + 1}}};
+            for (int v = 0; v < 3; v++) {
+              const double s = at[turned][v][0] / (double)CUT;
+              const double t = at[turned][v][1] / (double)CUT;
+              const double weights[3] = {1 - s - t, s, t};
+              for (int k = 0; k < 2; k++) {
+                p[2 * (n * 3 + (size_t)v) + (size_t)k] = weights[0] * from[k] +
+                    weights[1] * from[2 + k] + weights[2] * from[4 + k];
+              }
+              blend(corner, weights, 3, &colors[4 * (n * 3 + (size_t)v)]);
+            }
+            n++;
+          }
+        }
+      }
+      continue;
+    }
+    double grid[2][16];
+    grid_of(from, points, 0, grid[0]);
+    grid_of(from, points, 1, grid[1]);
+    for (int i = 0; i < CUT; i++) {
+      for (int j = 0; j < CUT; j++, n++) {
+        const double u0 = i / (double)CUT, u1 = (i + 1) / (double)CUT;
+        const double v0 = j / (double)CUT, v1 = (j + 1) / (double)CUT;
+        for (int k = 0; k < 2; k++) {
+          double across[16], both[16];
+          for (int row = 0; row < 4; row++) {
+            part(&grid[k][4 * row], 1, v0, v1, &across[4 * row]);
+          }
+          for (int column = 0; column < 4; column++) {
+            part(&across[column], 4, u0, u1, &both[column]);
+          }
+          for (int q = 0; q < 16; q++) {
+            p[2 * (n * 16 + (size_t)q) + (size_t)k] = both[GRID[q]];
+          }
+        }
+        const double ends[4][2] = {{u0, v0}, {u0, v1}, {u1, v1}, {u1, v0}};
+        for (int c = 0; c < 4; c++) {
+          const double u = ends[c][0], v = ends[c][1];
+          const double weights[4] = {
+              (1 - u) * (1 - v), (1 - u) * v, u * v, u * (1 - v)};
+          blend(corner, weights, 4, &colors[4 * (n * 4 + (size_t)c)]);
+        }
+      }
+    }
+  }
+  if (result == GSHSCENE_OK) {
+    GSHSCENE_Mesh fine = *mesh;
+    fine.kind = triangles ? GSHSCENE_MESH_TRIANGLES : GSHSCENE_MESH_TENSOR;
+    fine.element_count = made;
+    fine.points = p;
+    fine.premultiplied = 0;
+    result = mesh_write(run, resource, &fine, colors, out);
+  }
+  if (p) {
+    a->free_fn(a->ctx, p);
+  }
+  if (colors) {
+    a->free_fn(a->ctx, colors);
+  }
+  return result;
+}
+
+/* A mesh that weighs() says blends otherwise: a color line is followed by more
+ * stops, and corner colors by finer elements. */
+static GSHSCENE_Result mesh_premultiplied(Gpdfw_Run * run,
+    const GSHSCENE_Resource * resource, const GSHSCENE_Mesh * mesh,
+    const double * given, Shade * out) {
+  if (!mesh->stop_count) {
+    return cut_mesh(run, resource, mesh, given, out);
+  }
+  const size_t count = mesh->stop_count;
+  if (count > MOST_PATCHES) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  const GPDF_Allocator * a = &run->sink->allocator;
+  GSHSCENE_Resolved_Stop * resolved =
+      a->malloc_fn(a->ctx, count * sizeof *resolved);
+  Stretch line = {0};
+  line.run = run;
+  line.premultiplied = 1;
+  line.stops = a->malloc_fn(a->ctx, MOST_PATCHES * sizeof *line.stops);
+  GSHSCENE_Result result =
+      resolved && line.stops ? GSHSCENE_OK : GSHSCENE_ERR_OOM;
+  for (size_t i = 0; result == GSHSCENE_OK && i < count; i++) {
+    resolved[i].offset = mesh->stops[i].offset;
+    result = paint_rgba(run, &mesh->stops[i].color, resolved[i].rgba);
+  }
+  if (result == GSHSCENE_OK) {
+    result = follow(&line, resolved, count);
+  }
+  if (result == GSHSCENE_OK) {
+    GSHSCENE_Mesh followed = *mesh;
+    followed.premultiplied = 0;
+    if (line.count) {
+      followed.stops = line.stops;
+      followed.stop_count = line.count;
+    }
+    result = mesh_write(run, resource, &followed, given, out);
   }
   if (resolved) {
     a->free_fn(a->ctx, resolved);

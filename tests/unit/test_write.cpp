@@ -1754,21 +1754,65 @@ TEST(Write, AMeshThatShowsWhatIsUnderItHasASoftMask) {
   dump("meshes-soft", pdf, draw(s.list));
 }
 
-TEST(Write, AMeshBlendedByAlphaOrNotAtAll) {
-  /* A shading blends colors as they are: premultiplied ones are the same only
-   * where every alpha is. */
-  for (double other : {0.5, 1.0}) {
-    Scene s;
-    const std::vector<GSHSCENE_Paint> colors = {
-        rgba(1, 0, 0, 0.5), rgba(0, 1, 0, other), rgba(0, 0, 1, 0.5)};
-    s.fill(s.box(0, 0, 8, 8),
-        meshed(s, GSHSCENE_MESH_TRIANGLES, {0, 0, 8, 0, 0, 8}, colors, {}, {},
-            1));
-    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
-    size_t refused = 9;
-    write(s.list, &refused);
-    EXPECT_EQ(refused, other == 0.5 ? 0u : 1u);
+/* How many pixels of two drawings differ by more than `by` in a channel. */
+int differing(const std::vector<uint8_t> & a, const std::vector<uint8_t> & b,
+    int by) {
+  EXPECT_EQ(a.size(), b.size());
+  int count = 0;
+  for (size_t i = 0; i + 2 < a.size() && i + 2 < b.size(); i += 3) {
+    for (size_t k = i; k < i + 3; k++) {
+      if (std::abs(int(a[k]) - int(b[k])) > by) {
+        count++;
+        break;
+      }
+    }
   }
+  return count;
+}
+
+TEST(Write, AMeshWhoseColorsAreWeightedByAlphaIsCutToFollowThem) {
+  /* A clear red against solid green and blue: weighted, the red is all but
+   * gone between them, which straight colors do not say. */
+  const std::vector<GSHSCENE_Paint> three = {
+      rgba(1, 0, 0, 0.05), rgba(0, 1, 0, 1), rgba(0, 0, 1, 1)};
+  const std::vector<GSHSCENE_Paint> four = {rgba(1, 0, 0, 0.05),
+      rgba(0, 1, 0, 1), rgba(0, 0, 1, 1), rgba(1, 1, 0, 0.3)};
+  std::vector<double> bent = square_patch(2, 26, 20, true);
+  bent[2 * 5] += 6; /* A side and an inner point out of true. */
+  bent[2 * 13 + 1] -= 5;
+  GSHSCENE_Gradient_Stop one = {};
+  one.color = rgba(1, 0, 0, 0.05);
+  GSHSCENE_Gradient_Stop two = {};
+  two.offset = 1;
+  two.color = rgba(0, 0, 1, 1);
+  Scene s;
+  s.fill(s.box(2, 2, 20, 20),
+      meshed(s, GSHSCENE_MESH_TRIANGLES, {2, 2, 22, 2, 2, 22}, three, {}, {},
+          1));
+  s.fill(s.box(24, 2, 20, 20),
+      meshed(s, GSHSCENE_MESH_COONS, square_patch(24, 2, 20, false), four, {},
+          {}, 1));
+  s.fill(s.box(0, 26, 30, 20),
+      meshed(s, GSHSCENE_MESH_TENSOR, bent, four, {}, {}, 1));
+  s.fill(s.box(32, 26, 12, 20),
+      meshed(s, GSHSCENE_MESH_COONS, square_patch(32, 26, 20, false), {},
+          {0, 1, 1, 0}, {one, two}, 1));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_LT(differing(draw(s.list), read_back(pdf), 24), 60);
+  /* Where alphas do not differ there is nothing to cut. */
+  Scene even;
+  even.fill(even.box(0, 0, 8, 8),
+      meshed(even, GSHSCENE_MESH_TRIANGLES, {0, 0, 8, 0, 0, 8},
+          {rgba(1, 0, 0, 0.5), rgba(0, 1, 0, 0.5), rgba(0, 0, 1, 0.5)}, {},
+          {}, 1));
+  ASSERT_EQ(gshscene_list_close(even.list), GSHSCENE_OK);
+  EXPECT_EQ(shading_data(write(even.list, &refused), "/ShadingType 4",
+                "/DeviceRGB")
+                .size(),
+      45u);
 }
 
 TEST(Write, ASoftMaskWrittenIsOneReadBack) {
