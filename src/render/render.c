@@ -94,6 +94,11 @@ SAME_CODE(ERR_INTERNAL);
 #define MOST_FORM_OPERATORS 10000000
 /* How deep marked content may hide what is in it. */
 #define MOST_MARKS 256
+
+/* A form's box past this many units, more than any page is wide, is cut to
+ * what each placement can show, so that a matrix that enlarges cannot take it
+ * out of a rasterizer's reach. */
+#define VAST 1e5
 /* The forms of a page are found by their object numbers. */
 #define FORM_BUCKETS 256
 /* Each function-based shading costs some tens of thousands of evaluations. */
@@ -226,6 +231,7 @@ typedef struct Form {
   bool foreign; /* whose space the target's is not. */
   Drawing * drawings;
   bool open; /* Being drawn, so that drawing it again would not end. */
+  bool vast; /* Its box passes VAST. */
 } Form;
 
 /* A font read once for the page. */
@@ -3670,9 +3676,11 @@ static GPDFSCENE_Result find_form(Interpreter * in, GPDF_Ref ref,
   }
   form->resources = resources;
   /* The box is clipped to and `sh` paints over it, so it must stay where a
-   * rasterizer's coordinates reach; no page comes near that. */
+   * rasterizer's coordinates reach; no page comes near that.  A larger one is
+   * cut further to what each placement can show (draw_form()). */
   for (int k = 0; k < 4; k++) {
     box[k] = box[k] > 4e6 ? 4e6 : box[k] < -4e6 ? -4e6 : box[k];
+    form->vast = form->vast || box[k] > VAST || box[k] < -VAST;
   }
   memcpy(form->box, box, sizeof box);
   form->matrix = (Matrix){m[0], m[1], m[2], m[3], m[4], m[5]};
@@ -4046,6 +4054,30 @@ static Matrix inverse(Matrix m) {
   return out;
 }
 
+/* Cut a box, in the space `m` maps from, to the part of it that can show in
+ * the list in hand.  A flat `m` shows nothing whatever the box is. */
+static void cut_to_seen(const Interpreter * in, Matrix m, double box[4]) {
+  if (m.a * m.d - m.b * m.c == 0) {
+    return;
+  }
+  const Matrix back = inverse(m);
+  double seen[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+  for (int i = 0; i < 4; i++) {
+    const double px = in->extent[i & 1 ? 2 : 0];
+    const double py = in->extent[i & 2 ? 3 : 1];
+    const double x = back.a * px + back.c * py + back.e;
+    const double y = back.b * px + back.d * py + back.f;
+    seen[0] = gmath_fmin(seen[0], x);
+    seen[1] = gmath_fmin(seen[1], y);
+    seen[2] = gmath_fmax(seen[2], x);
+    seen[3] = gmath_fmax(seen[3], y);
+  }
+  for (int k = 0; k < 4; k++) {
+    const int low = k & 1, high = low + 2;
+    box[k] = gmath_fmin(gmath_fmax(box[k], seen[low]), seen[high]);
+  }
+}
+
 /* Draw a form that `matrix` carries into user space. */
 static GPDFSCENE_Result draw_form(
     Interpreter * in, Form * form, Matrix matrix) {
@@ -4081,8 +4113,9 @@ static GPDFSCENE_Result draw_form(
         multiply(multiply(state->stroke.base, in->page), inverse(m));
   }
   state->zoom += power_of(m);
-  /* Text has to be met at every use. */
-  for (drawing = in->collect ? NULL : form->drawings; drawing;
+  /* Text has to be met at every use, and a vast box shows a different part at
+   * each. */
+  for (drawing = in->collect || form->vast ? NULL : form->drawings; drawing;
        drawing = drawing->next) {
     if (same_inherited(&drawing->inherited, state)) {
       break;
@@ -4097,9 +4130,15 @@ static GPDFSCENE_Result draw_form(
   }
   else {
     const Matrix outside = in->outer;
+    double box[4];
+    memcpy(box, form->box, sizeof box);
+    if (form->vast) {
+      cut_to_seen(in, m, form->box);
+    }
     in->outer = multiply(m, outside);
     result = record_form(in, form, &drawing);
     in->outer = outside;
+    memcpy(form->box, box, sizeof box);
   }
   *state = outer;
   if (result == GPDFSCENE_OK && drawing) {

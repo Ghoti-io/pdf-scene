@@ -1559,8 +1559,8 @@
   {
     "id": "text-form-reused",
     "file": "render/render.c",
-    "find": "for (drawing = in->collect ? NULL : form->drawings; drawing;",
-    "replace": "for (drawing = form->drawings; drawing;",
+    "find": "for (drawing = in->collect || form->vast ? NULL : form->drawings; drawing;",
+    "replace": "for (drawing = form->vast ? NULL : form->drawings; drawing;",
     "tests": [
       "testRender"
     ]
@@ -2974,6 +2974,15 @@
   "file": "write/document.c",
   "find": "options->fallback_resolution <= 2400.0",
   "replace": "options->fallback_resolution <= 1e9",
+  "tests": [
+   "testWrite"
+  ]
+ },
+ {
+  "id": "render-vast-box-uncut",
+  "file": "render/render.c",
+  "find": "      cut_to_seen(in, m, form->box);\n",
+  "replace": "\n",
   "tests": [
    "testWrite"
   ]

@@ -78,6 +78,11 @@ painting what it should have masked over the whole of the current clip would
 be wrong, so nothing further is drawn until the `Q` that would have restored
 the clip.
 
+A form's `/BBox` may be far larger than any page, and a matrix that enlarges it
+would then take its corners past the coordinates a rasterizer works in. A box
+past 100,000 units is cut, at each placement, to what of it can show there, so
+such a form is recorded once for every placement rather than once.
+
 A filled subpath that encloses no area is drawn as a line one device pixel
 wide, not anti-aliased (8.5.3.3 and 10.6.4). Rules in tables are often drawn
 this way. A stroke of width 0 is one device pixel too.

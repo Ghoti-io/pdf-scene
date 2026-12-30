@@ -1032,7 +1032,9 @@ TEST(Write, AFallbackInATurnedPictureIsPlacedOnThePage) {
     p.fill(p.box(0, 0, 30, 12), hatched(p, 0, 0, 0.8));
     p.fill(p.box(0, 0, 4, 4), rgba(0, 0.6, 0));
   });
-  const double turn[4] = {0.8, -0.5, 0.5, 0.8}, away[2] = {40, 10};
+  /* It enlarges, so the picture's form, whose box is vast, is also this
+   * library's reader's to cut down. */
+  const double turn[4] = {1.5, -0.5, 1, 1.25}, away[2] = {40, 10};
   GSHGEOM_Map at;
   ASSERT_EQ(gshgeom_map_from_matrix(2, turn, away, &at), GSHGEOM_OK);
   ASSERT_EQ(
