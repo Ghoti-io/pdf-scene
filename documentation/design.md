@@ -143,7 +143,8 @@ leaves an image that pads, repeats or reflects, the image is drawn again in a
 form: a copy to each length, turned over where it reflects, or its edge samples
 stretched where it pads, to at most 4096 pieces. A stroke's outline is filled
 the same way, one with a width in device units only where the image does not
-continue. Colors that are not sRGB are refused.
+continue. Samples in another color space are written as sRGB ones, clipped to
+what sRGB has.
 
 A tiling pattern is written as a PDF tiling pattern whose one operator draws
 the tile, itself a form. PDF repeats both ways, so along a way that does not,

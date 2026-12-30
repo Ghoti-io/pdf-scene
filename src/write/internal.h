@@ -27,6 +27,8 @@
 #ifndef GHOTI_IO_GPDFSCENE_WRITE_INTERNAL_H
 #define GHOTI_IO_GPDFSCENE_WRITE_INTERNAL_H
 
+#include <ghoti.io/color/color.h>
+#include <ghoti.io/color/transform.h>
 #include <ghoti.io/pdf-scene/macros.h>
 
 #include <ghoti.io/pdf-scene/write.h>
@@ -117,6 +119,10 @@ GSHSCENE_Result gpdfw_font_use(Gpdfw_Document * document, Gpdfw_Font * font,
 /* `/Span <</ActualText ...>> BDC`, to be closed with `EMC`. */
 void gpdfw_actual_text(Gpdfw_Buffer * buffer, const GSHSCENE_Run_Text * text);
 /* Write the objects of every font that has changed. */
+/* What takes three channels of `space` to sRGB; the caller frees it. */
+GSHSCENE_Result gpdfw_to_srgb(const GPDF_Allocator * allocator,
+    const GSHSCENE_Color_Space * space, GCOL_Transform ** out);
+
 /* The window of an image as an image XObject.  `tint`, the color an alpha-only
  * image is painted in, is NULL for any other.  `stencil` is set for one that
  * takes its color from the content, `masked` for one with a soft mask. */

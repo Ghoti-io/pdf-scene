@@ -1182,7 +1182,7 @@ GIMG_Pixel_Format rgb_format() {
 const GSHSCENE_Resource * image_of(Scene & s, uint32_t width, uint32_t height,
     GIMG_Pixel_Format format, uint32_t channels, uint32_t bits,
     const std::function<uint32_t(uint32_t, uint32_t, uint32_t)> & at,
-    uint32_t flags = 0) {
+    uint32_t flags = 0, const GSHSCENE_Color_Space * space = nullptr) {
   GIMG_Raster * raster = nullptr;
   EXPECT_EQ(gimg_raster_create(width, height, &format, GIMG_RASTER_OWNED,
                 nullptr, 0, &raster),
@@ -1210,6 +1210,9 @@ const GSHSCENE_Resource * image_of(Scene & s, uint32_t width, uint32_t height,
   }
   GSHSCENE_Image_Params params = {};
   params.flags = flags;
+  if (space) {
+    params.space = *space;
+  }
   const GSHSCENE_Resource * r = nullptr;
   EXPECT_EQ(gshscene_store_intern_image(s.store, raster, &params, &r),
       GSHSCENE_OK);
@@ -1320,6 +1323,32 @@ TEST(Write, ImagePaintsAreImages) {
   const char red_green[] = "\xff\0\0\0\xff\0\xff\0\0\0\xff\0";
   EXPECT_TRUE(has(pdf, string(red_green, sizeof red_green - 1)));
   dump("images", pdf, draw(s.list));
+}
+
+TEST(Write, AnImageInAnotherSpaceIsWrittenInSrgb) {
+  Scene s;
+  GSHSCENE_Color_Space light = {};
+  light.primaries = GCOL_PRIMARIES_SRGB;
+  light.transfer = GCOL_TRANSFER_LINEAR;
+  /* Half the light is 188 of 255, in gray and in each of three colors.  The
+   * gray's primaries are wider, where its neutral is still a neutral. */
+  GSHSCENE_Color_Space wide = light;
+  wide.primaries = GCOL_PRIMARIES_DISPLAY_P3;
+  const GSHSCENE_Resource * gray = image_of(s, 2, 2, GIMG_PIXEL_GRAY8, 1, 8,
+      [](uint32_t, uint32_t, uint32_t) { return 128u; },
+      0, &wide);
+  const GSHSCENE_Resource * rgb = image_of(s, 2, 2, rgb_format(), 3, 8,
+      [](uint32_t, uint32_t, uint32_t c) { return c == 0 ? 128u : 0u; },
+      0, &light);
+  s.fill(s.box(2, 2, 8, 8), pictured(s, gray, 2, 2, 4));
+  s.fill(s.box(12, 2, 8, 8), pictured(s, rgb, 12, 2, 4));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  EXPECT_TRUE(has(pdf, string(4, '\xbc')));
+  const char red[] = "\xbc\0\0\xbc\0\0";
+  EXPECT_TRUE(has(pdf, string(red, sizeof red - 1)));
 }
 
 TEST(Write, AnImageContinuedPastItsEdgeIsDrawnAgain) {

@@ -723,6 +723,26 @@ static double channel(double value) {
   return value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
 }
 
+GSHSCENE_Result gpdfw_to_srgb(const GPDF_Allocator * allocator,
+    const GSHSCENE_Color_Space * space, GCOL_Transform ** out) {
+  GCOL_Color_Info from;
+  GCOL_Color_Info to;
+  memset(&from, 0, sizeof from);
+  memset(&to, 0, sizeof to);
+  if (!gcol_color_info_set_gamut(&from, space->primaries) ||
+      !gcol_color_info_set_gamut(&to, GCOL_PRIMARIES_SRGB)) {
+    return GSHSCENE_ERR_REFUSED;
+  }
+  from.transfer = space->transfer;
+  from.gamma_value = space->gamma;
+  to.transfer = GCOL_TRANSFER_SRGB;
+  const GCOL_Result made = gcol_transform_create(
+      allocator, &from, &to, GCOL_INTENT_RELATIVE_COLORIMETRIC, 0, out);
+  return made == GCOL_OK       ? GSHSCENE_OK
+      : made == GCOL_ERR_OOM ? GSHSCENE_ERR_OOM
+                             : GSHSCENE_ERR_REFUSED;
+}
+
 /* A paint's color as sRGB, which is what DeviceRGB is taken to be. */
 static GSHSCENE_Result paint_rgba(
     Gpdfw_Run * run, const GSHSCENE_Paint * paint, double rgba[4]) {
@@ -736,29 +756,17 @@ static GSHSCENE_Result paint_rgba(
   if (!gshscene_color_space_is_target(&color.space) &&
       !(color.space.primaries == GCOL_PRIMARIES_SRGB &&
           color.space.transfer == GCOL_TRANSFER_SRGB)) {
-    GCOL_Color_Info from;
-    GCOL_Color_Info to;
-    memset(&from, 0, sizeof from);
-    memset(&to, 0, sizeof to);
-    if (!gcol_color_info_set_gamut(&from, color.space.primaries) ||
-        !gcol_color_info_set_gamut(&to, GCOL_PRIMARIES_SRGB)) {
-      return GSHSCENE_ERR_REFUSED;
-    }
-    from.transfer = color.space.transfer;
-    from.gamma_value = color.space.gamma;
-    to.transfer = GCOL_TRANSFER_SRGB;
     GCOL_Transform * transform = NULL;
-    GCOL_Result made = gcol_transform_create(&run->sink->allocator, &from, &to,
-        GCOL_INTENT_RELATIVE_COLORIMETRIC, 0, &transform);
-    if (made != GCOL_OK) {
-      return made == GCOL_ERR_OOM ? GSHSCENE_ERR_OOM : GSHSCENE_ERR_REFUSED;
+    result = gpdfw_to_srgb(&run->sink->allocator, &color.space, &transform);
+    if (result != GSHSCENE_OK) {
+      return result;
     }
     GCOL_Sample_Layout layout;
     memset(&layout, 0, sizeof layout);
     layout.type = GCOL_SAMPLE_FLOAT64;
     layout.channel_count = 3;
     double converted[3];
-    made = gcol_transform_apply(
+    const GCOL_Result made = gcol_transform_apply(
         transform, &layout, color.rgba, &layout, converted, 1);
     gcol_transform_free(transform);
     if (made != GCOL_OK) {

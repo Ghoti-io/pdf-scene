@@ -2072,8 +2072,8 @@
   {
     "id": "write-image-premultiplied-kept",
     "file": "write/image.c",
-    "find": "value = a <= 0 ? 0 : value >= a ? 1 : value / a;",
-    "replace": "value = a <= 0 ? 0 : value;",
+    "find": "value[c] = a <= 0 ? 0 : value[c] >= a ? 1 : value[c] / a;",
+    "replace": "value[c] = value[c] + 0 * a;",
     "tests": [
       "testWrite"
     ]
@@ -2823,6 +2823,24 @@
     "replace": "size != 0 && state->scale != 0 && !in->knockout;\n  GSHSCENE_Glyph * glyphs",
     "tests": [
       "testRender"
+    ]
+  },
+  {
+    "id": "write-image-space-ignored",
+    "file": "write/image.c",
+    "find": "if (transform) {\n          /* A gray",
+    "replace": "if (0) {\n          /* A gray",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-image-gray-one-channel",
+    "file": "write/image.c",
+    "find": "in[c] = value[shape.colors == 1 ? 0 : c];",
+    "replace": "in[c] = value[c];",
+    "tests": [
+      "testWrite"
     ]
   }
 ]

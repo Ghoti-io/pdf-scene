@@ -176,9 +176,9 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   }
   const bool srgb = source.info.space.primaries == GCOL_PRIMARIES_SRGB &&
       source.info.space.transfer == GCOL_TRANSFER_SRGB;
-  if (!srgb && !gshscene_color_space_is_target(&source.info.space)) {
-    return GSHSCENE_ERR_REFUSED;
-  }
+  /* Samples in another space are written as sRGB ones. */
+  const bool elsewhere = !source.info.alpha_only && !srgb &&
+      !gshscene_color_space_is_target(&source.info.space);
   if (!!source.info.alpha_only != (tint != NULL)) {
     return GSHSCENE_ERR_REFUSED;
   }
@@ -218,6 +218,23 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
     return GSHSCENE_ERR_OOM;
   }
 
+  GCOL_Transform * transform = NULL;
+  if (elsewhere) {
+    const GSHSCENE_Result made =
+        gpdfw_to_srgb(allocator, &source.info.space, &transform);
+    if (made != GSHSCENE_OK) {
+      allocator->free_fn(allocator->ctx, data);
+      if (mask) {
+        allocator->free_fn(allocator->ctx, mask);
+      }
+      return made;
+    }
+  }
+  GCOL_Sample_Layout layout;
+  memset(&layout, 0, sizeof layout);
+  layout.type = GCOL_SAMPLE_FLOAT64;
+  layout.channel_count = 3;
+
   Packer color = {data, *stencil ? 1 : bits, 0, 0};
   Packer through = {mask, bits, 0, 0};
   const bool premultiplied =
@@ -238,12 +255,29 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
       else {
         const double a =
             source.channels == 4 ? sample(&source, row, x, 3) : 1;
+        double value[3] = {0, 0, 0}, in[3], converted[3];
         for (uint32_t c = 0; c < shape.colors; c++) {
-          double value = sample(&source, row, x, c);
+          value[c] = sample(&source, row, x, c);
           if (premultiplied) {
-            value = a <= 0 ? 0 : value >= a ? 1 : value / a;
+            value[c] = a <= 0 ? 0 : value[c] >= a ? 1 : value[c] / a;
           }
-          pack(&color, value, top);
+        }
+        if (transform) {
+          /* A gray is the neutral of its space, and stays one. */
+          for (uint32_t c = 0; c < 3; c++) {
+            in[c] = value[shape.colors == 1 ? 0 : c];
+          }
+          if (gcol_transform_apply(transform, &layout, in, &layout,
+                  converted, 1) == GCOL_OK) {
+            for (uint32_t c = 0; c < shape.colors; c++) {
+              value[c] = converted[c] < 0 ? 0
+                  : converted[c] > 1     ? 1
+                                         : converted[c];
+            }
+          }
+        }
+        for (uint32_t c = 0; c < shape.colors; c++) {
+          pack(&color, value[c], top);
         }
         if (*masked) {
           pack(&through, a, top);
@@ -254,6 +288,10 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
     if (*masked) {
       pack_row_end(&through);
     }
+  }
+
+  if (transform) {
+    gcol_transform_free(transform);
   }
 
   GSHSCENE_Result result = GSHSCENE_OK;
