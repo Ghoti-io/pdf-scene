@@ -2106,15 +2106,6 @@
     ]
   },
   {
-    "id": "write-pattern-tint-dropped",
-    "file": "write/sink.c",
-    "find": "memcpy(foreground.rgba, tint, sizeof tint);",
-    "replace": "foreground.rgba[3] = tint[3];",
-    "tests": [
-      "testWrite"
-    ]
-  },
-  {
     "id": "write-mask-placement-ignored",
     "file": "write/sink.c",
     "find": "  gpdfw_matrix(content(run), &placed);\n  result = draw_form(run, inner);",
@@ -2190,15 +2181,6 @@
     "id": "write-gradient-alpha-unmasked",
     "find": "      translucent = translucent || rgba[3] < 1.0;\n",
     "replace": "",
-    "file": "write/sink.c",
-    "tests": [
-      "testWrite"
-    ]
-  },
-  {
-    "id": "write-gradient-premultiplied-blended",
-    "find": "  if (result == GSHSCENE_OK && gradient.premultiplied && !even) {\n",
-    "replace": "  if (result == GSHSCENE_OK && gradient.premultiplied && !even && !count) {\n",
     "file": "write/sink.c",
     "tests": [
       "testWrite"
@@ -2371,6 +2353,69 @@
     "file": "render/render.c",
     "find": "    box[k] = box[k] > 4e6 ? 4e6 : box[k] < -4e6 ? -4e6 : box[k];",
     "replace": "    box[k] = box[k];",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-space-ignored",
+    "file": "write/sink.c",
+    "find": "      (!elsewhere && !gradient->premultiplied)) {",
+    "replace": "      !gradient->premultiplied) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-weighting-dropped",
+    "file": "write/sink.c",
+    "find": "  if (result == GSHSCENE_OK && (elsewhere || !even)) {",
+    "replace": "  if (result == GSHSCENE_OK && elsewhere) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-never-halved",
+    "file": "write/sink.c",
+    "find": "  if (!straight && depth < MOST_HALVINGS) {",
+    "replace": "  if (!straight && depth < 0) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-gradient-hard-stop-lost",
+    "file": "write/sink.c",
+    "find": "    if (last->offset == offset &&\n        !memcmp",
+    "replace": "    if (last->offset == offset ||\n        !memcmp",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-tint-dropped",
+    "file": "write/sink.c",
+    "find": "  if (result == GSHSCENE_OK && pattern.has_tint) {",
+    "replace": "  if (result == GSHSCENE_OK && pattern.has_tint && !form) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-tint-alpha-dropped",
+    "file": "write/sink.c",
+    "find": "gpdf_object_new_real(document->arena, tint[3], &state[0])",
+    "replace": "gpdf_object_new_real(document->arena, 1, &state[0])",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-pattern-mask-on-the-page",
+    "file": "write/sink.c",
+    "find": "  int on_page = !frame->is_form && !frame->unbounded;",
+    "replace": "  int on_page = !frame->is_form;",
     "tests": [
       "testWrite"
     ]

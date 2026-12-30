@@ -703,6 +703,11 @@ GSHSCENE_Paint graded(Scene & s, GSHSCENE_Gradient gradient,
     made[i] = {};
     made[i].offset = stops[i][0];
     made[i].color = rgba(stops[i][1], stops[i][2], stops[i][3], stop_alpha);
+    /* A gradient that states its space takes no stop in the target's. */
+    if (gradient.space.primaries) {
+      made[i].color.space.primaries = GCOL_PRIMARIES_SRGB;
+      made[i].color.space.transfer = GCOL_TRANSFER_SRGB;
+    }
   }
   gradient.stops = made.data();
   gradient.stop_count = made.size();
@@ -991,18 +996,97 @@ TEST(Write, StopsThatShowThroughAreASoftMask) {
   EXPECT_TRUE(has(pdf, "/DeviceGray"));
   dump("gradients-translucent", pdf, draw(s.list));
 
-  /* Premultiplied between alphas that differ is another blend. */
-  Scene bad;
-  GSHSCENE_Gradient p = g;
-  p.premultiplied = 1;
-  const GSHSCENE_Resource * q = nullptr;
-  ASSERT_EQ(gshscene_store_intern_gradient(bad.store, &p, &q), GSHSCENE_OK);
-  bad.held.push_back(q);
-  paint.resource = q;
-  bad.fill(bad.box(2, 2, 40, 10), paint);
-  ASSERT_EQ(gshscene_list_close(bad.list), GSHSCENE_OK);
-  write(bad.list, &refused);
-  EXPECT_EQ(refused, 1u);
+}
+
+GSHSCENE_Paint tiled(Scene & s, const GSHSCENE_Resource * tile, double w,
+    double h, const GSHGEOM_Map & map,
+    const std::function<void(GSHSCENE_Pattern &)> & set = nullptr);
+
+/* How many pixels of a list as this library reads it back have nothing near
+ * them in the list's own drawing, and the other way round. */
+int reread(Scene & s) {
+  size_t refused = 9;
+  const string pdf = write(s.list, &refused);
+  EXPECT_EQ(refused, 0u);
+  const std::vector<uint8_t> drawn = draw(s.list);
+  const std::vector<uint8_t> read = read_back(pdf);
+  return unmatched(drawn, read) + unmatched(read, drawn);
+}
+
+TEST(Write, BlendsThatAShadingHasNotAreFollowedByStops) {
+  GSHSCENE_Color_Space light = {};
+  light.primaries = GCOL_PRIMARIES_SRGB;
+  light.transfer = GCOL_TRANSFER_LINEAR;
+
+  /* In linear light, black to white is far from a straight run in sRGB. */
+  Scene s;
+  GSHSCENE_Gradient g = axis(2, 0, 46, 0);
+  g.space = light;
+  s.fill(s.box(2, 2, 44, 10), graded(s, g, {{0, 0, 0, 0}, {1, 1, 1, 1}}));
+  /* A hard stop stays one. */
+  s.fill(s.box(2, 14, 44, 10),
+      graded(s, g,
+          {{0, 0, 0, 0}, {0.5, 0, 1, 0}, {0.5, 1, 0, 0}, {1, 1, 0, 0}}));
+  GSHSCENE_Gradient w = sweeping(24, 36, 0, 360);
+  w.space = light;
+  s.fill(s.box(14, 26, 20, 20),
+      graded(s, w, {{0, 0, 0, 0}, {1, 1, 1, 1}}));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_LT(reread(s), 100);
+
+  /* Weighted by alphas, from a clear red to a solid blue there is no red. */
+  Scene p;
+  GSHSCENE_Gradient weighted = axis(2, 0, 46, 0);
+  weighted.premultiplied = 1;
+  GSHSCENE_Gradient_Stop stops[3] = {};
+  stops[0].color = rgba(1, 0, 0, 0);
+  stops[1].offset = 0.5;
+  stops[1].color = rgba(0, 0, 1, 1);
+  stops[2].offset = 1;
+  stops[2].color = rgba(1, 1, 0, 0.1);
+  weighted.stops = stops;
+  weighted.stop_count = 3;
+  const GSHSCENE_Resource * r = nullptr;
+  ASSERT_EQ(
+      gshscene_store_intern_gradient(p.store, &weighted, &r), GSHSCENE_OK);
+  p.held.push_back(r);
+  GSHSCENE_Paint paint = {};
+  paint.kind = GSHSCENE_PAINT_GRADIENT;
+  paint.resource = r;
+  paint.rgba[3] = 1;
+  p.fill(p.box(2, 2, 44, 20), paint);
+  ASSERT_EQ(gshscene_list_close(p.list), GSHSCENE_OK);
+  EXPECT_LT(reread(p), 100);
+}
+
+TEST(Write, AnUncoloredPatternIsItsTintWhereItsTileMarks) {
+  Scene s;
+  /* A tile in colors of its own, one of them half clear, and a gradient. */
+  const GSHSCENE_Resource * tile = s.picture([](Scene & inner) {
+    inner.fill(inner.box(0, 0, 4, 4), rgba(0, 1, 0));
+    inner.fill(inner.box(4, 4, 4, 4), rgba(1, 1, 0, 0.5));
+    inner.fill(inner.box(4, 0, 4, 3),
+        graded(inner, axis(4, 0, 8, 0), {{0, 0, 1, 0}, {1, 1, 0, 1}}));
+  });
+  for (int which = 0; which < 2; which++) {
+    s.fill(s.box(2 + 22 * which, 2, 20, 20),
+        tiled(s, tile, 8, 8, move(2, 2), [&](GSHSCENE_Pattern & p) {
+          p.has_tint = 1;
+          p.tint = which ? rgba(0, 0, 0.8, 0.6) : rgba(0.8, 0, 0);
+        }));
+  }
+  /* A cell that begins left of and above its pattern's origin. */
+  const GSHSCENE_Resource * before = s.picture([](Scene & inner) {
+    inner.fill(inner.box(-6, -6, 4, 4), rgba(0, 1, 0));
+  });
+  s.fill(s.box(2, 24, 20, 20),
+      tiled(s, before, 8, 8, move(8, 30), [](GSHSCENE_Pattern & p) {
+        p.x = p.y = -6;
+        p.has_tint = 1;
+        p.tint = rgba(0, 0, 0);
+      }));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_LT(reread(s), 100);
 }
 
 TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
@@ -1207,7 +1291,7 @@ TEST(Write, AnImageContinuedPastItsEdgeIsNotWritten) {
 /* A tiling of `tile`, cells `w` by `h` from the origin of `map`. */
 GSHSCENE_Paint tiled(Scene & s, const GSHSCENE_Resource * tile, double w,
     double h, const GSHGEOM_Map & map,
-    const std::function<void(GSHSCENE_Pattern &)> & set = nullptr) {
+    const std::function<void(GSHSCENE_Pattern &)> & set) {
   GSHSCENE_Pattern pattern;
   gshscene_pattern_init(&pattern);
   pattern.tile = tile;

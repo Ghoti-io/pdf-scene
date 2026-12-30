@@ -120,10 +120,13 @@ is in them, and `make write-check` compares them in three other renderers, one
 pixel of tolerance at edges. The differences left are how each smooths an edge.
 
 A linear or radial gradient is written as an axial or radial shading, painted
-through the outline as a clip, where its colors are interpolated in sRGB. Stops
+through the outline as a clip. A shading blends the colors it is given,
+straight and in sRGB. A gradient that blends in another color space, or
+premultiplied between alphas that differ, is given enough sRGB stops to lie
+within half an 8-bit step of the list's color, each stretch between two stops
+halved at most six times. Stops
 that show through are a second shading, of their alphas in gray, set as a
-luminosity soft mask around the first; not where they are interpolated
-premultiplied between alphas that differ, nor on a stroke aligned inside or
+luminosity soft mask around the first; not on a stroke aligned inside or
 outside its path. The shading's line is cut to run from the first stop to
 the last. An end that repeats or reflects is written by running the line on
 across the outline's bounds, its function a copy of the color line to each
@@ -142,8 +145,10 @@ strokes and colors that are not sRGB.
 
 A tiling pattern that repeats both ways inside its cell is written as a PDF
 tiling pattern whose one operator draws the tile, itself a form. An uncolored
-pattern is written colored, in its tint. A tile that holds something that is
-not written makes its pattern refused.
+pattern is its tint wherever its tile marks, whatever the tile draws in, so it
+is written as the tint filled over the cell under the tile as an alpha soft
+mask. A tile that holds something that is not written makes its pattern
+refused.
 
 A group's soft mask is set in the graphics state the group is drawn under: an
 alpha or luminosity mask whose group is a form drawing the mask's picture at its
