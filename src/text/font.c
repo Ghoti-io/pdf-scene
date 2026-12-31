@@ -1132,6 +1132,10 @@ const struct gpdfscene_Cmap * gpdfscene_font_cmap(
   return font->cmap;
 }
 
+const GFNT_Face * gpdfscene_font_program(const gpdfscene_Font * font) {
+  return font->program;
+}
+
 bool gpdfscene_font_vertical(const gpdfscene_Font * font) {
   return font->cmap && gpdfscene_cmap_vertical(font->cmap);
 }
@@ -1555,6 +1559,34 @@ static bool listed(const uint8_t * set, size_t length, const char * name) {
   return false;
 }
 
+/* Whether every name of a `/CharSet` is a glyph of the program. */
+static bool present(const GFNT_Face * face, const uint8_t * set,
+    size_t length) {
+  size_t at = 0;
+  while (at < length) {
+    char name[128];
+    size_t used = 0;
+    uint32_t glyph = 0;
+    GFNT_Error error;
+    if (set[at++] != '/') {
+      continue;
+    }
+    while (at < length && set[at] != '/' && set[at] > ' ') {
+      if (used + 1 < sizeof name) {
+        name[used++] = (char)set[at];
+      }
+      at++;
+    }
+    name[used] = '\0';
+    if (used && strcmp(name, ".notdef") &&
+        (gfnt_face_glyph_for_name(face, name, &glyph, &error) != GFNT_OK ||
+            !glyph)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* Whether a `/CIDSet` has the bit of `cid`. */
 static bool marked(const GPDF_Decoded * set, uint32_t cid) {
   return cid / 8 < set->length && (set->data[cid / 8] & (0x80 >> (cid % 8)));
@@ -1618,6 +1650,7 @@ GPDFSCENE_Result gpdfscene_font_subset(GPDF_Doc * doc,
   result = entry(doc, descriptor, "CharSet", &value);
   if (result == GPDFSCENE_OK && !font->cmap &&
       gpdf_object_string(value, &set, &length) == GPDF_OK) {
+    *charset = present(font->program, set, length);
     for (uint32_t glyph = 0; *charset && glyph < glyphs; glyph++) {
       char * name = NULL;
       if (gfnt_face_glyph_name(

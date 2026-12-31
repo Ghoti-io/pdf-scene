@@ -24,7 +24,7 @@
  * The rules of PDF/A-2 that need the fonts read.
  */
 
-#include <ghoti.io/pdf-scene/pdfa.h>
+#include <ghoti.io/pdf-scene/check.h>
 #include <ghoti.io/pdf/doc.h>
 
 #include "test_fonts.h"
@@ -73,26 +73,29 @@ string file_of(const string & content, const string & font,
 
 /* The font rules a file breaks, as "clause-test". */
 std::set<string> broken(
-    const string & bytes, GPDF_PdfaLevel level = GPDF_PDFA_2B) {
+    const string & bytes, GPDF_CheckLevel level = GPDF_CHECK_PDFA_2B) {
   GPDF_Source * source = nullptr;
   GPDF_Doc * doc = nullptr;
-  GPDF_PdfaReport * report = nullptr;
+  GPDF_CheckReport * report = nullptr;
   std::set<string> out;
   EXPECT_EQ(gpdf_source_create_memory(
                 nullptr, bytes.data(), bytes.size(), &source),
       GPDF_OK);
   EXPECT_EQ(gpdf_doc_load(nullptr, source, nullptr, &doc), GPDF_OK);
   EXPECT_EQ(
-      gpdfscene_pdfa_check(doc, level, nullptr, &report), GPDFSCENE_OK);
-  for (size_t i = 0; i < gpdf_pdfa_finding_count(report); i++) {
-    GPDF_PdfaFinding f = {};
-    EXPECT_EQ(gpdf_pdfa_finding(report, i, &f), GPDF_OK);
-    if (f.rule->coverage == GPDF_PDFA_GLYPHS) {
+      gpdfscene_check(doc, level, nullptr, &report), GPDFSCENE_OK);
+  for (size_t i = 0; i < gpdf_check_finding_count(report); i++) {
+    GPDF_CheckFinding f = {};
+    EXPECT_EQ(gpdf_check_finding(report, i, &f), GPDF_OK);
+    /* And the one rule of both libraries. */
+    if (f.rule->coverage == GPDF_CHECK_GLYPHS ||
+        (string(f.rule->clause).find(".6") != string::npos &&
+            f.rule->test == 2 && f.page == 1)) {
       out.insert(string(f.rule->clause) + "-" + std::to_string(f.rule->test));
       EXPECT_EQ(f.page, 1u);
     }
   }
-  gpdf_pdfa_report_destroy(report);
+  gpdf_check_report_destroy(report);
   gpdf_doc_free(doc);
   gpdf_source_destroy(source);
   return out;
@@ -152,10 +155,10 @@ TEST(PdfaFonts, LevelUAsksWhatEachGlyphSays) {
   EXPECT_EQ(broken(type1(show)), Rules{});
   const string symbolic =
       "/Type /FontDescriptor /Flags 4 /FontFile 7 0 R";
-  EXPECT_EQ(broken(type1(show, "", "500", symbolic), GPDF_PDFA_2U),
+  EXPECT_EQ(broken(type1(show, "", "500", symbolic), GPDF_CHECK_PDFA_2U),
       Rules{"6.2.11.7.2-1"});
   EXPECT_EQ(broken(type1(show, "/Encoding <</Differences [65 /a]>>"),
-                GPDF_PDFA_2U),
+                GPDF_CHECK_PDFA_2U),
       Rules{"6.2.11.4.1-2"});
 }
 
@@ -169,6 +172,9 @@ TEST(PdfaFonts, ACharSetListsEveryGlyph) {
   EXPECT_EQ(with("/sq/b/c"), Rules{});
   EXPECT_EQ(with("/c /b /sq"), Rules{});
   EXPECT_EQ(with("/sq/b"), Rules{"6.2.11.4.2-1"});
+  /* Nor a name of no glyph; `.notdef` may be named. */
+  EXPECT_EQ(with("/sq/b/c/d"), Rules{"6.2.11.4.2-1"});
+  EXPECT_EQ(with("/.notdef/sq/b/c"), Rules{});
   EXPECT_EQ(with("/sqq/b/c"), Rules{"6.2.11.4.2-1"});
   /* A whole font is not held to it. */
   EXPECT_EQ(broken(file_of(show,
@@ -178,11 +184,86 @@ TEST(PdfaFonts, ACharSetListsEveryGlyph) {
       Rules{});
 }
 
+/* Text "A" in a TrueType font with these cmaps. */
+std::set<string> truetype(const std::vector<fonts::Cmap> & maps, int flags,
+    const string & entries, GPDF_CheckLevel level = GPDF_CHECK_PDFA_2B) {
+  std::set<string> rules = broken(
+      file_of("BT /F 10 Tf (A) Tj ET",
+          "/Type /Font /Subtype /TrueType /BaseFont /T /FontDescriptor 6 0 R "
+          "/FirstChar 65 /Widths [500] " +
+              entries,
+          "/Type /FontDescriptor /FontFile2 7 0 R /Flags " +
+              std::to_string(flags),
+          fonts::truetype(maps)),
+      level);
+  Rules encoding;
+  for (const string & rule : rules) {
+    if (rule.find(".21.6-") != string::npos ||
+        rule.find(".11.6-") != string::npos) {
+      encoding.insert(rule);
+    }
+  }
+  return encoding;
+}
+
+const fonts::Cmap UNICODE = {3, 1, {{'A', 1}}};
+const fonts::Cmap ROMAN = {1, 0, {{'A', 1}}};
+const fonts::Cmap SYMBOL = {3, 0, {{0xF041, 1}}};
+const string WIN = "/Encoding /WinAnsiEncoding";
+
+TEST(PdfaFonts, ATrueTypeProgramCanBeEncodedAsItsFontSays) {
+  EXPECT_EQ(truetype({UNICODE}, 32, WIN), Rules{});
+  EXPECT_EQ(truetype({ROMAN}, 32, WIN), Rules{});
+  EXPECT_EQ(truetype({SYMBOL}, 32, WIN), Rules{"6.2.11.6-1"});
+  EXPECT_EQ(truetype({SYMBOL}, 4, ""), Rules{});
+  EXPECT_EQ(truetype({UNICODE}, 4, ""), Rules{});
+  EXPECT_EQ(truetype({ROMAN, SYMBOL}, 4, ""), Rules{});
+  EXPECT_EQ(truetype({ROMAN, UNICODE}, 4, ""), Rules{"6.2.11.6-4"});
+  EXPECT_EQ(truetype({SYMBOL}, 32, WIN, GPDF_CHECK_PDFUA_1),
+      Rules{"7.21.6-1"});
+  EXPECT_EQ(truetype({ROMAN, UNICODE}, 4, "", GPDF_CHECK_PDFUA_1),
+      Rules{"7.21.6-4"});
+}
+
+TEST(PdfaFonts, ATrueTypeFontsDifferencesAreNamesOfTheList) {
+  const auto named = [](const string & names,
+                         const std::vector<fonts::Cmap> & maps = {UNICODE}) {
+    return truetype(maps, 32,
+        "/Encoding <</BaseEncoding /WinAnsiEncoding /Differences [65 " +
+            names + "]>>");
+  };
+  EXPECT_EQ(named("/A /.notdef 70 /eacute"), Rules{});
+  for (const char * name : {"/sq", "/uni0041", "/u0041", "/A.sc", "/f_i"}) {
+    EXPECT_EQ(named(name), Rules{"6.2.11.6-2"}) << name;
+  }
+  EXPECT_EQ(named("/A", {ROMAN}), Rules{"6.2.11.6-2"});
+  EXPECT_EQ(truetype({ROMAN}, 32, "/Encoding <</BaseEncoding /WinAnsiEncoding>>"),
+      Rules{});
+}
+
+TEST(PdfaFonts, PdfUaNamesTheRulesItsOwnWay) {
+  const auto ua = [](const string & bytes) {
+    return broken(bytes, GPDF_CHECK_PDFUA_1);
+  };
+  const string bare = file_of("BT /F 10 Tf (A) Tj ET",
+      "/Type /Font /Subtype /Type1 /BaseFont /Helvetica", "", "");
+  EXPECT_EQ(ua(bare), Rules{"7.21.4.1-1"});
+  EXPECT_EQ(ua(type1("BT /F 10 Tf (D) Tj ET")),
+      (Rules{"7.21.4.1-2", "7.21.5-1"}));
+  EXPECT_EQ(ua(type1("BT /F 10 Tf 3 Tr (A) Tj ET",
+                "/Encoding <</Differences [65 /.notdef]>>")),
+      Rules{"7.21.8-1"});
+  /* `sq` says nothing of what it is. */
+  EXPECT_EQ(ua(type1("BT /F 10 Tf (A) Tj ET", "", "500",
+                "/Type /FontDescriptor /Flags 4 /FontFile 7 0 R")),
+      Rules{"7.21.7-1"});
+}
+
 TEST(PdfaFonts, ArgumentsAreChecked) {
-  GPDF_PdfaReport * report = nullptr;
-  EXPECT_EQ(gpdfscene_pdfa_check(nullptr, GPDF_PDFA_2B, nullptr, &report),
+  GPDF_CheckReport * report = nullptr;
+  EXPECT_EQ(gpdfscene_check(nullptr, GPDF_CHECK_PDFA_2B, nullptr, &report),
       GPDFSCENE_ERR_INVALID);
-  EXPECT_EQ(gpdfscene_pdfa_check(nullptr, GPDF_PDFA_2B, nullptr, nullptr),
+  EXPECT_EQ(gpdfscene_check(nullptr, GPDF_CHECK_PDFA_2B, nullptr, nullptr),
       GPDFSCENE_ERR_INVALID);
 }
 

@@ -28,6 +28,7 @@
 
 #include <ghoti.io/pdf-scene/macros.h>
 
+#include <ghoti.io/font/face.h>
 #include <ghoti.io/pdf-scene/core.h>
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf-scene/text.h>
@@ -73,6 +74,9 @@ const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font);
 
 /** Whether the font writes downwards. */
 bool gpdfscene_font_vertical(const gpdfscene_Font * font);
+
+/** The face of the font's program, or NULL. */
+const GFNT_Face * gpdfscene_font_program(const gpdfscene_Font * font);
 
 /** A composite font's CMap; NULL for a simple font or one that was not
  * read. */

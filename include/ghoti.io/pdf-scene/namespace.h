@@ -95,7 +95,7 @@
 #define gpdfscene_function_inputs GHOTIIO_PDF_SCENE(gpdfscene_function_inputs)
 #define gpdfscene_function_load GHOTIIO_PDF_SCENE(gpdfscene_function_load)
 #define gpdfscene_function_outputs GHOTIIO_PDF_SCENE(gpdfscene_function_outputs)
-#define gpdfscene_pdfa_check GHOTIIO_PDF_SCENE(gpdfscene_pdfa_check)
+#define gpdfscene_check GHOTIIO_PDF_SCENE(gpdfscene_check)
 #define gpdfscene_font_facts GHOTIIO_PDF_SCENE(gpdfscene_font_facts)
 #define gpdfscene_font_subset GHOTIIO_PDF_SCENE(gpdfscene_font_subset)
 #define gpdfscene_seen_page GHOTIIO_PDF_SCENE(gpdfscene_seen_page)
