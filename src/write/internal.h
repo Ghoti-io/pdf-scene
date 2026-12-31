@@ -108,6 +108,7 @@ typedef struct {
   bool outlined;
   uint32_t conformance;  /* A GPDFSCENE_Conformance. */
   bool intended;         /* The output intent is written. */
+  bool accessible;       /* PDF/UA-1 was asked. */
   /* The destinations' names as written, in the order of their bytes. */
   const GPDF_Object ** names;
   size_t name_count;
@@ -217,6 +218,10 @@ void gpdfw_fonts_clear(Gpdfw_Document * document);
 bool gpdfw_fonts_unmapped(const Gpdfw_Document * document);
 /* The identification and the output intent of PDF/A. */
 GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document);
+/* Whether the structure is one PDF/UA-1 allows. */
+GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
+    const GPDFSCENE_Element * elements, size_t count, const char * language);
+GSHSCENE_Result gpdfw_ua_finish(Gpdfw_Document * document);
 
 /** How a sink is configured. */
 typedef struct {

@@ -36,6 +36,7 @@ typedef struct {
   char * actual_text;
   char * language;
   size_t parent;
+  uint32_t scope;
 } Element;
 
 /* The marked content of one content stream: a page's, or a form's. */
@@ -190,8 +191,17 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
             elements[i].parent >= i) ||
         !gpdfw_is_utf8(elements[i].alternate) ||
         !gpdfw_is_utf8(elements[i].actual_text) ||
-        !gpdfw_is_utf8(elements[i].language)) {
+        !gpdfw_is_utf8(elements[i].language) ||
+        elements[i].scope >= GPDFSCENE_SCOPE_COUNT ||
+        (elements[i].scope && strcmp(elements[i].type, "TH"))) {
       return GSHSCENE_ERR_INVALID;
+    }
+  }
+  if (document->accessible) {
+    const GSHSCENE_Result allowed =
+        gpdfw_ua_structure(a, elements, count, language);
+    if (allowed != GSHSCENE_OK) {
+      return allowed;
     }
   }
   Gpdfw_Structure * s = a->calloc_fn(a->ctx, 1, sizeof *s);
@@ -206,6 +216,7 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
   for (size_t i = 0; i < s->count && result == GSHSCENE_OK; i++) {
     Element * e = &s->elements[i];
     e->parent = elements[i].parent;
+    e->scope = elements[i].scope;
     result = copy(a, elements[i].type, &e->type);
     if (result == GSHSCENE_OK) {
       result = copy(a, elements[i].alternate, &e->alternate);
@@ -418,6 +429,60 @@ static GSHSCENE_Result object_reference(Gpdfw_Document * document,
   return result;
 }
 
+/* A note has an identifier (PDF/UA), which the tree's root maps back to it.
+ * Fixed width, so the elements' order is the names' order. */
+static bool is_note(const Element * e) {
+  return !strcmp(e->type, "Note");
+}
+
+static GSHSCENE_Result identifier(
+    Gpdfw_Document * document, size_t index, const GPDF_Object ** out) {
+  char name[12] = "note";
+  for (int digit = 10; digit >= 4; digit--, index /= 10) {
+    name[digit] = (char)('0' + index % 10);
+  }
+  return gpdfw_result(
+      gpdf_object_new_string(document->arena, name, 11, out));
+}
+
+/* The name tree of the notes' identifiers; `out` stays NULL with none. */
+static GSHSCENE_Result id_tree(
+    Gpdfw_Document * document, const GPDF_Object ** out) {
+  const Gpdfw_Structure * s = document->structure;
+  const GPDF_Allocator * a = document->allocator;
+  size_t notes = 0;
+  for (size_t i = 0; i < s->count; i++) {
+    notes += is_note(&s->elements[i]);
+  }
+  *out = NULL;
+  if (!notes) {
+    return GSHSCENE_OK;
+  }
+  const GPDF_Object ** names =
+      a->malloc_fn(a->ctx, 2 * notes * sizeof *names);
+  GSHSCENE_Result result = names ? GSHSCENE_OK : GSHSCENE_ERR_OOM;
+  size_t used = 0;
+  for (size_t i = 0; i < s->count && result == GSHSCENE_OK; i++) {
+    if (is_note(&s->elements[i])) {
+      result = identifier(document, i, &names[used++]);
+      if (result == GSHSCENE_OK) {
+        result = reference(document, s->refs[i], &names[used++]);
+      }
+    }
+  }
+  static const char * const key[1] = {"Names"};
+  const GPDF_Object * array = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, names, used, &array));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, key, &array, 1, out);
+  }
+  release(a, names);
+  return result;
+}
+
 /* One element's dictionary.  Its kids are its child elements in the caller's
  * order, which is the order of reading, and its own marked content, each
  * sequence before the first child painted after it. */
@@ -447,8 +512,8 @@ static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
   for (size_t i = 0; i < annotation_count && result == GSHSCENE_OK; i++) {
     result = object_reference(document, &annotations[i], &kids[count++]);
   }
-  const char * keys[7] = {"Type", "S", "P", "K"};
-  const GPDF_Object * values[7] = {0};
+  const char * keys[9] = {"Type", "S", "P", "K"};
+  const GPDF_Object * values[9] = {0};
   size_t used = 4;
   if (result == GSHSCENE_OK) {
     result = gpdfw_name(document, "StructElem", &values[0]);
@@ -472,6 +537,24 @@ static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
       keys[used] = names[i];
       result = gpdfw_text_string(document, texts[i], &values[used++]);
     }
+  }
+  if (result == GSHSCENE_OK && e->scope) {
+    static const char * const attribute_keys[2] = {"O", "Scope"};
+    static const char * const scopes[] = {"Row", "Column", "Both"};
+    const GPDF_Object * attribute[2] = {0};
+    result = gpdfw_name(document, "Table", &attribute[0]);
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_name(document, scopes[e->scope - 1], &attribute[1]);
+    }
+    if (result == GSHSCENE_OK) {
+      keys[used] = "A";
+      result = gpdfw_dictionary(
+          document, attribute_keys, attribute, 2, &values[used++]);
+    }
+  }
+  if (result == GSHSCENE_OK && is_note(e)) {
+    keys[used] = "ID";
+    result = identifier(document, index, &values[used++]);
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_dictionary(document, keys, values, used, out);
@@ -675,9 +758,9 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
          i = next_sibling[i]) {
       result = reference(document, s->refs[i], &scratch[roots++]);
     }
-    static const char * const keys[4] = {
-        "Type", "K", "ParentTree", "ParentTreeNextKey"};
-    const GPDF_Object * values[4] = {0};
+    const char * keys[5] = {
+        "Type", "K", "ParentTree", "ParentTreeNextKey", "IDTree"};
+    const GPDF_Object * values[5] = {0};
     const GPDF_Object * root = NULL;
     if (result == GSHSCENE_OK) {
       result = gpdfw_name(document, "StructTreeRoot", &values[0]);
@@ -693,7 +776,11 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
       result = integer(document, s->stream_count + l, &values[3]);
     }
     if (result == GSHSCENE_OK) {
-      result = gpdfw_dictionary(document, keys, values, 4, &root);
+      result = id_tree(document, &values[4]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_dictionary(
+          document, keys, values, values[4] ? 5 : 4, &root);
     }
     if (result == GSHSCENE_OK) {
       result = gpdfw_result(gpdf_doc_set(document->doc, s->refs[n], root));

@@ -277,6 +277,22 @@ established by veraPDF's verdicts. On its 1,008 level B and U test files the
 two agree about these rules on 1,005; they differ about one missing glyph in a
 composite TrueType font, one width, and one CharSet.
 
+### PDF/UA
+
+`accessible` in the options asks for PDF/UA-1, alone or with a PDF/A level.
+The writer refuses what would make the claim false where a machine can tell:
+the structure's types and where they are, heading levels, table rows and header
+scopes, alternate text, link descriptions, the title, the language, glyphs with
+no text, and encryption that shuts out readers' tools.  It adds what the caller
+need not think about: the identification, the request to show the title, the
+tab order and the notes' identifiers.  Spanned table cells cannot be said, so
+rows are all of one length.
+
+Whether a paragraph was tagged as a paragraph, whether content tagged 0 is
+really decoration, and whether alternate text says what a picture shows are a
+person's to judge.  No ISO 14289 text is held; the rules rest on what veraPDF
+says, and veraPDF passes 279 pages of other documents written this way.
+
 ## Color
 
 Colors reach the list as sRGB doubles, converted through

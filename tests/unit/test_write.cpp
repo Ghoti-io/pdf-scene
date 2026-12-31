@@ -55,6 +55,7 @@
 #include <ghoti.io/pdf-scene/text.h>
 
 #include "test_fonts.h"
+#include <ghoti.io/pdf/metadata.h>
 
 #include <gtest/gtest.h>
 #include <cmath>
@@ -1176,11 +1177,11 @@ string structure_of(const string & bytes) {
 }
 
 const GPDFSCENE_Element ELEMENTS[] = {
-    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr},
-    {"H1", 0, nullptr, nullptr, nullptr},
-    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr"},
-    {"Figure", 0, nullptr, nullptr, nullptr},
-    {"Span", 2, nullptr, nullptr, nullptr},
+    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
+    {"H1", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
+    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr", GPDFSCENE_SCOPE_NONE},
+    {"Figure", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
+    {"Span", 2, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
 };
 
 /** A tagged document of one page; `result` is what adding it returned. */
@@ -1655,13 +1656,13 @@ TEST(Write, AStructureThatIsNotOneIsRefused) {
   ASSERT_EQ(
       gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
   const std::vector<std::vector<GPDFSCENE_Element>> bad = {
-      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr}},
-      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr}},
-      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr}},
-      {{"P", 0, nullptr, nullptr, nullptr}},
-      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80"}},
+      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
+      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
+      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
+      {{"P", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
+      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr, GPDFSCENE_SCOPE_NONE}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80", GPDFSCENE_SCOPE_NONE}},
   };
   for (const auto & elements : bad) {
     EXPECT_EQ(gpdfscene_writer_set_structure(
@@ -3342,6 +3343,297 @@ TEST(Write, LevelURefusesAGlyphThatMapsToNothing) {
         s.list, GPDFSCENE_CONFORMANCE_PDFA_2U, GPDFSCENE_ERR_UNSUPPORTED);
   }
 }
+/* ---- PDF/UA ------------------------------------------------------------ */
+
+constexpr size_t NONE = GPDFSCENE_NO_PARENT;
+
+struct Kind {
+  const char * type;
+  size_t parent;
+};
+
+/* What set_structure says of an accessible document of these types, with what
+ * PDF/UA asks of their entries. */
+GPDFSCENE_Result accessible_structure(
+    const std::vector<Kind> & kinds, const char * language = "en") {
+  GPDFSCENE_Write_Options options = {};
+  options.accessible = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  std::vector<GPDFSCENE_Element> elements;
+  for (const Kind & k : kinds) {
+    GPDFSCENE_Element e = {};
+    e.type = k.type;
+    e.parent = k.parent;
+    e.scope = strcmp(k.type, "TH") ? GPDFSCENE_SCOPE_NONE
+                                   : GPDFSCENE_SCOPE_COLUMN;
+    e.alternate = strcmp(k.type, "Figure") ? nullptr : "a picture";
+    e.actual_text = strcmp(k.type, "Formula") ? nullptr : "x";
+    elements.push_back(e);
+  }
+  const GPDFSCENE_Result result = gpdfscene_writer_set_structure(
+      writer, elements.data(), elements.size(), language);
+  gpdfscene_writer_destroy(writer);
+  return result;
+}
+
+TEST(Write, AnAccessibleStructureIsOneAReaderCanFollow) {
+  const auto allowed = [](const std::vector<Kind> & kinds) {
+    return accessible_structure(kinds) == GPDFSCENE_OK;
+  };
+  const std::vector<Kind> whole = {{"Document", NONE}, {"H1", 0}, {"H2", 0},
+      {"Sect", 0}, {"H3", 3}, {"H1", 0}, {"H2", 0}, {"Table", 0},
+      {"Caption", 7}, {"THead", 7}, {"TR", 9}, {"TH", 10}, {"TH", 10},
+      {"TBody", 7}, {"TR", 13}, {"TD", 14}, {"TD", 14}, {"L", 0}, {"LI", 17},
+      {"Lbl", 18}, {"LBody", 18}, {"TOC", 0}, {"TOCI", 21}, {"Figure", 0},
+      {"Formula", 0}, {"Note", 0}, {"Table", 0}, {"TR", 26}, {"TD", 27}};
+  EXPECT_TRUE(allowed(whole));
+  EXPECT_EQ(accessible_structure(whole, nullptr), GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_EQ(accessible_structure(whole, ""), GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_FALSE(allowed({{"Chapter", NONE}}));
+  EXPECT_FALSE(allowed({{"H2", NONE}}));
+  EXPECT_FALSE(allowed({{"H1", NONE}, {"H3", NONE}}));
+  /* Reading order is the tree's: the H2 under the first child precedes. */
+  EXPECT_TRUE(allowed({{"Sect", NONE}, {"H2", 3}, {"H1", 0}, {"Sect", 0},
+                          {"H3", 3}}) == false);
+  EXPECT_TRUE(allowed(
+      {{"Sect", NONE}, {"Sect", 0}, {"H2", 0}, {"H1", 1}}));
+  EXPECT_FALSE(allowed({{"H", NONE}, {"H1", NONE}}));
+  EXPECT_FALSE(allowed({{"H", NONE}, {"H", NONE}}));
+  EXPECT_FALSE(allowed({{"Sect", NONE}, {"H", 0}, {"H", 0}}));
+  EXPECT_TRUE(allowed({{"Sect", NONE}, {"Sect", NONE}, {"H", 0}, {"H", 1}}));
+  for (const char * stray : {"TR", "TH", "TD", "THead", "LI", "LBody", "TOCI"}) {
+    EXPECT_FALSE(allowed({{"Div", NONE}, {stray, 0}})) << stray;
+  }
+  for (const char * holder : {"Table", "THead", "L", "TOC"}) {
+    EXPECT_FALSE(allowed({{holder, NONE}, {"P", 0}})) << holder;
+  }
+  EXPECT_FALSE(allowed({{"Table", NONE}, {"TR", 0}, {"P", 1}}));
+  EXPECT_FALSE(allowed({{"L", NONE}, {"LI", 0}, {"P", 1}}));
+  EXPECT_FALSE(allowed({{"Table", NONE}, {"THead", 0}, {"P", 1}}));
+  EXPECT_FALSE(allowed({{"Table", NONE}, {"TR", 0}, {"TD", 1}, {"P", 1}}));
+  EXPECT_FALSE(allowed({{"Div", NONE}, {"TR", 0}, {"TD", 1}}));
+  /* Rows: none empty, all of one length, each table its own. */
+  EXPECT_FALSE(allowed({{"Table", NONE}, {"TR", 0}}));
+  EXPECT_FALSE(allowed({{"Table", NONE}, {"TR", 0}, {"TD", 1}, {"TR", 0},
+      {"TD", 3}, {"TD", 3}}));
+  EXPECT_FALSE(allowed({{"Table", NONE}, {"THead", 0}, {"TR", 1}, {"TD", 2},
+      {"TBody", 0}, {"TR", 4}, {"TD", 5}, {"TD", 5}}));
+}
+
+TEST(Write, AnAccessibleEntryHasWhatAReaderNeeds) {
+  GPDFSCENE_Write_Options options = {};
+  options.accessible = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  GPDFSCENE_Element e = {};
+  e.parent = NONE;
+  const auto set = [&]() {
+    return gpdfscene_writer_set_structure(writer, &e, 1, "en");
+  };
+  for (const char * type : {"Figure", "Formula"}) {
+    e.type = type;
+    e.alternate = "";
+    e.actual_text = nullptr;
+    EXPECT_EQ(set(), GPDFSCENE_ERR_UNSUPPORTED);
+  }
+  e.type = "P";
+  e.scope = GPDFSCENE_SCOPE_ROW;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  e.type = "TH";
+  e.scope = GPDFSCENE_SCOPE_COUNT;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  GPDFSCENE_Element table[3] = {{}, {}, {}};
+  table[0].type = "Table";
+  table[0].parent = NONE;
+  table[1].type = "TR";
+  table[1].parent = 0;
+  table[2].type = "TH";
+  table[2].parent = 1;
+  EXPECT_EQ(gpdfscene_writer_set_structure(writer, table, 3, "en"),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  gpdfscene_writer_destroy(writer);
+}
+
+/* An accessible document of a heading, a link and two notes. */
+GPDFSCENE_Result save_accessible(const char * title, bool structured,
+    uint32_t permissions, bool encrypted, string * out) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  tagged(s.list, structured ? 1 : 0);
+  EXPECT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  options.accessible = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  GPDFSCENE_Element elements[5] = {{}, {}, {}, {}, {}};
+  const char * const types[5] = {"H1", "Link", "Note", "P", "Note"};
+  for (int i = 0; i < 5; i++) {
+    elements[i].type = types[i];
+    elements[i].parent = NONE;
+  }
+  if (structured) {
+    EXPECT_EQ(gpdfscene_writer_set_structure(writer, elements, 5, "en"),
+        GPDFSCENE_OK);
+  }
+  EXPECT_EQ(gpdfscene_writer_add_page(writer, s.list, 100, 100, 0, nullptr),
+      GPDFSCENE_OK);
+  if (structured) {
+    GPDFSCENE_Link link = {};
+    link.width = link.height = 5;
+    link.uri = "https://example.org/";
+    link.element = 2;
+    EXPECT_EQ(gpdfscene_writer_add_link(writer, &link),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    link.description = "";
+    EXPECT_EQ(gpdfscene_writer_add_link(writer, &link),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    link.description = "Elsewhere";
+    link.element = 0;
+    EXPECT_EQ(gpdfscene_writer_add_link(writer, &link),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    link.element = 1;
+    EXPECT_EQ(gpdfscene_writer_add_link(writer, &link),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    link.element = 2;
+    EXPECT_EQ(gpdfscene_writer_add_link(writer, &link), GPDFSCENE_OK);
+  }
+  if (title) {
+    GPDF_Metadata values = {};
+    values.values[GPDF_INFO_TITLE] = title;
+    EXPECT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer), &values,
+                  1u << GPDF_INFO_TITLE),
+        GPDF_OK);
+  }
+  GPDF_SaveOptions save = {};
+  save.structure = GPDF_STRUCTURE_TABLE;
+  GPDF_EncryptOptions secret = {};
+  secret.permissions = permissions;
+  if (encrypted) {
+    save.encryption = GPDF_ENCRYPTION_SET;
+    save.encrypt = &secret;
+  }
+  const GPDFSCENE_Result result =
+      gpdfscene_writer_save(writer, &save, collect, out);
+  gpdfscene_writer_destroy(writer);
+  return result;
+}
+
+TEST(Write, AnAccessibleDocumentSaysSoAndShowsItsTitle) {
+  string pdf;
+  ASSERT_EQ(save_accessible("A title", true, 0, false, &pdf), GPDFSCENE_OK);
+  EXPECT_TRUE(has(pdf, ">1</pdfuaid:part>"));
+  EXPECT_TRUE(has(pdf, "/DisplayDocTitle true"));
+  EXPECT_TRUE(has(pdf, "/Tabs /S"));
+  EXPECT_TRUE(has(pdf, "/ID (note0000002)"));
+  EXPECT_TRUE(has(pdf, "/ID (note0000004)"));
+  EXPECT_TRUE(has(pdf, "/IDTree"));
+  EXPECT_TRUE(has(pdf, "(note0000002) "));
+  string refused;
+  EXPECT_EQ(save_accessible(nullptr, true, 0, false, &refused),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_EQ(save_accessible("", true, 0, false, &refused),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_EQ(save_accessible("A title", false, 0, false, &refused),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_EQ(save_accessible("A title", true, GPDF_PERMIT_PRINT, true,
+                &refused),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(refused.empty());
+  string locked;
+  EXPECT_EQ(save_accessible("A title", true, GPDF_PERMIT_ACCESSIBILITY, true,
+                &locked),
+      GPDFSCENE_OK);
+}
+
+TEST(Write, AnAccessibleHeaderCellSaysWhatItHeads) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  tagged(s.list, 3);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const char * const names[] = {"/Scope /Row", "/Scope /Column",
+      "/Scope /Both"};
+  for (uint32_t scope = GPDFSCENE_SCOPE_ROW; scope < GPDFSCENE_SCOPE_COUNT;
+       scope++) {
+    GPDFSCENE_Element table[3] = {{}, {}, {}};
+    table[0].type = "Table";
+    table[0].parent = NONE;
+    table[1].type = "TR";
+    table[1].parent = 0;
+    table[2].type = "TH";
+    table[2].parent = 1;
+    table[2].scope = scope;
+    GPDFSCENE_Write_Options options = {};
+    options.uncompressed = true;
+    GPDFSCENE_Writer * writer = nullptr;
+    ASSERT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    ASSERT_EQ(gpdfscene_writer_set_structure(writer, table, 3, nullptr),
+        GPDFSCENE_OK);
+    ASSERT_EQ(gpdfscene_writer_add_page(
+                  writer, s.list, 100, 100, 0, nullptr),
+        GPDFSCENE_OK);
+    string out;
+    ASSERT_EQ(
+        gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+    EXPECT_TRUE(has(out, "/O /Table"));
+    EXPECT_TRUE(has(out, names[scope - 1]));
+    gpdfscene_writer_destroy(writer);
+  }
+}
+
+TEST(Write, AnAccessibleGlyphHasText) {
+  Font font;
+  Scene s;
+  font.show(s, {0, 1}, 10, "?A", {0, 1});
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  options.accessible = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  GPDFSCENE_Element e = {};
+  e.type = "P";
+  e.parent = NONE;
+  ASSERT_EQ(
+      gpdfscene_writer_set_structure(writer, &e, 1, "en"), GPDFSCENE_OK);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDF_Metadata values = {};
+  values.values[GPDF_INFO_TITLE] = "t";
+  ASSERT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer), &values,
+                1u << GPDF_INFO_TITLE),
+      GPDF_OK);
+  string out;
+  EXPECT_EQ(
+      gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+  EXPECT_FALSE(has(out, "<0000"));
+  gpdfscene_writer_destroy(writer);
+  /* One that stands for no text is refused. */
+  Scene silent;
+  font.show(silent, {1}, 10, "", {0});
+  ASSERT_EQ(gshscene_list_close(silent.list), GSHSCENE_OK);
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  ASSERT_EQ(
+      gpdfscene_writer_set_structure(writer, &e, 1, "en"), GPDFSCENE_OK);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, silent.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  ASSERT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer), &values,
+                1u << GPDF_INFO_TITLE),
+      GPDF_OK);
+  EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  gpdfscene_writer_destroy(writer);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

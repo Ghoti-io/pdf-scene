@@ -112,6 +112,11 @@ GSHSCENE_Result gpdfw_add_link(
       link->element > gpdfw_structure_count(document)) {
     return GSHSCENE_ERR_INVALID;
   }
+  if (document->accessible &&
+      (!link->description || !*link->description || !link->element ||
+          strcmp(gpdfw_structure_type(document, link->element - 1), "Link"))) {
+    return GSHSCENE_ERR_UNSUPPORTED;
+  }
   if (document->link_count == GPDFW_MOST_LINKS) {
     return GSHSCENE_ERR_LIMIT;
   }
@@ -175,6 +180,16 @@ GSHSCENE_Result gpdfw_add_link(
     if (result == GSHSCENE_OK && link->element) {
       result = gpdfw_structure_annotation(
           document, link->element - 1, link->page, added.ref);
+    }
+  }
+  if (result == GSHSCENE_OK && document->structure) {
+    /* The tab order of a tagged page is the structure's. */
+    static const char * const keys[1] = {"Tabs"};
+    const GPDF_Object * order = NULL;
+    result = gpdfw_name(document, "S", &order);
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_put(
+          document, document->pages[link->page], keys, &order, 1);
     }
   }
   if (result == GSHSCENE_OK) {

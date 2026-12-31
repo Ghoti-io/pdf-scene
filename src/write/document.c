@@ -404,6 +404,7 @@ GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
     configure(&config, options);
     config.document = &writer->document;
     writer->document.conformance = options ? options->conformance : 0;
+    writer->document.accessible = options && options->accessible;
     result = gpdfw_sink_create(
         &writer->allocator, NULL, &config, &writer->sink, &writer->config);
   }
@@ -579,7 +580,13 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   if (conformance && options && options->encryption == GPDF_ENCRYPTION_SET) {
     return GPDFSCENE_ERR_UNSUPPORTED;
   }
-  if (conformance == GPDFSCENE_CONFORMANCE_PDFA_2U &&
+  const bool accessible = writer->document.accessible;
+  if (accessible && options && options->encryption == GPDF_ENCRYPTION_SET &&
+      !(options->encrypt &&
+          (options->encrypt->permissions & GPDF_PERMIT_ACCESSIBILITY))) {
+    return GPDFSCENE_ERR_UNSUPPORTED;
+  }
+  if ((accessible || conformance == GPDFSCENE_CONFORMANCE_PDFA_2U) &&
       gpdfw_fonts_unmapped(&writer->document)) {
     return GPDFSCENE_ERR_UNSUPPORTED;
   }
@@ -589,6 +596,9 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   }
   if (fonts == GSHSCENE_OK && conformance) {
     fonts = gpdfw_pdfa_finish(&writer->document);
+  }
+  if (fonts == GSHSCENE_OK && accessible) {
+    fonts = gpdfw_ua_finish(&writer->document);
   }
   if (fonts != GSHSCENE_OK) {
     return scene_result(fonts);

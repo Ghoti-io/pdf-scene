@@ -2869,7 +2869,8 @@ static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
   for (size_t i = 0; i < glyphs.glyph_count; i++) {
     /* PDF/A lets no text name a font's `.notdef`: such a run is filled. */
     if (glyphs.glyphs[i].id >= gpdfw_font_glyphs(font) ||
-        (!glyphs.glyphs[i].id && run->document->conformance)) {
+        (!glyphs.glyphs[i].id &&
+            (run->document->conformance || run->document->accessible))) {
       return GSHSCENE_OK;
     }
   }

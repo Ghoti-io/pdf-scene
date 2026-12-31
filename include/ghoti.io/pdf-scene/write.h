@@ -145,6 +145,26 @@ typedef struct GPDFSCENE_Write_Options {
   /** A standard the written document follows, a ::GPDFSCENE_Conformance.  A
    * sink ignores it. */
   uint32_t conformance;
+  /**
+   * Make the document follow PDF/UA-1 (ISO 14289-1), which may be asked
+   * together with `conformance`.  It takes a tagged document with a language
+   * and, set on gpdfscene_writer_document() before the save, a title.
+   *
+   * gpdfscene_writer_set_structure() then refuses, with
+   * ::GPDFSCENE_ERR_UNSUPPORTED, no language; a type that is not standard or
+   * is where its kind may not be (rows, cells, list and contents items);
+   * headings that skip a level, or mix `H` with `H1`..`H6`; a `TH` without a
+   * scope; a `Figure` or `Formula` without alternate or actual text; and
+   * table rows of unequal length.  gpdfscene_writer_add_link() refuses a link
+   * without a description or not the content of a `Link` element, and
+   * gpdfscene_writer_save() a document that is not tagged or has no title, a
+   * glyph with no text, and encryption that withholds
+   * ::GPDF_PERMIT_ACCESSIBILITY.
+   *
+   * Whether what is tagged is tagged rightly, and whether alternate text says
+   * what a picture shows, only a person can judge.  A sink ignores this.
+   */
+  bool accessible;
 } GPDFSCENE_Write_Options;
 
 /**
@@ -206,6 +226,15 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_add_page(
     GPDFSCENE_Writer * writer, const GSHSCENE_List * list, double width,
     double height, uint32_t flags, GSHSCENE_Report * report);
 
+/** Which cells a table's header cell heads (ISO 32000-1 14.8.5.7). */
+typedef enum {
+  GPDFSCENE_SCOPE_NONE = 0, ///< Not said.
+  GPDFSCENE_SCOPE_ROW,      ///< Those of its row.
+  GPDFSCENE_SCOPE_COLUMN,   ///< Those of its column.
+  GPDFSCENE_SCOPE_BOTH,     ///< Both.
+  GPDFSCENE_SCOPE_COUNT     ///< Number of values; not itself one.
+} GPDFSCENE_Scope;
+
 /** A structure element of a tagged document (ISO 32000-1 14.8.4). */
 typedef struct GPDFSCENE_Element {
   /** The structure type: `Document`, `H1`, `P`, `Figure`, `Table` and so on;
@@ -216,6 +245,8 @@ typedef struct GPDFSCENE_Element {
   const char * alternate;   ///< `/Alt`, UTF-8, or NULL.
   const char * actual_text; ///< `/ActualText`, UTF-8, or NULL.
   const char * language;    ///< `/Lang`, or NULL for the document's.
+  /** Which cells a `TH` heads, a ::GPDFSCENE_Scope; none for other types. */
+  uint32_t scope;
 } GPDFSCENE_Element;
 
 /** The parent of an element at the top of the tree. */
