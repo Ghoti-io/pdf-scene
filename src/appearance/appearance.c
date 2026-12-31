@@ -1333,6 +1333,104 @@ static void ending(Buffer * out, const char * style, Point before, Point end,
   }
 }
 
+/* The size of a line's caption; the specification states none. */
+enum { CAPTION_SIZE = 9 };
+
+/* A line's caption (`Cap`), ready to be shown in Helvetica: none where
+ * `text` is empty. */
+typedef struct {
+  Buffer text;
+  Codes codes;
+  double width;
+  const GPDF_Object * font;
+} Caption;
+
+static GPDFSCENE_Result caption_load(
+    Maker * maker, const GPDF_Annotation * a, Caption * out) {
+  bool wanted = false;
+  gpdfscene_Font * font = NULL;
+  if (a->type != GPDF_ANNOT_LINE || !a->has_line || !a->contents ||
+      gpdf_object_boolean(entry(maker, a->dictionary, "Cap"), &wanted) !=
+          GPDF_OK ||
+      !wanted) {
+    return GPDFSCENE_OK;
+  }
+  GPDFSCENE_Result result = from_pdf(helvetica(maker, &out->font));
+  if (result == GPDFSCENE_OK) {
+    result = gpdfscene_font_load(maker->doc, maker->store, maker->allocator,
+        out->font, maker->options->find_font,
+        maker->options->find_font_user, NULL, 0, NULL, &font);
+  }
+  if (result == GPDFSCENE_OK) {
+    result = codes_load(maker, font, &out->codes);
+  }
+  if (result == GPDFSCENE_OK) {
+    encode(maker, a->contents, false, false, &out->codes, &out->text);
+    for (size_t i = 0; i < out->text.length; i++) {
+      if (out->text.data[i] == '\n') { /* A caption is one line. */
+        out->text.data[i] = ' ';
+      }
+    }
+    out->width =
+        width_of(font, out->text.data, out->text.length) * CAPTION_SIZE / 1000;
+    result = out->text.bad ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  gpdfscene_font_destroy(maker->allocator, font);
+  return result;
+}
+
+/* Stroke a line from `from` to `to`, and show its caption: in a gap of the
+ * line, or above it where `CP` is `Top`.  `CO` moves the caption along the
+ * line and away from it, as its text reads. */
+static void captioned(Maker * maker, Buffer * out, const GPDF_Annotation * a,
+    const Caption * caption, Point from, Point to) {
+  const Point d = direction(from, to);
+  /* The text runs as the line does, upside down for one given leftward, as
+   * Poppler and MuPDF draw it. */
+  const Point r = d.x == 0 && d.y == 0 ? (Point){1, 0} : d;
+  const GPDF_Object * offset = entry(maker, a->dictionary, "CO");
+  const double along = number_at(maker, offset, 0, 0);
+  const double away = number_at(maker, offset, 1, 0);
+  const bool above =
+      is_name(maker, entry(maker, a->dictionary, "CP"), "Top");
+  const double length = gmath_hypot(to.x - from.x, to.y - from.y);
+  const double middle = length / 2 + along;
+  const double half = caption->width / 2 + 2;
+  if (!above && gmath_fabs(away) < CAPTION_SIZE / 2.0) {
+    if (middle - half > 0) {
+      op(out, from, "m\n");
+      op(out, moved(from, d, gmath_fmin(middle - half, length), 0), "l\n");
+    }
+    if (middle + half < length) {
+      op(out, moved(from, d, gmath_fmax(middle + half, 0), 0), "m\n");
+      op(out, to, "l\n");
+    }
+    add(out, "S\n");
+  } else {
+    op(out, from, "m\n");
+    op(out, to, "l\nS\n");
+  }
+  const Point center = {(from.x + to.x) / 2, (from.y + to.y) / 2};
+  const double rise = away +
+      (above ? CAPTION_SIZE * 0.25 + a->border_width / 2
+             : -CAPTION_SIZE * 0.35);
+  const Point origin = moved(center, r, along - caption->width / 2, rise);
+  double start[2] = {0, 0};
+  add(out, "q\n");
+  set_color(out, a->color.value, a->color.count, false);
+  add(out, "BT\n/Cap ");
+  num(out, CAPTION_SIZE);
+  add(out, "Tf\n");
+  num(out, r.x);
+  num(out, r.y);
+  num(out, -r.y);
+  num(out, r.x);
+  op(out, origin, "Tm\n");
+  show(out, &caption->codes, caption->text.data, caption->text.length, 0, 0,
+      start);
+  add(out, "ET\nQ\n");
+}
+
 /* A side of a cloudy border: semicircles from `from` to `to`, about `bump`
  * across, standing out to the left of the way taken, or to its right for
  * `turn` of -1. */
@@ -1379,7 +1477,8 @@ static const char * paint_closed(bool stroke, bool fill) {
 
 /* A shape: a square, a circle, a line, a polygon, a polyline or ink.  False
  * for one with nothing to draw. */
-static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a) {
+static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a,
+    const Caption * caption) {
   const double width = a->border_width;
   const bool closed = a->type == GPDF_ANNOT_SQUARE ||
       a->type == GPDF_ANNOT_CIRCLE || a->type == GPDF_ANNOT_POLYGON;
@@ -1531,8 +1630,12 @@ static bool shape(Maker * maker, Buffer * out, const GPDF_Annotation * a) {
       from = moved(from, d, 0, side * far);
       to = moved(to, d, 0, side * far);
     }
-    op(out, from, "m\n");
-    op(out, to, "l\nS\n");
+    if (caption->text.length) {
+      captioned(maker, out, a, caption, from, to);
+    } else {
+      op(out, from, "m\n");
+      op(out, to, "l\nS\n");
+    }
     ending(out, a->line_endings[0], to, from, width, fill);
     ending(out, a->line_endings[1], from, to, width, fill);
     return true;
@@ -1588,13 +1691,23 @@ static GPDFSCENE_Result make_markup(
   GPDFSCENE_Result result = GPDFSCENE_OK;
   GPDF_Ref form = {0, 0};
   bool drawn = w > 0 && h > 0;
-  if (drawn && (blended || opacity < 1)) {
-    add(&content, "/G gs\n");
-    add(&state, "<</ExtGState <</G <</ca ");
-    num(&state, opacity);
-    add(&state, "/CA ");
-    num(&state, opacity);
-    add(&state, blended ? "/BM /Multiply>>>>>>" : ">>>>>>");
+  Caption caption = {.text = {maker->allocator, NULL, 0, 0, false},
+      .codes = {.unit = 1}};
+  if (drawn) {
+    result = caption_load(maker, a, &caption);
+  }
+  const bool faded = blended || opacity < 1;
+  if (drawn && result == GPDFSCENE_OK && (faded || caption.text.length)) {
+    add(&state, "<<");
+    if (faded) {
+      add(&content, "/G gs\n");
+      add(&state, "/ExtGState <</G <</ca ");
+      num(&state, opacity);
+      add(&state, "/CA ");
+      num(&state, opacity);
+      add(&state, blended ? "/BM /Multiply>>>>" : ">>>>");
+    }
+    add(&state, ">>");
     GPDF_Parsed parsed = {0};
     result = state.bad
         ? GPDFSCENE_ERR_OOM
@@ -1602,12 +1715,32 @@ static GPDFSCENE_Result make_markup(
               maker->arena, state.data, state.length, NULL, &parsed));
     resources = parsed.object;
   }
+  if (result == GPDFSCENE_OK && caption.text.length) {
+    const GPDF_Object * fonts = NULL;
+    const GPDF_Object * keys[2];
+    const GPDF_Object * values[2];
+    size_t count = 0;
+    GPDF_Result built = one(maker, "Cap", caption.font, &fonts);
+    if (built == GPDF_OK) {
+      built = gpdf_object_new_name(maker->arena, "Font", 4, &keys[count]);
+      values[count++] = fonts;
+    }
+    if (built == GPDF_OK && faded) {
+      built = gpdf_object_new_name(maker->arena, "ExtGState", 9, &keys[count]);
+      values[count++] = gpdf_dictionary_find(resources, "ExtGState");
+    }
+    if (built == GPDF_OK) {
+      built = gpdf_object_new_dictionary(
+          maker->arena, keys, values, count, &resources);
+    }
+    result = from_pdf(built);
+  }
   if (drawn && result == GPDFSCENE_OK) {
     if (text) {
       drawn = a->quad_count >= 8;
       text_markup(&content, a);
     } else {
-      drawn = shape(maker, &content, a);
+      drawn = shape(maker, &content, a, &caption);
     }
   }
   if (drawn && result == GPDFSCENE_OK) {
@@ -1626,6 +1759,8 @@ static GPDFSCENE_Result make_markup(
   }
   maker->allocator->free_fn(maker->allocator->ctx, content.data);
   maker->allocator->free_fn(maker->allocator->ctx, state.data);
+  maker->allocator->free_fn(maker->allocator->ctx, caption.text.data);
+  maker->allocator->free_fn(maker->allocator->ctx, caption.codes.pairs);
   return result;
 }
 

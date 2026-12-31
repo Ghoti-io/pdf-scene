@@ -2826,6 +2826,45 @@ TEST(Appearances, LeaderLinesHoldTheLineOffItsPoints) {
   EXPECT_TRUE(has(above, "10.0000 41.0000 m\n40.0000 41.0000 l\nS\n"));
 }
 
+TEST(Appearances, ALinesCaptionIsSetInItOrAboveIt) {
+  /* A line to the right from 10 to 90, and "Hi" in 9 point Helvetica: 8.496
+   * wide, so the gap runs 6.248 to each side of the middle. */
+  const string line = "/Subtype /Line /Rect [0 0 100 40] /C [1 0 0] "
+                      "/Contents (Hi) /Cap true /L [10 20 90 20] ";
+  const string within = made_for(line);
+  EXPECT_TRUE(has(within, "10.0000 20.0000 m\n43.7520 20.0000 l\n"
+                          "56.2480 20.0000 m\n90.0000 20.0000 l\nS\n"))
+      << within;
+  EXPECT_TRUE(has(within, "1.0000 0.0000 0.0000 rg\nBT\n/Cap 9.0000 Tf\n"
+                          "1.0000 0.0000 0.0000 1.0000 45.7520 16.8500 Tm\n"
+                          "0.0000 0.0000 Td (Hi) Tj\nET\nQ\n"))
+      << within;
+  /* Above, the line is whole. */
+  const string top = made_for(line + "/CP /Top");
+  EXPECT_TRUE(has(top, "10.0000 20.0000 m\n90.0000 20.0000 l\nS\n")) << top;
+  EXPECT_TRUE(has(top, "45.7520 22.7500 Tm\n")) << top;
+  /* `CO` moves it along the line and away from it; far enough off, it leaves
+   * no gap. */
+  const string aside = made_for(line + "/CO [20 0]");
+  EXPECT_TRUE(has(aside, "63.7520 20.0000 l\n76.2480 20.0000 m\n")) << aside;
+  const string off = made_for(line + "/CO [0 12]");
+  EXPECT_TRUE(has(off, "10.0000 20.0000 m\n90.0000 20.0000 l\nS\n")) << off;
+  EXPECT_TRUE(has(off, "45.7520 28.8500 Tm\n")) << off;
+  /* The text runs as the line does, and `CO` is measured the same way. */
+  const string back = made_for(
+      "/Subtype /Line /Rect [0 0 100 40] /C [0] /Contents (Hi) /Cap true "
+      "/L [90 20 10 20] /CO [20 0]");
+  EXPECT_TRUE(has(back, " -1.0000 34.2480 23.1500 Tm\n")) << back;
+  EXPECT_TRUE(has(back, "90.0000 20.0000 m\n36.2480 20.0000 l\n")) << back;
+  /* No `Cap`, no caption. */
+  const string bare = made_for("/Subtype /Line /Rect [0 0 100 40] /C [0] "
+                               "/Contents (Hi) /L [10 20 90 20]");
+  EXPECT_FALSE(has(bare, "BT")) << bare;
+  EXPECT_FALSE(has(made_for("/Subtype /Line /Rect [0 0 100 40] /C [0] "
+                            "/Contents (Hi) /Cap false /L [10 20 90 20]"),
+      "BT"));
+}
+
 TEST(Appearances, ACloudyBorderIsBumpsStandingOutward) {
   /* Intensity 1 and a border of 2: bumps of 10, inset by half of that. */
   const string square = made_for("/Subtype /Square /Rect [0 0 52 32] /C [0] "

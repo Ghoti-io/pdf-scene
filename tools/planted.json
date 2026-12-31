@@ -3104,5 +3104,9 @@
   {"id": "link-not-a-kid", "file": "write/structure.c", "find": "i < annotation_count && result == GSHSCENE_OK; i++) {", "replace": "i < 0 * annotation_count && result == GSHSCENE_OK; i++) {", "tests": ["testWrite"]},
   {"id": "outline-no-previous", "file": "write/links.c", "find": "node->previous = level < depth ? open[level] : count;", "replace": "node->previous = count;", "tests": ["testWrite"]},
   {"id": "outline-counts-children-only", "file": "write/links.c", "find": "up = nodes[up].parent) {", "replace": "up = count) {", "tests": ["testWrite"]},
-  {"id": "outline-twice", "file": "write/links.c", "find": "document->outlined || !items", "replace": "!items", "tests": ["testWrite"]}
+  {"id": "outline-twice", "file": "write/links.c", "find": "document->outlined || !items", "replace": "!items", "tests": ["testWrite"]},
+  {"id": "caption-unasked", "file": "appearance/appearance.c", "find": "      !wanted) {", "replace": "      false) {", "tests": ["testRender"]},
+  {"id": "caption-no-gap", "file": "appearance/appearance.c", "find": "if (!above && gmath_fabs(away) < CAPTION_SIZE / 2.0) {", "replace": "if (false) {", "tests": ["testRender"]},
+  {"id": "caption-gap-when-off", "file": "appearance/appearance.c", "find": "if (!above && gmath_fabs(away) < CAPTION_SIZE / 2.0) {", "replace": "if (!above) {", "tests": ["testRender"]},
+  {"id": "caption-offset-unread", "file": "appearance/appearance.c", "find": "const double along = number_at(maker, offset, 0, 0);", "replace": "const double along = 0;", "tests": ["testRender"]}
 ]

@@ -515,7 +515,12 @@ them, not as the specification orders them.  Every line ending is drawn, six
 times as large as the line is thick, and leader lines and cloudy borders (`BE`)
 too.  A positive `LL` puts the line to the left of the way from its first point
 to its second: the specification says clockwise, and Poppler and MuPDF both
-draw it the other way.  A line's caption (`Cap`) is not drawn, and notes, free
+draw it the other way.  A line's caption (`Cap`) is its `Contents` in 9
+point Helvetica and the line's color, on one line, in a gap of the line or, for
+`CP` `Top`, above it; `CO` moves it, and the text and that offset run as the
+line does, so a line given leftward has its caption upside down, as Poppler and
+MuPDF draw it.  The specification states no size.  Rich
+text (`RC`) is not read for it, and notes, free
 text and stamps are left.
 
 ## Testing
