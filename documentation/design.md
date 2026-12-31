@@ -508,10 +508,11 @@ where the font states that encoding and in ASCII otherwise, unless the font
 gives that byte to another character.  What is left becomes `?` and is
 counted.  A push button that has no
 appearance is given its caption; one that has keeps it, since it may be an
-icon.  A composite font is written where it is `Identity-H` and has a map of
-what its codes stand for (`/ToUnicode`), and a character it has no code for
-becomes `?` as well.  Other composite fonts, signatures and widgets written
-inline are left and counted.
+icon.  A composite font is written where what its codes stand for is known
+(its `/ToUnicode`, or its CMap), with codes of one byte or two as that CMap
+has them, and a character it has no code for becomes `?` as well.  Longer
+codes are not looked for.  Text that runs downward, other composite fonts,
+signatures and widgets written inline are left and counted.
 
 With the `markup` option, highlights, underlines, squiggles, strike-outs,
 squares, circles, lines, polygons, polylines and ink that state no appearance

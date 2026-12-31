@@ -3046,6 +3046,60 @@ TEST(Appearances, ACompositeFontsCodesAreFoundByWhatTheyStandFor) {
   EXPECT_EQ(cells.find("<0003>"), cells.rfind("<0003>")) << cells;
 }
 
+TEST(Appearances, ACompositeFontsCodesMayBeOfOneByteOrTwo) {
+  /* A CMap of its own: ASCII in one byte, 0x8001 (U+0416) in two. */
+  const string encoding =
+      "begincmap 2 begincodespacerange <00> <7F> <8000> <FFFF> "
+      "endcodespacerange 2 begincidrange <00> <7F> 0 <8000> <80FF> 200 "
+      "endcidrange endcmap";
+  const string unicode =
+      "begincmap 2 begincodespacerange <00> <7F> <8000> <FFFF> "
+      "endcodespacerange 4 beginbfchar <41> <0041> <20> <0020> <3F> <003F> "
+      "<8001> <0416> endbfchar endcmap";
+  auto field = [&](const string & entries, const string & map) {
+    return file_with("", "",
+        {"<</Type /Annot /Subtype /Widget /T (a) " + entries + ">>",
+            "<</Length " + std::to_string(unicode.size()) + ">>\nstream\n" +
+                unicode + "\nendstream",
+            "<</Type /CMap /CMapName /Own /Length " +
+                std::to_string(map.size()) + ">>\nstream\n" + map +
+                "\nendstream"},
+        "/Annots [5 0 R]",
+        "/AcroForm <</Fields [5 0 R] /DR <</Font <</Helv <</Type /Font "
+        "/Subtype /Type0 /BaseFont /F /Encoding 7 0 R /ToUnicode 6 0 R "
+        "/DescendantFonts [<</Type /Font /Subtype /CIDFontType2 /BaseFont /F "
+        "/DW 500>>]>>>>>>>>");
+  };
+  /* "A", a space, Zhe and x, which has no code. */
+  Loaded l(field(TEXT + string("/Q 2 /V <FEFF0041002004160078>"), encoding));
+  const GPDFSCENE_Appearance_Report report = make(l);
+  EXPECT_EQ(report.made, 1u);
+  EXPECT_EQ(report.replaced, 1u);
+  const string made = appearance_of(l);
+  EXPECT_TRUE(has(made, "3.0000 2.7600 Td <412080013F> Tj")) << made;
+  /* Lines break at the text's own ends and at a one-byte space. */
+  Loaded lines(field("/FT /Tx /Ff 4096 /Rect [0 0 20 40] "
+                     "/DA (/Helv 8 Tf 0 g) "
+                     "/V <FEFF0416000A0041002004160416041604160416>",
+      encoding));
+  make(lines);
+  const string broken = appearance_of(lines);
+  EXPECT_TRUE(has(broken, "<8001> Tj")) << broken;
+  EXPECT_TRUE(has(broken, "<41> Tj")) << broken;
+  EXPECT_TRUE(has(broken, "<8001800180018001> Tj")) << broken;
+  Loaded comb(field(TEXT +
+          string("/Ff 16777216 /MaxLen 2 /V <FEFF041600410416>"),
+      encoding));
+  make(comb);
+  const string cells = appearance_of(comb);
+  EXPECT_TRUE(has(cells, "<8001> Tj")) << cells;
+  EXPECT_TRUE(has(cells, "<41> Tj")) << cells;
+  EXPECT_EQ(cells.find("<8001>"), cells.rfind("<8001>")) << cells;
+  /* Text that runs downward is left. */
+  Loaded down(field(TEXT + string("/V (A)"), "/WMode 1 def " + encoding));
+  EXPECT_EQ(make(down).skipped, 1u);
+}
+
 TEST(Appearances, AStandardFontStatedWithoutWidthsHasItsOwn) {
   /* "Go", centered at 8 points in 40. */
   const string field = "/FT /Tx /Q 1 /Rect [0 0 40 10] "

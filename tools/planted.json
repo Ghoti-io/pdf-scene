@@ -2592,33 +2592,6 @@
     ]
   },
   {
-    "id": "appearance-composite-comb-bytes",
-    "file": "appearance/appearance.c",
-    "find": "    for (at = 0; at < length && at / unit < field->max_length; at += unit) {",
-    "replace": "    for (at = 0; at < length && at < field->max_length; at += unit) {",
-    "tests": [
-      "testRender"
-    ]
-  },
-  {
-    "id": "appearance-composite-no-replacement",
-    "file": "appearance/appearance.c",
-    "find": ": byte_of(codes, '?', ascii);\n",
-    "replace": ": byte_of(codes, '?', ascii);\n        code = codes->unit == 2 ? -1 : code;\n",
-    "tests": [
-      "testRender"
-    ]
-  },
-  {
-    "id": "appearance-composite-line-end-unseen",
-    "file": "appearance/appearance.c",
-    "find": "      ? (uint8_t)at[0] == 0xFF && (uint8_t)at[1] == 0xFF",
-    "replace": "      ? (uint8_t)at[0] == 0xFF && (uint8_t)at[1] == 0x00",
-    "tests": [
-      "testRender"
-    ]
-  },
-  {
     "id": "standard-widths-unused",
     "file": "text/font.c",
     "find": "        standard_widths(doc, object, encoding, font);",
@@ -2765,8 +2738,8 @@
   {
     "id": "appearance-simple-own-codes-unused",
     "file": "appearance/appearance.c",
-    "find": "int32_t byte = code_of(codes, c);\n  int i;",
-    "replace": "int32_t byte = -1;\n  int i;",
+    "find": "  if (own) {\n    return own->code;",
+    "replace": "  if (0) {\n    return own->code;",
     "tests": [
       "testRender"
     ]
@@ -2776,15 +2749,6 @@
     "file": "appearance/appearance.c",
     "find": "byte >= 0 && !codes->said[byte] ? byte : -1;",
     "replace": "byte;",
-    "tests": [
-      "testRender"
-    ]
-  },
-  {
-    "id": "appearance-line-end-code-used",
-    "file": "appearance/appearance.c",
-    "find": "if (codes->unit == 1 && (i == '\\n' || i == '\\r')) {",
-    "replace": "if (0) {",
     "tests": [
       "testRender"
     ]
@@ -3111,5 +3075,13 @@
   {"id": "caption-offset-unread", "file": "appearance/appearance.c", "find": "const double along = number_at(maker, offset, 0, 0);", "replace": "const double along = 0;", "tests": ["testRender"]},
   {"id": "write-unit-unused", "file": "write/document.c", "find": "target.unit = writer->unit;", "replace": "target.unit = GSHSCENE_UNIT_POINT;", "tests": ["testWrite"]},
   {"id": "write-unit-link", "file": "write/document.c", "find": "  points.y *= scale;\n  points.width", "replace": "  points.width", "tests": ["testWrite"]},
-  {"id": "write-unit-outline", "file": "write/document.c", "find": "      points[i].y *= scale;\n", "replace": "", "tests": ["testWrite"]}
+  {"id": "write-unit-outline", "file": "write/document.c", "find": "      points[i].y *= scale;\n", "replace": "", "tests": ["testWrite"]},
+ {"id": "appearance-composite-comb-bytes", "file": "appearance/appearance.c", "find": "    for (size_t n = 0; at < length && n < field->max_length; n++) {", "replace": "    for (size_t n = 0; at < length && at < field->max_length; n++) {", "tests": ["testRender"]},
+ {"id": "appearance-composite-no-replacement", "file": "appearance/appearance.c", "find": "        pair = pair_of(codes, '?');\n", "replace": "", "tests": ["testRender"]},
+ {"id": "appearance-composite-line-end-unseen", "file": "appearance/appearance.c", "find": "(uint8_t)at[0] == 0xFF && (uint8_t)at[1] == 0xFF", "replace": "(uint8_t)at[0] == 0xFF && (uint8_t)at[1] == 0x00", "tests": ["testRender"]},
+ {"id": "appearance-line-end-code-used", "file": "appearance/appearance.c", "find": "if (!codes->composite && (i == '\\n' || i == '\\r')) {", "replace": "if (0) {", "tests": ["testRender"]},
+ {"id": "appearance-composite-one-byte-unread", "file": "appearance/appearance.c", "find": "length <= (codes->composite ? 2u : 1u)", "replace": "length <= 1u", "tests": ["testRender"]},
+ {"id": "appearance-composite-step-two", "file": "appearance/appearance.c", "find": "  return next - at;", "replace": "  return 2;", "tests": ["testRender"]},
+ {"id": "appearance-composite-space-length", "file": "appearance/appearance.c", "find": "  if (!space || space->length != step) {", "replace": "  if (!space || step != 2) {", "tests": ["testRender"]},
+ {"id": "appearance-composite-downward", "file": "appearance/appearance.c", "find": "(!codes.count || gpdfscene_font_vertical(font))", "replace": "(!codes.count)", "tests": ["testRender"]}
 ]
