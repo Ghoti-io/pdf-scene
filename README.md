@@ -12,7 +12,11 @@ gradients, meshes, images, patterns and masks PDF can state into PDF; the rest
 are refused, and reported, unless the caller gives a fallback that draws them
 as pictures. Given a tree of structure elements, and a list whose items say
 which they belong to, it writes a tagged PDF. Links and an outline (bookmarks)
-can be added to what it writes.
+can be added to what it writes, and a document can be written as PDF/A-2, 3 or
+4, or as PDF/UA-1 or 2.
+
+It also extracts a page's text, searches it and maps it to places on the page,
+and adds the glyph rules to PDF's PDF/A and PDF/UA checks.
 
 It is meant to turn PDF pages into pictures and text, and drawings into PDF
 pages. It is written in C17, works from C++, and is part of the
@@ -21,7 +25,7 @@ files is the job of [PDF](https://github.com/Ghoti-io/pdf).
 
 ## What's planned
 
-- The rest of what a page holds, and extracting its text.
+- The rest of what a page holds.
 
 The [design](documentation/design.md) has the details, and what is left out.
 
@@ -42,6 +46,14 @@ The library has not had its first release, so all of this can still change.
   [Shape Scene](https://github.com/Ghoti-io/shape-scene) display list and
   fills in a report of what it left out; `gpdfscene_report_complete()` says
   whether that was nothing. `gpdfscene_page_size()` gives the page's size.
+- A page's text, in [`text.h`](include/ghoti.io/pdf-scene/text.h):
+  `gpdfscene_extract_text()` gives each glyph with its characters and box,
+  `gpdfscene_text_layout()` puts them into words and lines, and
+  `gpdfscene_layout_find()` and `gpdfscene_layout_quads()` search them and give
+  the places to highlight.
+- Checking a document against PDF/A or PDF/UA, `gpdfscene_check()` in
+  [`check.h`](include/ghoti.io/pdf-scene/check.h): PDF's check with the font
+  and glyph rules added.
 - Writing display lists as PDF, in
   [`write.h`](include/ghoti.io/pdf-scene/write.h): `gpdfscene_writer_add_page()`
   builds a document a page at a time, and `gpdfscene_sink_create()` makes a
