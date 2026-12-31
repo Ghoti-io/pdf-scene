@@ -3435,5 +3435,8 @@
   {"id": "cell-refusal-title", "file": "write/pdfua.c", "find": "document->refusal = \"PDF/UA: the document has no title\";", "replace": "(void)0;", "tests": ["testWrite"]},
   {"id": "cell-refusal-save", "file": "write/document.c", "find": "writer->document.refusal = why;", "replace": "(void)0;", "tests": ["testWrite"]},
   {"id": "cell-glyph-required", "file": "write/document.c", "find": "else if (writer->document.require_glyphs &&\n", "replace": "else if (0 &&\n", "tests": ["testWrite"]},
-  {"id": "cell-glyph-missing", "file": "write/sink.c", "find": "      run->document->missing_glyph = true;\n", "replace": "      (void)0;\n", "tests": ["testWrite"]}
+  {"id": "cell-glyph-missing", "file": "write/sink.c", "find": "      run->document->missing_glyph = true;\n", "replace": "      (void)0;\n", "tests": ["testWrite"]},
+  {"id": "check-ua2-family", "file": "check/check.c", "find": "    return ACCESSIBLE_2;", "replace": "    return PART_2_AND_3;", "tests": ["testCheck"]},
+  {"id": "check-ua2-alt", "file": "check/check.c", "find": "(family_of(check->level) == ACCESSIBLE_2 &&", "replace": "(0 &&", "tests": ["testCheck"]},
+  {"id": "check-ua2-private", "file": "check/check.c", "find": "{\"8.4.3\", 1}},", "replace": "{NULL, 0}},", "tests": ["testCheck"]}
 ]

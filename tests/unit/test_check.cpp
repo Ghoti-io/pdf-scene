@@ -292,6 +292,10 @@ TEST(PdfaFonts, LevelAAsksForTheTextOfPrivateUse) {
   EXPECT_EQ(a(private_use("/Span <</ActualText (a)>> BDC " + show + " EMC")),
       Rules{});
   EXPECT_EQ(a(private_use(show, "/ActualText (a)")), Rules{});
+  /* PDF/UA-2 takes an Alt too; level A does not. */
+  EXPECT_EQ(a(private_use(show, "/Alt (a)")), fault);
+  EXPECT_EQ(broken(private_use(show, "/Alt (a)"), GPDF_CHECK_PDFUA_2), Rules{});
+  EXPECT_EQ(broken(private_use(show), GPDF_CHECK_PDFUA_2), Rules{"8.4.3-1"});
   EXPECT_EQ(
       a(private_use(show, "", "/Nums [0 [9 0 R]]", "/ActualText (a)")),
       Rules{});
@@ -312,6 +316,7 @@ TEST(PdfaFonts, EachStandardNumbersTheRulesItsOwnWay) {
   EXPECT_EQ(broken(bare, GPDF_CHECK_PDFA_1B), Rules{"6.3.4-1"});
   EXPECT_EQ(broken(bare, GPDF_CHECK_PDFA_3B), Rules{"6.2.11.4.1-1"});
   EXPECT_EQ(broken(bare, GPDF_CHECK_PDFA_4), Rules{"6.2.10.4.1-1"});
+  EXPECT_EQ(broken(bare, GPDF_CHECK_PDFUA_2), Rules{"8.4.5.5.1-1"});
 }
 
 TEST(PdfaFonts, PartOneAsksEverySubsetForItsCharSet) {

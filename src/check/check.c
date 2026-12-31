@@ -60,7 +60,14 @@ typedef struct {
 } Place;
 
 /* The standards that number their rules alike. */
-typedef enum { PART_1, PART_2_AND_3, PART_4, ACCESSIBLE, FAMILIES } Family;
+typedef enum {
+  PART_1,
+  PART_2_AND_3,
+  PART_4,
+  ACCESSIBLE,
+  ACCESSIBLE_2,
+  FAMILIES
+} Family;
 
 static Family family_of(GPDF_CheckLevel level) {
   switch (level) {
@@ -73,6 +80,8 @@ static Family family_of(GPDF_CheckLevel level) {
     return PART_4;
   case GPDF_CHECK_PDFUA_1:
     return ACCESSIBLE;
+  case GPDF_CHECK_PDFUA_2:
+    return ACCESSIBLE_2;
   default:
     return PART_2_AND_3;
   }
@@ -87,28 +96,29 @@ static bool wants_text(GPDF_CheckLevel level) {
 static void found(Check * check, Fault fault) {
   static const Place places[][FAMILIES] = {
       [UNEMBEDDED] = {{"6.3.4", 1}, {"6.2.11.4.1", 1}, {"6.2.10.4.1", 1},
-          {"7.21.4.1", 1}},
+          {"7.21.4.1", 1}, {"8.4.5.5.1", 1}},
       [MISSING_GLYPH] = {{"6.3.5", 1}, {"6.2.11.4.1", 2}, {"6.2.10.4.1", 2},
-          {"7.21.4.1", 2}},
+          {"7.21.4.1", 2}, {"8.4.5.5.1", 2}},
       [CHARSET] = {{"6.3.5", 2}, {"6.2.11.4.2", 1}, {NULL, 0},
-          {"7.21.4.2", 1}},
+          {"7.21.4.2", 1}, {NULL, 0}},
       [CIDSET] = {{"6.3.5", 3}, {"6.2.11.4.2", 2}, {NULL, 0},
-          {"7.21.4.2", 2}},
+          {"7.21.4.2", 2}, {NULL, 0}},
       [WIDTH] = {{"6.3.6", 1}, {"6.2.11.5", 1}, {"6.2.10.5", 1},
-          {"7.21.5", 1}},
+          {"7.21.5", 1}, {"8.4.5.6", 1}},
       [CMAP_UNUSABLE] = {{NULL, 0}, {"6.2.11.6", 1}, {"6.2.10.6", 1},
-          {"7.21.6", 1}},
+          {"7.21.6", 1}, {"8.4.5.7", 1}},
       [DIFFERENCES] = {{"6.3.7", 1}, {"6.2.11.6", 2}, {"6.2.10.6", 2},
-          {"7.21.6", 2}},
+          {"7.21.6", 2}, {"8.4.5.7", 2}},
       [SYMBOL_CMAP] = {{"6.3.7", 3}, {"6.2.11.6", 4}, {"6.2.10.6", 4},
-          {"7.21.6", 4}},
+          {"7.21.6", 4}, {"8.4.5.7", 4}},
       [UNMAPPED] = {{"6.3.8", 1}, {"6.2.11.7.2", 1}, {NULL, 0},
-          {"7.21.7", 1}},
+          {"7.21.7", 1}, {"8.4.5.8", 1}},
       [NOT_A_CHARACTER] = {{NULL, 0}, {"6.2.11.7.2", 2}, {"6.2.10.7", 1},
-          {"7.21.7", 2}},
-      [PRIVATE_USE] = {{NULL, 0}, {"6.2.11.7.3", 1}, {NULL, 0}, {NULL, 0}},
+          {"7.21.7", 2}, {"8.4.5.8", 2}},
+      [PRIVATE_USE] = {{NULL, 0}, {"6.2.11.7.3", 1}, {NULL, 0}, {NULL, 0},
+          {"8.4.3", 1}},
       [NOTDEF] = {{NULL, 0}, {"6.2.11.8", 1}, {"6.2.10.9", 1},
-          {"7.21.8", 1}},
+          {"7.21.8", 1}, {"8.4.5.9", 1}},
   };
   const Place * place = &places[fault][family_of(check->level)];
   const GPDF_Ref none = {0, 0};
@@ -297,7 +307,7 @@ static const GPDF_Object * numbered(
 }
 
 /* Whether the structure element the content is part of, or one above it, has
- * an ActualText. */
+ * an ActualText, or for PDF/UA-2 an Alt. */
 static bool element_replaced(Check * check, int32_t mcid, uint32_t stream) {
   const GPDF_Object * content = NULL;
   const GPDF_Object * element = NULL;
@@ -335,7 +345,10 @@ static bool element_replaced(Check * check, int32_t mcid, uint32_t stream) {
   }
   for (int depth = 0; element && depth < 64; depth++) {
     if (gpdf_object_type(get(check, element, "ActualText")) ==
-        GPDF_OBJECT_STRING) {
+            GPDF_OBJECT_STRING ||
+        (family_of(check->level) == ACCESSIBLE_2 &&
+            gpdf_object_type(get(check, element, "Alt")) ==
+                GPDF_OBJECT_STRING)) {
       return true;
     }
     element = gpdf_dictionary_find(element, "P") ? get(check, element, "P")

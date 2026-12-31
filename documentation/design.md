@@ -274,7 +274,7 @@ at every level, what this writes of the pages of the pdf.js test files. A sink
 takes no conformance: it writes one page stream into another's document.
 
 `gpdfscene_check()` checks a document against any level `gpdf_check()` knows,
-PDF/A-1 to PDF/A-4 and PDF/UA-1: its rules, and those that need the text of
+PDF/A-1 to PDF/A-4, PDF/UA-1 and PDF/UA-2: its rules, and those that need the text of
 the pages and the font programs — embedding, glyphs present, widths (a Type 3
 glyph's own included), CharSet and CIDSet, the `cmap` of a TrueType font and
 the names of its differences, `.notdef`, and where the level asks, what each
@@ -282,7 +282,7 @@ glyph says.  Each standard numbers these rules its own way.  As there, each was
 established by veraPDF's verdicts.  On the 1,157 files of its PDF/A-1a, 1b,
 2a, 3b, 4, 4e and 4f folders the two agree about these rules on all but two
 deliberately broken TrueType files; on its 1,008 level 2B and 2U files and its
-297 PDF/UA-1 files they agree on all.
+297 PDF/UA-1 and 138 PDF/UA-2 files they agree on all.
 
 ### PDF/UA
 
