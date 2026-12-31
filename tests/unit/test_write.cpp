@@ -3282,6 +3282,29 @@ TEST(Write, APdfaDocumentSaysSoAndSaysWhatItsColorsMean) {
   }
 }
 
+TEST(Write, APdfaPageKeepsWithinItsSizes) {
+  Scene s;
+  s.fill(s.box(0, 0, 1, 1), rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  GPDFSCENE_Write_Options options = {};
+  options.conformance = GPDFSCENE_CONFORMANCE_PDFA_2B;
+  options.unit = GSHSCENE_UNIT_POINT;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  const auto page = [&](double width, double height) {
+    return gpdfscene_writer_add_page(
+        writer, s.list, width, height, 0, nullptr);
+  };
+  EXPECT_EQ(page(3, 14400), GPDFSCENE_OK);
+  EXPECT_EQ(page(14400, 3), GPDFSCENE_OK);
+  EXPECT_EQ(page(2, 100), GPDFSCENE_ERR_LIMIT);
+  EXPECT_EQ(page(100, 2), GPDFSCENE_ERR_LIMIT);
+  EXPECT_EQ(page(14401, 100), GPDFSCENE_ERR_LIMIT);
+  EXPECT_EQ(page(100, 14401), GPDFSCENE_ERR_LIMIT);
+  gpdfscene_writer_destroy(writer);
+}
+
 TEST(Write, APdfaDocumentIsNotEncrypted) {
   Scene s;
   s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));

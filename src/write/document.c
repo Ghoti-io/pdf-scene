@@ -442,6 +442,14 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
       (flags & ~(uint32_t)GSHSCENE_RENDER_STRICT)) {
     return GPDFSCENE_ERR_INVALID;
   }
+  if (writer->document.conformance) {
+    /* PDF/A-2 holds a page's sides to 3 to 14400 units. */
+    const double scale = gpdfw_points_per_unit(writer->unit);
+    if (width * scale < 3 || width * scale > 14400 || height * scale < 3 ||
+        height * scale > 14400) {
+      return GPDFSCENE_ERR_LIMIT;
+    }
+  }
   GSHSCENE_Report * own = NULL;
   if (!report) {
     GSHSCENE_Result made =

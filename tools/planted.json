@@ -3352,5 +3352,7 @@
   {"id": "pdfa-unseen-embed", "file": "check/pdfa.c", "find": "  const bool shown = mode % 4 != 3;", "replace": "  const bool shown = true;", "tests": ["testCheck"]},
   {"id": "pdfa-charset-prefix", "file": "text/font.c", "find": "(i + 1 + wanted == length || set[i + 1 + wanted] == '/' ||", "replace": "(1 ||", "tests": ["testCheck"]},
   {"id": "pdfa-charset-subset", "file": "text/font.c", "find": "set[6] != '+') {", "replace": "set[0] == 0) {", "tests": ["testCheck"]},
-  {"id": "pdfa-notdef-name", "file": "text/font.c", "find": "strcmp(font->encoded[code->code], \".notdef\") == 0;", "replace": "false;", "tests": ["testCheck"]}
+  {"id": "pdfa-notdef-name", "file": "text/font.c", "find": "strcmp(font->encoded[code->code], \".notdef\") == 0;", "replace": "false;", "tests": ["testCheck"]},
+  {"id": "write-pdfa-page-small", "file": "write/document.c", "find": "width * scale < 3 ||", "replace": "width * scale < 1 ||", "tests": ["testWrite"]},
+  {"id": "write-pdfa-page-large", "file": "write/document.c", "find": "height * scale > 14400) {", "replace": "height * scale > 144000) {", "tests": ["testWrite"]}
 ]

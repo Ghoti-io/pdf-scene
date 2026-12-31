@@ -189,7 +189,8 @@ GPDFSCENE_API void gpdfscene_writer_destroy(GPDFSCENE_Writer * writer);
 /**
  * Add a page that draws a list.  Lengths are in the options' `unit`.
  *
- * On any result other than ::GPDFSCENE_OK no page is added.
+ * On any result other than ::GPDFSCENE_OK no page is added.  Under PDF/A a
+ * page with a side under 3 points or over 14400 is ::GPDFSCENE_ERR_LIMIT.
  *
  * @param writer The writer.
  * @param list A closed list.
