@@ -1145,8 +1145,8 @@
   {
     "id": "image-short-data-silent",
     "file": "image/image.c",
-    "find": "plane.short_of_rows || plane.length < plane.stride * plane.height;",
-    "replace": "plane.short_of_rows;",
+    "find": "plane.length < plane.stride * plane.height;",
+    "replace": "0;",
     "tests": [
       "testRender"
     ]
@@ -3083,5 +3083,185 @@
  {"id": "appearance-composite-one-byte-unread", "file": "appearance/appearance.c", "find": "length <= (codes->composite ? 2u : 1u)", "replace": "length <= 1u", "tests": ["testRender"]},
  {"id": "appearance-composite-step-two", "file": "appearance/appearance.c", "find": "  return next - at;", "replace": "  return 2;", "tests": ["testRender"]},
  {"id": "appearance-composite-space-length", "file": "appearance/appearance.c", "find": "  if (!space || space->length != step) {", "replace": "  if (!space || step != 2) {", "tests": ["testRender"]},
- {"id": "appearance-composite-downward", "file": "appearance/appearance.c", "find": "(!codes.count || gpdfscene_font_vertical(font))", "replace": "(!codes.count)", "tests": ["testRender"]}
+ {"id": "appearance-composite-downward", "file": "appearance/appearance.c", "find": "(!codes.count || gpdfscene_font_vertical(font))", "replace": "(!codes.count)", "tests": ["testRender"]},
+  {
+    "id": "jbig2-globals-dropped",
+    "file": "image/image.c",
+    "find": "globals.data, globals.length, &options",
+    "replace": "NULL, 0, &options",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jbig2-narrow-drawn",
+    "file": "image/image.c",
+    "find": "if (plane->bilevel.width < width) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jbig2-short-rows-black",
+    "file": "image/image.c",
+    "find": "fill_out(context, plane, whole, 0xFF)",
+    "replace": "fill_out(context, plane, whole, 0x00)",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jbig2-pixel-limit-unset",
+    "file": "image/image.c",
+    "find": "limits.max_decoded_pixels = context->most_pixels;\n  options.limits = &limits;\n  /* Black",
+    "replace": "options.limits = &limits;\n  /* Black",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-signed-not-offset",
+    "file": "image/jpx.c",
+    "find": "value += (int64_t)((channel->most >> 1) + 1);\n  }\n  if (value < 0)",
+    "replace": "value += 0;\n  }\n  if (value < 0)",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-deep-not-stretched",
+    "file": "image/jpx.c",
+    "find": "value[i] = raw ? (read < 255 ? (uint32_t)read : 255)",
+    "replace": "value[i] = raw || 1 ? (read < 255 ? (uint32_t)read : 255)",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-index-stretched",
+    "file": "image/image.c",
+    "find": "gpdfscene_space_indexed(space.space)) ||",
+    "replace": "0) ||",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-sycc-as-rgb",
+    "file": "image/jpx.c",
+    "find": "*luma = true;\n",
+    "replace": "*luma = false;\n",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-lab-stated-range-unread",
+    "file": "image/jpx.c",
+    "find": "if (spec->size >= 24) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-cmyk-unnamed",
+    "file": "image/jpx.c",
+    "find": "(spec->enumerated == GIMG_JP2K_CS_CMYK && n == 4)) {\n      out->space = gpdfscene_device_space(n);",
+    "replace": "(spec->enumerated == GIMG_JP2K_CS_CMYK && n == 4)) {\n      out->space = gpdfscene_device_space(1);",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-opacity-unasked",
+    "file": "image/jpx.c",
+    "find": "if (in_data && file->opacity_channel >= 0 &&",
+    "replace": "if (file->opacity_channel >= 0 &&",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-premultiplied-kept",
+    "file": "image/image.c",
+    "find": "mask.matted = jpx.premultiplied && mask.plane.data;",
+    "replace": "mask.matted = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-says-premultiplied-unread",
+    "file": "image/jpx.c",
+    "find": "out->premultiplied = in_data == 2 || file->opacity_premultiplied;",
+    "replace": "out->premultiplied = in_data == 2;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-mask-decode-read",
+    "file": "image/image.c",
+    "find": "if (jpx_data && !mask->stencil) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-stencil-stretched",
+    "file": "image/image.c",
+    "find": "jpx_load(context, object, 1, mask->stencil, 0, &jpx, &ok)",
+    "replace": "jpx_load(context, object, 1, false, 0, &jpx, &ok)",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-palette-applied-to-index",
+    "file": "image/jpx.c",
+    "find": "options.palette_indices = raw && wanted;",
+    "replace": "options.palette_indices = 0;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-transparent-color-unread",
+    "file": "image/image.c",
+    "find": "if (jpx.keyed && !mask.keyed && !mask.plane.data) {",
+    "replace": "if (0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-size-mismatch-silent",
+    "file": "image/image.c",
+    "find": "jpx->mismatched = width != jpx->width || height != jpx->height;",
+    "replace": "jpx->mismatched = false;",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-pixel-limit-unchecked",
+    "file": "image/jpx.c",
+    "find": "width * height > context->most_pixels) {",
+    "replace": "0) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "jpx-matte-unread",
+    "file": "image/image.c",
+    "find": "mask.matte[i] = number_or(one, decode[2 * i]);",
+    "replace": "mask.matte[i] = decode[2 * i];",
+    "tests": [
+      "testRender"
+    ]
+  }
 ]

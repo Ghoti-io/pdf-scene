@@ -8,9 +8,11 @@
  */
 
 #include "image.h"
+#include "jpx.h"
 
 #include <ghoti.io/image/ccitt.h>
 #include <ghoti.io/image/image.h>
+#include <ghoti.io/image/jbig2.h>
 #include <ghoti.io/pdf/filter.h>
 #include <ghoti.io/shape-scene/image.h>
 
@@ -31,7 +33,8 @@ typedef struct {
   GPDF_Decoded decoded;
   GIMG_Raster * raster;
   GIMG_CCITT_Bitmap fax;
-  uint8_t * white; /* A fax's rows, filled out. */
+  GIMG_JBIG2_Bitmap bilevel;
+  uint8_t * owned; /* Samples of this image's own making. */
   bool short_of_rows;
 } Plane;
 
@@ -88,8 +91,9 @@ static double number_or(const GPDF_Object * object, double otherwise) {
 static void plane_clear(const gpdfscene_ImageContext * context, Plane * plane) {
   gimg_raster_destroy(plane->raster);
   gimg_ccitt_bitmap_destroy(&plane->fax);
-  if (plane->white) {
-    context->allocator->free_fn(context->allocator->ctx, plane->white);
+  gimg_jbig2_bitmap_destroy(&plane->bilevel);
+  if (plane->owned) {
+    context->allocator->free_fn(context->allocator->ctx, plane->owned);
   }
   gpdf_decoded_clear(&plane->decoded, gpdf_doc_allocator(context->doc));
   memset(plane, 0, sizeof *plane);
@@ -166,6 +170,24 @@ static GPDFSCENE_Result jpeg_plane(
   return result == GIMG_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
 }
 
+/* Make `plane` `whole` bytes long, the rows its data does not reach being
+ * white. */
+static GPDFSCENE_Result fill_out(const gpdfscene_ImageContext * context,
+    Plane * plane, size_t whole, int white) {
+  plane->owned = context->allocator->malloc_fn(context->allocator->ctx, whole);
+  if (!plane->owned) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  memset(plane->owned, white, whole);
+  if (plane->length) {
+    memcpy(plane->owned, plane->data, plane->length);
+  }
+  plane->data = plane->owned;
+  plane->length = whole;
+  plane->short_of_rows = true;
+  return GPDFSCENE_OK;
+}
+
 /* The samples of `CCITTFaxDecode` data (7.4.6, Table 11), `width` by
  * `height`.  `*ok` is false for data that is not read. */
 static GPDFSCENE_Result fax_plane(const gpdfscene_ImageContext * context,
@@ -214,18 +236,69 @@ static GPDFSCENE_Result fax_plane(const gpdfscene_ImageContext * context,
   plane->length = plane->fax.size;
   whole = plane->stride * height;
   if (plane->length < whole) {
-    /* Rows the data does not reach are left white. */
-    plane->white = context->allocator->malloc_fn(context->allocator->ctx, whole);
-    if (!plane->white) {
-      return GPDFSCENE_ERR_OOM;
+    GPDFSCENE_Result result =
+        fill_out(context, plane, whole, options.black_is_1 ? 0x00 : 0xFF);
+    if (result != GPDFSCENE_OK) {
+      return result;
     }
-    memset(plane->white, options.black_is_1 ? 0x00 : 0xFF, whole);
-    if (plane->length) {
-      memcpy(plane->white, plane->data, plane->length);
+  }
+  *ok = true;
+  return GPDFSCENE_OK;
+}
+
+/* The page of `JBIG2Decode` data (7.4.7), `width` by `height`.  `*ok` is
+ * false for data that is not read. */
+static GPDFSCENE_Result jbig2_plane(const gpdfscene_ImageContext * context,
+    Plane * plane, uint32_t width, uint32_t height, bool * ok) {
+  GIMG_JBIG2_Options options = GIMG_JBIG2_OPTIONS_INIT;
+  GIMG_Limits limits;
+  const GPDF_Object * shared = NULL;
+  GPDF_Decoded globals;
+  GIMG_Result read;
+  size_t whole;
+
+  *ok = false;
+  memset(&globals, 0, sizeof globals);
+  if (plane->decoded.parameters) {
+    GPDFSCENE_Result result = entry(
+        context, plane->decoded.parameters, "JBIG2Globals", NULL, &shared);
+    if (result != GPDFSCENE_OK) {
+      return result;
     }
-    plane->data = plane->white;
-    plane->length = whole;
-    plane->short_of_rows = true;
+  }
+  if (gpdf_object_type(shared) == GPDF_OBJECT_STREAM) {
+    GPDF_Result decoded =
+        gpdf_doc_stream_decode(context->doc, shared, &globals);
+    if (decoded != GPDF_OK) {
+      return decoded == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+    }
+  }
+  gimg_limits_default(&limits);
+  limits.max_decoded_pixels = context->most_pixels;
+  options.limits = &limits;
+  /* Black comes out as 0, which is what the filter gives. */
+  read = gimg_jbig2_decode(plane->decoded.data, plane->decoded.length,
+      globals.data, globals.length, &options, NULL, NULL, &plane->bilevel);
+  gpdf_decoded_clear(&globals, gpdf_doc_allocator(context->doc));
+  if (read != GIMG_OK) {
+    return read == GIMG_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  /* A row narrower than the image would leave its right side unsaid. */
+  if (plane->bilevel.width < width) {
+    return GPDFSCENE_OK;
+  }
+  plane->width = width;
+  plane->height = height;
+  plane->bits = 1;
+  plane->stride = plane->bilevel.row_bytes;
+  plane->data = plane->bilevel.data;
+  plane->length = plane->bilevel.size;
+  whole = plane->stride * height;
+  if (plane->length < whole) {
+    GPDFSCENE_Result result = fill_out(context, plane, whole, 0xFF);
+    if (result != GPDFSCENE_OK) {
+      return result;
+    }
   }
   *ok = true;
   return GPDFSCENE_OK;
@@ -282,6 +355,15 @@ static GPDFSCENE_Result plane_load(const gpdfscene_ImageContext * context,
     plane->components = 1;
     return result;
   }
+  if (plane->decoded.stopped == GPDF_FILTER_JBIG2) {
+    if (components != 1 || bits != 1) {
+      return GPDFSCENE_OK;
+    }
+    result =
+        jbig2_plane(context, plane, (uint32_t)width, (uint32_t)height, ok);
+    plane->components = 1;
+    return result;
+  }
   if (plane->decoded.stopped != GPDF_FILTER_NONE ||
       (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16)) {
     return GPDFSCENE_OK;
@@ -295,6 +377,70 @@ static GPDFSCENE_Result plane_load(const gpdfscene_ImageContext * context,
   plane->length = plane->decoded.length;
   *ok = true;
   return GPDFSCENE_OK;
+}
+
+/* Whether a stream's last filter is `JPXDecode`, whose data says for itself
+ * what an image's entries say otherwise.  An inline image may not use it. */
+static GPDFSCENE_Result is_jpx(const gpdfscene_ImageContext * context,
+    const GPDF_Object * dictionary, bool * out) {
+  const GPDF_Object * filter = NULL;
+  GPDFSCENE_Result result =
+      entry(context, dictionary, "Filter", NULL, &filter);
+  *out = false;
+  if (result == GPDFSCENE_OK && gpdf_array_count(filter)) {
+    result = item(context, filter, gpdf_array_count(filter) - 1, &filter);
+  }
+  if (result == GPDFSCENE_OK) {
+    *out = is_name(filter, "JPXDecode");
+  }
+  return result;
+}
+
+/* Hand `samples` over to `plane`. */
+static void jpx_plane(Plane * plane, const gpdfscene_Jpx * jpx,
+    uint32_t components, uint8_t * samples) {
+  plane->width = jpx->width;
+  plane->height = jpx->height;
+  plane->components = components;
+  plane->bits = jpx->bits;
+  plane->stride = (size_t)jpx->width * components * (jpx->bits / 8);
+  plane->owned = samples;
+  plane->data = samples;
+  plane->length = plane->stride * jpx->height;
+}
+
+/* Read a `JPXDecode` image; see gpdfscene_jpx_load(). */
+static GPDFSCENE_Result jpx_load(const gpdfscene_ImageContext * context,
+    const GPDF_Object * object, uint32_t wanted, bool raw, int in_data,
+    gpdfscene_Jpx * jpx, bool * ok) {
+  GPDF_Decoded data;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  const GPDF_Object * value = NULL;
+  double width, height;
+  GPDF_Result read = gpdf_doc_stream_decode(context->doc, object, &data);
+
+  *ok = false;
+  memset(jpx, 0, sizeof *jpx);
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  if (data.stopped == GPDF_FILTER_JPX) {
+    result = gpdfscene_jpx_load(
+        context, data.data, data.length, wanted, raw, in_data, jpx, ok);
+  }
+  gpdf_decoded_clear(&data, gpdf_doc_allocator(context->doc));
+  if (result == GPDFSCENE_OK && *ok) {
+    /* `Width` and `Height` shall be the data's (7.4.9); the data's are
+     * drawn. */
+    result = entry(context, object, "Width", NULL, &value);
+    width = number_or(value, 0);
+    if (result == GPDFSCENE_OK) {
+      result = entry(context, object, "Height", NULL, &value);
+    }
+    height = number_or(value, 0);
+    jpx->mismatched = width != jpx->width || height != jpx->height;
+  }
+  return result;
 }
 
 /* One sample; 0 past the end of data that stops early. */
@@ -477,6 +623,7 @@ static GPDFSCENE_Result mask_load(const gpdfscene_ImageContext * context,
   GPDFSCENE_Result result = entry(context, dictionary, "SMask", NULL, &object);
   uint32_t bits = 0;
   bool ok = false;
+  bool jpx_data = false;
   uint32_t i;
 
   if (result == GPDFSCENE_OK &&
@@ -507,18 +654,39 @@ static GPDFSCENE_Result mask_load(const gpdfscene_ImageContext * context,
       gpdf_object_type(object) != GPDF_OBJECT_STREAM) {
     return result;
   }
-  result = entry(context, object, "BitsPerComponent", NULL, &value);
-  bits = mask->stencil ? 1 : (uint32_t)number_or(value, 0);
-  if (result == GPDFSCENE_OK) {
-    result = plane_load(
-        context, object, object, NULL, 0, 1, bits, &mask->plane, &ok);
+  result = is_jpx(context, object, &jpx_data);
+  if (result == GPDFSCENE_OK && jpx_data) {
+    gpdfscene_Jpx jpx;
+    result = jpx_load(context, object, 1, mask->stencil, 0, &jpx, &ok);
+    if (result == GPDFSCENE_OK && ok) {
+      jpx_plane(&mask->plane, &jpx, 1, jpx.samples);
+      jpx.samples = NULL;
+      out->damaged |= jpx.mismatched;
+      bits = mask->stencil ? 1 : jpx.bits;
+    }
+    gpdfscene_jpx_clear(context, &jpx);
+  }
+  else if (result == GPDFSCENE_OK) {
+    result = entry(context, object, "BitsPerComponent", NULL, &value);
+    bits = mask->stencil ? 1 : (uint32_t)number_or(value, 0);
+    if (result == GPDFSCENE_OK) {
+      result = plane_load(
+          context, object, object, NULL, 0, 1, bits, &mask->plane, &ok);
+    }
   }
   if (result != GPDFSCENE_OK || !ok) {
     out->damaged = true;
     plane_clear(context, &mask->plane);
     return result;
   }
-  result = decode_of(context, object, NULL, 1, bits, mask->decode);
+  if (jpx_data && !mask->stencil) {
+    /* `Decode` is ignored (7.4.9). */
+    mask->decode[0] = 0;
+    mask->decode[1] = 1;
+  }
+  else {
+    result = decode_of(context, object, NULL, 1, bits, mask->decode);
+  }
   if (result == GPDFSCENE_OK && !mask->stencil) {
     result = entry(context, object, "Matte", NULL, &value);
     if (result == GPDFSCENE_OK && gpdf_array_count(value) == components) {
@@ -659,6 +827,9 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
   Plane plane;
   Mask mask;
   Space space;
+  gpdfscene_Jpx jpx;
+  bool jpx_data = false;
+  int in_data = 0;
   double decode[2 * MOST_COMPONENTS];
   GIMG_Raster * raster = NULL;
   GPDFSCENE_Result result;
@@ -672,6 +843,13 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
   memset(&plane, 0, sizeof plane);
   memset(&mask, 0, sizeof mask);
   memset(&space, 0, sizeof space);
+  memset(&jpx, 0, sizeof jpx);
+  if (object) {
+    result = is_jpx(context, dictionary, &jpx_data);
+    if (result != GPDFSCENE_OK) {
+      return result;
+    }
+  }
   result = entry(context, dictionary, "ImageMask", "IM", &value);
   if (result != GPDFSCENE_OK) {
     return result;
@@ -686,25 +864,64 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
   bits = stencil ? 1 : (uint32_t)number_or(value, 0);
   if (result == GPDFSCENE_OK && !stencil) {
     result = space_of(context, object, dictionary, &space);
-    if (!space.space) {
+    /* JPEG 2000 data says its own colors where the image names none. */
+    if (!space.space && !jpx_data) {
       return result;
     }
-    components =
-        space.table ? 1 : (uint32_t)gpdfscene_space_components(space.space);
+    components = !space.space ? 0
+        : space.table ? 1
+                      : (uint32_t)gpdfscene_space_components(space.space);
   }
-  if (result == GPDFSCENE_OK) {
+  if (result == GPDFSCENE_OK && jpx_data) {
+    result = entry(context, dictionary, "SMaskInData", NULL, &value);
+    in_data = number_or(value, 0) == 1 ? 1 : number_or(value, 0) == 2 ? 2 : 0;
+    if (result == GPDFSCENE_OK) {
+      const bool raw = stencil ||
+          (space.space && gpdfscene_space_indexed(space.space)) ||
+          space.table;
+      result = jpx_load(context, object, components, raw,
+          stencil ? 0 : in_data, &jpx, &ok);
+    }
+    if (result == GPDFSCENE_OK && ok) {
+      jpx_plane(&plane, &jpx, jpx.components, jpx.samples);
+      jpx.samples = NULL;
+      components = jpx.components;
+      if (!space.space) {
+        space.space = jpx.space;
+      }
+    }
+  }
+  else if (result == GPDFSCENE_OK) {
     result = plane_load(context, object, dictionary, bytes, length, components,
         bits, &plane, &ok);
   }
   if (result != GPDFSCENE_OK || !ok) {
     plane_clear(context, &plane);
+    gpdfscene_jpx_clear(context, &jpx);
     return result;
   }
-  out->damaged =
-      plane.short_of_rows || plane.length < plane.stride * plane.height;
+  out->damaged = jpx.mismatched || plane.short_of_rows ||
+      plane.length < plane.stride * plane.height;
   out->stencil = stencil;
-  if (!stencil && object) {
+  if (jpx.opacity) {
+    /* The data's own soft mask stands in place of `SMask` and `Mask`. */
+    jpx_plane(&mask.plane, &jpx, 1, jpx.opacity);
+    jpx.opacity = NULL;
+    mask.decode[1] = 1;
+    out->soft = true;
+  }
+  else if (!stencil && object) {
     result = mask_load(context, dictionary, components, &mask, out);
+  }
+  /* What was blended with a background is taken back out of it: the color
+   * `Matte` names, or else samples of nothing. */
+  const GPDF_Object * matte = NULL;
+  if (result == GPDFSCENE_OK && jpx.premultiplied && mask.plane.data) {
+    result = entry(context, dictionary, "Matte", NULL, &matte);
+  }
+  if (jpx.keyed && !mask.keyed && !mask.plane.data) {
+    mask.keyed = true;
+    memcpy(mask.key, jpx.key, sizeof mask.key);
   }
   width = plane.width;
   height = plane.height;
@@ -732,6 +949,33 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
       }
     }
   }
+  else if (result == GPDFSCENE_OK && jpx_data) {
+    /* `Decode` is ignored (7.4.9). */
+    const bool named = gpdf_array_count(matte) == components;
+    uint32_t i;
+    mask.matted = jpx.premultiplied && mask.plane.data;
+    for (i = 0; i < components && result == GPDFSCENE_OK; i++) {
+      if (jpx.decoded) {
+        decode[2 * i] = jpx.decode[2 * i];
+        decode[2 * i + 1] = jpx.decode[2 * i + 1];
+      }
+      else {
+        gpdfscene_space_decode(space.space, i, plane.bits, &decode[2 * i],
+            &decode[2 * i + 1]);
+      }
+      if (mask.matted) {
+        const GPDF_Object * one = NULL;
+        if (named) {
+          result = item(context, matte, i, &one);
+        }
+        mask.matte[i] = number_or(one, decode[2 * i]);
+      }
+    }
+    if (result == GPDFSCENE_OK) {
+      result = paint_pixels(
+          context, &plane, &mask, &space, decode, raster, out, &ok);
+    }
+  }
   else if (result == GPDFSCENE_OK) {
     result = decode_of(context, dictionary, space.table ? NULL : space.space,
         components, plane.bits, decode);
@@ -752,6 +996,7 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
   }
   plane_clear(context, &plane);
   plane_clear(context, &mask.plane);
+  gpdfscene_jpx_clear(context, &jpx);
   if (result != GPDFSCENE_OK || !ok) {
     gimg_raster_destroy(raster);
     return result;

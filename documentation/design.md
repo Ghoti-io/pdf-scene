@@ -373,11 +373,27 @@ says and Ghostscript does not; 8.9.5.3 leaves it to the reader.  An XObject is
 read once for each intent and resource dictionary it is drawn with.
 
 An image of more than 2^26 pixels is not drawn, unless the caller raises
-`max_image_pixels`.  A JPEG is read by `image`.
+`max_image_pixels`.  JPEG, fax, JBIG2 and JPEG 2000 data are read by
+`image`.
 
-Not yet drawn, and reported: JBIG2 and JPEG 2000 images,
-fonts that are not embedded where no stand-in is
-given, composite ones among them, and the other predefined CMaps.
+A JBIG2 image takes the symbols it shares from `JBIG2Globals`.  A page shorter
+than the image leaves the rest white, which is reported; a narrower one is not
+drawn.
+
+A JPEG 2000 image says its own depth, and `BitsPerComponent` and `Decode` are
+ignored unless it is a stencil (7.4.9).  The image's `ColorSpace` stands in
+place of the data's.  Without one, the data's color specifications are tried
+in order: sRGB, gray, CMYK, sYCC, CIELab or an ICC profile; where none can be
+used, the number of channels names a device space.  Its opacity channel is the
+soft mask where `SMaskInData` asks, and what was blended with a background is
+taken back out of it, the background being `Matte` or else samples of zero.
+PDFium does not apply that opacity and MuPDF leaves the blend in.  A
+transparent color the file names cuts out as a color key does.  Where `Width`
+and `Height` are not the data's, the data's are drawn and it is reported.
+ROMM RGB and the e-sRGB spaces are passed over for the next specification.
+
+Not yet drawn, and reported: fonts that are not embedded where no stand-in is
+given, composite ones among them.
 
 ## Shadings
 

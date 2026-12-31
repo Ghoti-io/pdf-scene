@@ -38,3 +38,7 @@ perf_images_repeated.pdf	0	Image edges anti-aliased where theirs are snapped to 
 issue10572.pdf	0	Band edges of its shading fall apart by under a pixel; Poppler and Ghostscript agree with this library.
 issue20513.pdf	0	The file's output intent, which this library applies to DeviceCMYK and they do not, makes black gray.
 issue16316.pdf	0	Edges of a few glyphs, on a page 19 pixels high where they are most of the difference.
+jpx_smaskindata.pdf	0	Preblended color and opacity (SMaskInData 2): taken back out as ISO 32000-1 Table 89 says; PDFium ignores the opacity and MuPDF leaves the blend.
+jpx_subsampling.pdf	0	Inks mapped to red and green by their tint function, as ours draws; PDFium draws half the page and MuPDF another mapping.
+jp2k-resetprob.pdf	0	The page ends half way down a pixel: ours is weighed, theirs stretched to fill.
+red_stamp.pdf	0	The page ends part way across a pixel: ours is weighed, theirs stretched to fill.

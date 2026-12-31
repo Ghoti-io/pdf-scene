@@ -112,6 +112,10 @@ void gpdfscene_space_clamp(const gpdfscene_Space * space, double * values) {
   }
 }
 
+bool gpdfscene_space_indexed(const gpdfscene_Space * space) {
+  return space->kind == KIND_INDEXED;
+}
+
 void gpdfscene_space_decode(const gpdfscene_Space * space, size_t component,
     unsigned bits, double * low, double * high) {
   if (space->kind == KIND_INDEXED) {
@@ -320,28 +324,20 @@ static GPDFSCENE_Result calibrated(gpdfscene_Colors * colors, Kind kind,
   return result;
 }
 
-/* Read a profile's bytes.  `*out` is left NULL for one that cannot be used
- * with `components` components. */
-static GPDFSCENE_Result profile_of(gpdfscene_Colors * colors,
-    const GPDF_Object * stream, size_t components, gpdfscene_Space ** out) {
-  GPDF_Decoded data;
-  GPDF_Result read;
+/* A space over a profile's bytes.  `*out` is left NULL for one that cannot
+ * be used with `components` components. */
+GPDFSCENE_Result gpdfscene_colors_profile(gpdfscene_Colors * colors,
+    const void * bytes, size_t length, size_t components,
+    gpdfscene_Space ** out) {
   gpdfscene_Space * space;
   GCOL_Result parsed;
   uint32_t data_space;
 
-  if (gpdf_object_type(stream) != GPDF_OBJECT_STREAM) {
-    return GPDFSCENE_OK;
-  }
-  read = gpdf_doc_stream_decode(colors->doc, stream, &data);
-  if (read != GPDF_OK) {
-    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
-  }
+  *out = NULL;
   space = new_space(colors, KIND_PROFILE, components);
-  parsed = space ? gcol_icc_parse(colors->allocator, NULL, data.data,
-                       data.length, &space->profile)
+  parsed = space ? gcol_icc_parse(colors->allocator, NULL, bytes, length,
+                       &space->profile)
                  : GCOL_ERR_OOM;
-  gpdf_decoded_clear(&data, gpdf_doc_allocator(colors->doc));
   if (parsed != GCOL_OK) {
     free_space(colors, space);
     return parsed == GCOL_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
@@ -369,6 +365,47 @@ static GPDFSCENE_Result profile_of(gpdfscene_Colors * colors,
       gcol_icc_to_color_info(space->profile, &space->info) == GCOL_OK;
   *out = space;
   return GPDFSCENE_OK;
+}
+
+static GPDFSCENE_Result profile_of(gpdfscene_Colors * colors,
+    const GPDF_Object * stream, size_t components, gpdfscene_Space ** out) {
+  GPDF_Decoded data;
+  GPDF_Result read;
+  GPDFSCENE_Result result;
+
+  if (gpdf_object_type(stream) != GPDF_OBJECT_STREAM) {
+    return GPDFSCENE_OK;
+  }
+  read = gpdf_doc_stream_decode(colors->doc, stream, &data);
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  result = gpdfscene_colors_profile(
+      colors, data.data, data.length, components, out);
+  gpdf_decoded_clear(&data, gpdf_doc_allocator(colors->doc));
+  return result;
+}
+
+GPDFSCENE_Result gpdfscene_colors_lab(gpdfscene_Colors * colors,
+    const double * range, gpdfscene_Space ** out) {
+  gpdfscene_Space * space = new_space(colors, KIND_LAB, 3);
+  *out = space;
+  if (!space) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  /* D50, the default illuminant of T.801 M.11.7.4. */
+  space->white[0] = 0.9642;
+  space->white[1] = 1.0;
+  space->white[2] = 0.8249;
+  space->gamma[0] = space->gamma[1] = space->gamma[2] = 1;
+  space->matrix[0] = space->matrix[4] = space->matrix[8] = 1;
+  memcpy(space->range, range, 6 * sizeof *range);
+  return GPDFSCENE_OK;
+}
+
+void gpdfscene_colors_release(
+    gpdfscene_Colors * colors, gpdfscene_Space * space) {
+  free_space(colors, space);
 }
 
 static GPDFSCENE_Result read_space(gpdfscene_Colors * colors,

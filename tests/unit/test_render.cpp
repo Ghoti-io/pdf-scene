@@ -31,6 +31,8 @@
 #include <ghoti.io/pdf-scene/text.h>
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/color/icc.h>
+#include <ghoti.io/image/jbig2.h>
+#include <ghoti.io/image/jp2k.h>
 #include <ghoti.io/pdf/annotation.h>
 #include <ghoti.io/pdf/layer.h>
 #include <ghoti.io/pdf/page.h>
@@ -2507,6 +2509,389 @@ TEST(Images, FaxRowsTheDataDoesNotReachAreWhiteAndReported) {
   EXPECT_EQ(l.at(4, 2), BLACK);
   EXPECT_EQ(l.at(4, 7), "ffffffff");
   EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+}
+
+namespace {
+
+/** JBIG2 data for one bitmap; a 1 bit of `rows` is white, as PDF has it. */
+struct Bilevel {
+  std::string page;
+  std::string globals;
+};
+
+Bilevel jbig2(uint32_t width, uint32_t height, std::vector<unsigned char> rows,
+    uint32_t coding = GIMG_JBIG2_CODING_GENERIC) {
+  GIMG_JBIG2_Bitmap bitmap = {};
+  bitmap.data = rows.data();
+  bitmap.size = rows.size();
+  bitmap.row_bytes = (width + 7) / 8;
+  bitmap.width = width;
+  bitmap.height = height;
+  GIMG_JBIG2_Encode_Options options = GIMG_JBIG2_ENCODE_OPTIONS_INIT;
+  options.coding = coding;
+  /* Two pages alike, so that shapes are shared between them. */
+  const GIMG_JBIG2_Bitmap both[2] = {bitmap, bitmap};
+  GIMG_JBIG2_Encoded out = {};
+  Bilevel made;
+  EXPECT_EQ(gimg_jbig2_encode(both, 2, &options, nullptr, nullptr, &out),
+      GIMG_OK);
+  if (out.page_count == 2) {
+    made.page.assign(
+        reinterpret_cast<char *>(out.pages[0].data), out.pages[0].size);
+    if (out.globals.size) {
+      made.globals.assign(
+          reinterpret_cast<char *>(out.globals.data), out.globals.size);
+    }
+  }
+  gimg_jbig2_encoded_destroy(&out);
+  return made;
+}
+
+/** A JPEG 2000 codestream or JP2 file of planes of one size and depth. */
+std::string jpx(const std::vector<std::vector<int>> & planes, uint32_t width,
+    uint32_t height, unsigned depth = 8, bool boxed = true,
+    uint32_t alpha = 0, bool premultiplied = false, uint32_t color = 0,
+    bool is_signed = false) {
+  const size_t bytes = depth > 8 ? 2 : 1;
+  std::vector<std::vector<unsigned char>> data(planes.size());
+  std::vector<GIMG_JP2K_Component> components(planes.size());
+  for (size_t c = 0; c < planes.size(); c++) {
+    for (int value : planes[c]) {
+      const uint16_t word = static_cast<uint16_t>(value);
+      const unsigned char low = static_cast<unsigned char>(value);
+      if (bytes == 2) {
+        const unsigned char * at =
+            reinterpret_cast<const unsigned char *>(&word);
+        data[c].insert(data[c].end(), at, at + 2);
+      }
+      else {
+        data[c].push_back(low);
+      }
+    }
+    GIMG_JP2K_Component & out = components[c];
+    out = {};
+    out.data = data[c].data();
+    out.size = data[c].size();
+    out.row_bytes = width * bytes;
+    out.width = width;
+    out.height = height;
+    out.dx = out.dy = 1;
+    out.precision = static_cast<uint8_t>(depth);
+    out.is_signed = is_signed;
+    out.sample_bytes = static_cast<uint8_t>(bytes);
+  }
+  GIMG_JP2K_Image image = {};
+  image.x1 = width;
+  image.y1 = height;
+  image.component_count = static_cast<uint32_t>(components.size());
+  image.components = components.data();
+  GIMG_JP2K_Encode_Options options = GIMG_JP2K_ENCODE_OPTIONS_INIT;
+  options.format =
+      boxed ? GIMG_JP2K_FORMAT_JP2 : GIMG_JP2K_FORMAT_CODESTREAM;
+  options.alpha_component = alpha;
+  options.alpha_premultiplied = premultiplied;
+  options.color_space = color;
+  GIMG_JP2K_Encoded out = {};
+  EXPECT_EQ(
+      gimg_jp2k_encode(&image, &options, nullptr, nullptr, &out), GIMG_OK);
+  std::string made(reinterpret_cast<char *>(out.data), out.size);
+  gimg_jp2k_encoded_destroy(&out);
+  return made;
+}
+
+std::string be(uint64_t value, int bytes) {
+  std::string out;
+  for (int i = bytes - 1; i >= 0; i--) {
+    out += static_cast<char>(value >> (8 * i) & 0xFF);
+  }
+  return out;
+}
+
+std::string box(const std::string & type, const std::string & body) {
+  return be(body.size() + 8, 4) + type + body;
+}
+
+/**
+ * A file around a codestream of `count` 8-bit components: its color
+ * specification says `enumerated`, `parameters` follow it, and `more` are
+ * further boxes of the header, `layer` of the first compositing layer.
+ */
+std::string boxed(const std::string & codestream, uint32_t width,
+    uint32_t height, unsigned count, uint32_t enumerated,
+    const std::string & parameters = "", const std::string & more = "",
+    const std::string & layer = "") {
+  const std::string brand = layer.empty() ? "jp2 " : "jpx ";
+  std::string out = box("jP  ", "\r\n\x87\n");
+  out += box("ftyp",
+      brand + be(0, 4) + brand +
+          (layer.empty() ? "" : std::string("jp2 jpxb")));
+  out += box("jp2h",
+      box("ihdr",
+          be(height, 4) + be(width, 4) + be(count, 2) + be(7, 1) + be(7, 1) +
+              be(0, 2)) +
+          box("colr", be(1, 1) + be(0, 2) + be(enumerated, 4) + parameters) +
+          more);
+  if (!layer.empty()) {
+    out += box("jplh", layer);
+  }
+  return out + box("jp2c", codestream);
+}
+
+std::string jpx_page(const std::string & data, const std::string & entries = "",
+    uint32_t width = 2, uint32_t height = 1,
+    const std::vector<std::string> & more = {}) {
+  return image_page("/Width " + std::to_string(width) + " /Height " +
+          std::to_string(height) + " /Filter /JPXDecode " + entries,
+      data, "", more);
+}
+
+/** The pixels of the left and right halves of the page. */
+std::pair<std::string, std::string> halves(const std::string & page) {
+  Loaded l(page);
+  l.draw();
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_IMAGE), 0u);
+  return {l.at(4, 5), l.at(14, 5)};
+}
+
+int shade(const std::string & pixel, int which) {
+  return std::stoi(pixel.substr(2 * which, 2), nullptr, 16);
+}
+
+const std::string WHITE_PIXEL = "ffffffff";
+
+} // namespace
+
+TEST(Jbig2, APageIsDrawnWithBlackForZero) {
+  const Bilevel made = jbig2(8, 2, {0x00, 0xFF});
+  const std::string entries = "/Width 8 /Height 2 /BitsPerComponent 1 "
+                              "/ColorSpace /DeviceGray /Filter /JBIG2Decode";
+  Loaded l(image_page(entries, made.page));
+  l.draw();
+  EXPECT_EQ(l.at(4, 2), BLACK);
+  EXPECT_EQ(l.at(4, 7), WHITE_PIXEL);
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
+TEST(Jbig2, ShapesInTheGlobalsAreRead) {
+  /* Three shapes alike, each coded once. */
+  std::vector<unsigned char> rows;
+  for (unsigned char row : {0xFF, 0x81, 0x81, 0x81, 0x81, 0xFF}) {
+    rows.insert(rows.end(), {row, row, row, static_cast<unsigned char>(0xFF)});
+  }
+  const Bilevel made = jbig2(32, 6, rows, GIMG_JBIG2_CODING_SYMBOL);
+  const std::string entries =
+      "/Width 32 /Height 6 /BitsPerComponent 1 /ColorSpace /DeviceGray "
+      "/Filter /JBIG2Decode /DecodeParms <</JBIG2Globals 6 0 R>>";
+  Loaded l(image_page(
+      entries, made.page, "", {stream_of("", made.globals)}));
+  l.draw();
+  EXPECT_EQ(l.count(GPDFSCENE_SKIPPED_IMAGE), 0u);
+  /* Inside the first shape, and the white byte past the three. */
+  EXPECT_EQ(l.at(2, 5), BLACK);
+  EXPECT_EQ(l.at(17, 5), WHITE_PIXEL);
+  Loaded without(image_page(
+      entries.substr(0, entries.find(" /DecodeParms")), made.page));
+  without.draw();
+  EXPECT_FALSE(made.globals.empty());
+  EXPECT_EQ(without.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+}
+
+TEST(Jbig2, RowsThePageDoesNotReachAreWhiteAndANarrowOneIsNotDrawn) {
+  const Bilevel made = jbig2(8, 1, {0x00});
+  const std::string rest = " /BitsPerComponent 1 /ColorSpace /DeviceGray "
+                           "/Filter /JBIG2Decode";
+  Loaded tall(image_page("/Width 8 /Height 2" + rest, made.page));
+  tall.draw();
+  EXPECT_EQ(tall.at(4, 2), BLACK);
+  EXPECT_EQ(tall.at(4, 7), WHITE_PIXEL);
+  EXPECT_EQ(tall.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+  Loaded wide(image_page("/Width 16 /Height 1" + rest, made.page));
+  wide.draw();
+  EXPECT_EQ(wide.at(4, 2), NONE);
+  EXPECT_EQ(wide.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+  Loaded rubbish(image_page("/Width 8 /Height 1" + rest, "not jbig2"));
+  rubbish.draw();
+  EXPECT_EQ(rubbish.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+  Loaded limited(image_page("/Width 8 /Height 1" + rest, made.page));
+  limited.options.max_image_pixels = 7;
+  limited.draw();
+  EXPECT_EQ(limited.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+  /* The data's own page is past the limit, whatever the image says. */
+  Loaded larger(image_page("/Width 8 /Height 1" + rest,
+      jbig2(8, 2, {0x00, 0x00}).page));
+  larger.options.max_image_pixels = 8;
+  larger.draw();
+  EXPECT_EQ(larger.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+}
+
+TEST(Jbig2, AStencilIsPaintedInTheFillColor) {
+  const Bilevel made = jbig2(2, 1, {0x40});
+  Loaded l(image_page("/Width 2 /Height 1 /ImageMask true "
+                      "/Filter /JBIG2Decode",
+      made.page, "1 0 0 rg"));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), RED);
+  EXPECT_EQ(l.at(14, 5), NONE);
+}
+
+TEST(Jpx, TheDataSaysItsColorsAndDepth) {
+  const auto gray = halves(jpx_page(jpx({{0, 200}}, 2, 1)));
+  EXPECT_EQ(gray.first, BLACK);
+  EXPECT_EQ(gray.second, "c8c8c8ff");
+  const auto rgb = halves(jpx_page(jpx({{255, 0}, {0, 0}, {0, 255}}, 2, 1)));
+  EXPECT_EQ(rgb.first, RED);
+  EXPECT_EQ(rgb.second, BLUE);
+  /* A bare codestream, twelve bits deep: a quarter and the whole. */
+  const auto deep = halves(jpx_page(jpx({{1024, 4095}}, 2, 1, 12, false),
+      "/BitsPerComponent 8 /Decode [1 0]"));
+  EXPECT_EQ(deep.first, "404040ff");
+  EXPECT_EQ(deep.second, WHITE_PIXEL);
+  /* Signed samples are counted from their least. */
+  const auto below = halves(jpx_page(
+      jpx({{-128, 127}}, 2, 1, 8, false, 0, false, 0, true)));
+  EXPECT_EQ(below.first, BLACK);
+  EXPECT_EQ(below.second, WHITE_PIXEL);
+}
+
+TEST(Jpx, ThePdfsColorSpaceStandsInPlaceOfTheDatas) {
+  const auto reversed = halves(jpx_page(
+      jpx({{0, 255}}, 2, 1), "/ColorSpace [/Separation /A /DeviceGray "
+                             "<</FunctionType 2 /Domain [0 1] /N 1 /C0 [1] "
+                             "/C1 [0]>>]"));
+  EXPECT_EQ(reversed.first, WHITE_PIXEL);
+  EXPECT_EQ(reversed.second, BLACK);
+  /* An index takes the sample's own number, at any depth. */
+  const auto indexed = halves(jpx_page(jpx({{1, 0}}, 2, 1, 4, false),
+      "/ColorSpace [/Indexed /DeviceRGB 1 <0000ff ff0000>]"));
+  EXPECT_EQ(indexed.first, RED);
+  EXPECT_EQ(indexed.second, BLUE);
+  /* Too few channels for the space: nothing to draw. */
+  Loaded few(jpx_page(jpx({{0, 255}}, 2, 1), "/ColorSpace /DeviceRGB"));
+  few.draw();
+  EXPECT_EQ(few.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+}
+
+TEST(Jpx, SyccCmykAndLabAreTurnedIntoColors) {
+  const std::string stream =
+      jpx({{76, 29}, {85, 255}, {255, 107}}, 2, 1, 8, false);
+  const auto luma = halves(jpx_page(boxed(stream, 2, 1, 3, 18)));
+  EXPECT_NEAR(shade(luma.first, 0), 254, 2);
+  EXPECT_NEAR(shade(luma.first, 2), 0, 2);
+  EXPECT_NEAR(shade(luma.second, 2), 254, 2);
+  EXPECT_NEAR(shade(luma.second, 0), 0, 2);
+  const std::string inks =
+      jpx({{0, 0}, {0, 0}, {0, 0}, {0, 255}}, 2, 1, 8, false);
+  const auto cmyk = halves(jpx_page(boxed(inks, 2, 1, 4, 12)));
+  EXPECT_GT(shade(cmyk.first, 0), 240);
+  EXPECT_LT(shade(cmyk.second, 0), 64);
+  /* L* of 0 and 100, a* and b* of zero at their offsets. */
+  const std::string lab =
+      jpx({{0, 255}, {128, 128}, {96, 96}}, 2, 1, 8, false);
+  const auto plain = halves(jpx_page(boxed(lab, 2, 1, 3, 14)));
+  EXPECT_LT(shade(plain.first, 1), 3);
+  EXPECT_GT(shade(plain.second, 0), 250);
+  EXPECT_GT(shade(plain.second, 2), 250);
+  /* Ranges stated: the same samples now mean half the lightness. */
+  const std::string ranges = be(50, 4) + be(0, 4) + be(170, 4) + be(128, 4) +
+      be(200, 4) + be(96, 4) + be(0x00443530, 4);
+  const auto stated = halves(jpx_page(boxed(lab, 2, 1, 3, 14, ranges)));
+  EXPECT_NEAR(shade(stated.second, 1), 119, 3);
+}
+
+TEST(Jpx, ItsOpacityIsTheSoftMaskWhereTheImageAsks) {
+  const std::string data =
+      jpx({{255, 100}, {0, 0}, {0, 0}, {0, 128}}, 2, 1, 8, true, 4);
+  const auto ignored = halves(jpx_page(data));
+  EXPECT_EQ(ignored.first, RED);
+  Loaded used(jpx_page(data, "/SMaskInData 1"));
+  used.draw();
+  EXPECT_EQ(used.at(4, 5), NONE);
+  EXPECT_NEAR(alpha_at(used, 14, 5), 128, 1);
+  /* Premultiplied: 100 of 128 is taken back to the color behind it. */
+  Loaded blended(jpx_page(data, "/SMaskInData 2"));
+  blended.draw();
+  EXPECT_NEAR(alpha_at(blended, 14, 5), 128, 1);
+  EXPECT_NEAR(shade(blended.at(14, 5), 0), 199, 2);
+  /* The image names the background: 100 of 128 over white is 45 of 255. */
+  Loaded over(jpx_page(data, "/SMaskInData 2 /Matte [1 0 0]"));
+  over.draw();
+  EXPECT_NEAR(shade(over.at(14, 5), 0), 0, 0);
+  /* The file says so itself. */
+  Loaded said(jpx_page(
+      jpx({{255, 100}, {0, 0}, {0, 0}, {0, 128}}, 2, 1, 8, true, 4, true),
+      "/SMaskInData 1"));
+  said.draw();
+  EXPECT_NEAR(shade(said.at(14, 5), 0), 199, 2);
+}
+
+TEST(Jpx, AMaskMayBeOfJpeg2000) {
+  const std::string soft = stream_of(
+      "/Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray "
+      "/Decode [1 0] /Filter /JPXDecode",
+      jpx({{0, 255}}, 2, 1));
+  Loaded l(image_page(RGB2 + "/SMask 6 0 R", "ff0000 0000ff>", "", {soft}));
+  l.draw();
+  EXPECT_EQ(l.at(4, 5), NONE);
+  EXPECT_EQ(l.at(14, 5), BLUE);
+  /* An explicit mask of one bit. */
+  Loaded cut(image_page(RGB2 + "/Mask 6 0 R", "ff0000 0000ff>", "",
+      {stream_of("/Subtype /Image /Width 2 /Height 1 /ImageMask true "
+                 "/Decode [1 0] /Filter /JPXDecode",
+          jpx({{0, 1}}, 2, 1, 1, false))}));
+  cut.draw();
+  EXPECT_EQ(cut.at(4, 5), NONE);
+  EXPECT_EQ(cut.at(14, 5), BLUE);
+  /* A stencil of one bit, turned over by `Decode`. */
+  Loaded stencil(jpx_page(jpx({{0, 1}}, 2, 1, 1, false),
+      "/ImageMask true /Decode [1 0]"));
+  stencil.draw();
+  EXPECT_EQ(stencil.at(4, 5), NONE);
+  EXPECT_EQ(stencil.at(14, 5), BLACK);
+}
+
+TEST(Jpx, APaletteAndATransparentColorComeFromTheFile) {
+  /* Two entries of three columns: red, then blue. */
+  const std::string palette = box("pclr",
+      be(2, 2) + be(3, 1) + be(7, 1) + be(7, 1) + be(7, 1) + be(255, 1) +
+          be(0, 2) + be(0, 2) + be(255, 1));
+  const std::string mapping = box("cmap",
+      be(0, 2) + be(1, 1) + be(0, 1) + be(0, 2) + be(1, 1) + be(1, 1) +
+          be(0, 2) + be(1, 1) + be(2, 1));
+  const std::string stream = jpx({{1, 0}}, 2, 1, 8, false);
+  const std::string file =
+      boxed(stream, 2, 1, 1, 16, "", palette + mapping);
+  const auto applied = halves(jpx_page(file));
+  EXPECT_EQ(applied.first, BLUE);
+  EXPECT_EQ(applied.second, RED);
+  /* The PDF's own index takes the numbers the palette would replace. */
+  const auto own = halves(jpx_page(
+      file, "/ColorSpace [/Indexed /DeviceGray 1 <00 ff>]"));
+  EXPECT_EQ(own.first, WHITE_PIXEL);
+  EXPECT_EQ(own.second, BLACK);
+  /* A color the file calls transparent. */
+  const std::string key =
+      box("opct", be(2, 1) + be(3, 1) + be(0, 1) + be(0, 1) + be(255, 1));
+  const std::string colors =
+      jpx({{255, 0}, {0, 0}, {0, 255}}, 2, 1, 8, false);
+  const auto keyed =
+      halves(jpx_page(boxed(colors, 2, 1, 3, 16, "", "", key)));
+  EXPECT_EQ(keyed.first, RED);
+  EXPECT_EQ(keyed.second, NONE);
+}
+
+TEST(Jpx, ASizeThatIsNotTheDatasIsReportedAndTheLimitHolds) {
+  const std::string data = jpx({{0, 255}}, 2, 1);
+  Loaded other(jpx_page(data, "", 4, 4));
+  other.draw();
+  EXPECT_EQ(other.at(14, 5), WHITE_PIXEL);
+  EXPECT_EQ(other.count(GPDFSCENE_SKIPPED_DAMAGE), 1u);
+  Loaded limited(jpx_page(data));
+  limited.options.max_image_pixels = 1;
+  limited.draw();
+  EXPECT_EQ(limited.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
+  Loaded rubbish(jpx_page("not a picture"));
+  rubbish.draw();
+  EXPECT_EQ(rubbish.count(GPDFSCENE_SKIPPED_IMAGE), 1u);
 }
 
 TEST(Images, ColorTransformOverridesTheJpegsOwnMarkers) {
