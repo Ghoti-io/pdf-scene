@@ -1177,11 +1177,11 @@ string structure_of(const string & bytes) {
 }
 
 const GPDFSCENE_Element ELEMENTS[] = {
-    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
-    {"H1", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
-    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr", GPDFSCENE_SCOPE_NONE},
-    {"Figure", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
-    {"Span", 2, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE},
+    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
+    {"H1", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
+    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr", GPDFSCENE_SCOPE_NONE, 0, 0},
+    {"Figure", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
+    {"Span", 2, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
 };
 
 /** A tagged document of one page; `result` is what adding it returned. */
@@ -1656,13 +1656,13 @@ TEST(Write, AStructureThatIsNotOneIsRefused) {
   ASSERT_EQ(
       gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
   const std::vector<std::vector<GPDFSCENE_Element>> bad = {
-      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
-      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
-      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
-      {{"P", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
-      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr, GPDFSCENE_SCOPE_NONE}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr, GPDFSCENE_SCOPE_NONE}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80", GPDFSCENE_SCOPE_NONE}},
+      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
+      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
+      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
+      {{"P", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80", GPDFSCENE_SCOPE_NONE, 0, 0}},
   };
   for (const auto & elements : bad) {
     EXPECT_EQ(gpdfscene_writer_set_structure(
@@ -3422,6 +3422,60 @@ TEST(Write, AnAccessibleStructureIsOneAReaderCanFollow) {
       {"TBody", 0}, {"TR", 4}, {"TD", 5}, {"TD", 5}}));
 }
 
+/* A table: each row's cells as {rows covered, columns covered}. */
+using Row = std::vector<std::pair<uint32_t, uint32_t>>;
+
+bool fits(const std::vector<Row> & rows) {
+  GPDFSCENE_Write_Options options = {};
+  options.accessible = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  std::vector<GPDFSCENE_Element> elements(1);
+  elements[0].type = "Table";
+  elements[0].parent = NONE;
+  for (const Row & row : rows) {
+    GPDFSCENE_Element tr = {};
+    tr.type = "TR";
+    tr.parent = 0;
+    elements.push_back(tr);
+    const size_t at = elements.size() - 1;
+    for (const auto & span : row) {
+      GPDFSCENE_Element td = {};
+      td.type = "TD";
+      td.parent = at;
+      td.row_span = span.first;
+      td.column_span = span.second;
+      elements.push_back(td);
+    }
+  }
+  const GPDFSCENE_Result result = gpdfscene_writer_set_structure(
+      writer, elements.data(), elements.size(), "en");
+  gpdfscene_writer_destroy(writer);
+  return result == GPDFSCENE_OK;
+}
+
+TEST(Write, ATablesSpannedCellsFillItsRows) {
+  EXPECT_TRUE(fits({{{0, 2}}, {{0, 0}, {0, 0}}}));
+  EXPECT_TRUE(fits({{{2, 0}, {0, 0}}, {{0, 0}}}));
+  EXPECT_TRUE(fits({{{0, 0}, {2, 0}}, {{0, 0}}}));
+  EXPECT_TRUE(fits({{{2, 2}}, {}}));
+  EXPECT_TRUE(fits({{{1, 1000}}}));
+  EXPECT_FALSE(fits({{{1, 1000}, {0, 0}}}));
+  EXPECT_FALSE(fits({{{0, 2}}, {{0, 0}}}));
+  EXPECT_FALSE(fits({{{0, 0}}, {{0, 2}}}));
+  EXPECT_FALSE(fits({{{2, 0}, {0, 0}}}));
+  EXPECT_FALSE(fits({{{2, 0}, {0, 0}}, {{0, 0}, {0, 0}}}));
+  /* A cell in the middle from above, run into. */
+  EXPECT_FALSE(fits({{{0, 0}, {2, 0}, {0, 0}}, {{0, 2}}}));
+  EXPECT_TRUE(fits({{{0, 0}, {2, 0}, {0, 0}}, {{0, 0}, {0, 0}}}));
+  /* A column left empty before one still taken. */
+  EXPECT_FALSE(fits({{{0, 0}, {0, 0}, {2, 0}}, {{0, 0}}}));
+  EXPECT_FALSE(fits({{}}));
+  /* Over a cell from above, with the row's length right after all. */
+  EXPECT_FALSE(fits({{{0, 0}, {2, 0}, {0, 0}}, {{0, 2}, {0, 0}}}));
+}
+
 TEST(Write, AnAccessibleEntryHasWhatAReaderNeeds) {
   GPDFSCENE_Write_Options options = {};
   options.accessible = true;
@@ -3445,6 +3499,20 @@ TEST(Write, AnAccessibleEntryHasWhatAReaderNeeds) {
   e.type = "TH";
   e.scope = GPDFSCENE_SCOPE_COUNT;
   EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  e.scope = GPDFSCENE_SCOPE_NONE;
+  e.type = "P";
+  e.row_span = 2;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  e.row_span = 0;
+  e.column_span = 2;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  e.type = "TD";
+  e.column_span = GPDFSCENE_MOST_SPAN + 1;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  e.column_span = 0;
+  e.row_span = GPDFSCENE_MOST_SPAN + 1;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  e.row_span = 0;
   GPDFSCENE_Element table[3] = {{}, {}, {}};
   table[0].type = "Table";
   table[0].parent = NONE;
@@ -3567,6 +3635,7 @@ TEST(Write, AnAccessibleHeaderCellSaysWhatItHeads) {
     table[2].type = "TH";
     table[2].parent = 1;
     table[2].scope = scope;
+    table[2].column_span = scope == GPDFSCENE_SCOPE_BOTH ? 3 : 0;
     GPDFSCENE_Write_Options options = {};
     options.uncompressed = true;
     GPDFSCENE_Writer * writer = nullptr;
@@ -3582,6 +3651,8 @@ TEST(Write, AnAccessibleHeaderCellSaysWhatItHeads) {
         gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
     EXPECT_TRUE(has(out, "/O /Table"));
     EXPECT_TRUE(has(out, names[scope - 1]));
+    EXPECT_EQ(has(out, "/ColSpan 3"), scope == GPDFSCENE_SCOPE_BOTH);
+    EXPECT_FALSE(has(out, "/RowSpan"));
     gpdfscene_writer_destroy(writer);
   }
 }

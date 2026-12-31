@@ -286,8 +286,8 @@ the structure's types and where they are, heading levels, table rows and header
 scopes, alternate text, link descriptions, the title, the language, glyphs with
 no text, and encryption that shuts out readers' tools.  It adds what the caller
 need not think about: the identification, the request to show the title, the
-tab order and the notes' identifiers.  Spanned table cells cannot be said, so
-rows are all of one length.
+tab order and the notes' identifiers.  A table's cells, their spans counted,
+must fill its rows alike.
 
 Whether a paragraph was tagged as a paragraph, whether content tagged 0 is
 really decoration, and whether alternate text says what a picture shows are a

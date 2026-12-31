@@ -37,6 +37,8 @@ typedef struct {
   char * language;
   size_t parent;
   uint32_t scope;
+  uint32_t row_span;
+  uint32_t column_span;
 } Element;
 
 /* The marked content of one content stream: a page's, or a form's. */
@@ -193,7 +195,12 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
         !gpdfw_is_utf8(elements[i].actual_text) ||
         !gpdfw_is_utf8(elements[i].language) ||
         elements[i].scope >= GPDFSCENE_SCOPE_COUNT ||
-        (elements[i].scope && strcmp(elements[i].type, "TH"))) {
+        (elements[i].scope && strcmp(elements[i].type, "TH")) ||
+        elements[i].row_span > GPDFSCENE_MOST_SPAN ||
+        elements[i].column_span > GPDFSCENE_MOST_SPAN ||
+        ((elements[i].row_span || elements[i].column_span) &&
+            strcmp(elements[i].type, "TH") &&
+            strcmp(elements[i].type, "TD"))) {
       return GSHSCENE_ERR_INVALID;
     }
   }
@@ -217,6 +224,8 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
     Element * e = &s->elements[i];
     e->parent = elements[i].parent;
     e->scope = elements[i].scope;
+    e->row_span = elements[i].row_span;
+    e->column_span = elements[i].column_span;
     result = copy(a, elements[i].type, &e->type);
     if (result == GSHSCENE_OK) {
       result = copy(a, elements[i].alternate, &e->alternate);
@@ -483,6 +492,32 @@ static GSHSCENE_Result id_tree(
   return result;
 }
 
+/* What a table cell heads and covers (14.8.5.7). */
+static GSHSCENE_Result table_attributes(
+    Gpdfw_Document * document, const Element * e, const GPDF_Object ** out) {
+  static const char * const scopes[] = {"Row", "Column", "Both"};
+  const char * keys[4] = {"O"};
+  const GPDF_Object * values[4] = {0};
+  size_t used = 1;
+  GSHSCENE_Result result = gpdfw_name(document, "Table", &values[0]);
+  if (result == GSHSCENE_OK && e->scope) {
+    keys[used] = "Scope";
+    result = gpdfw_name(document, scopes[e->scope - 1], &values[used++]);
+  }
+  if (result == GSHSCENE_OK && e->row_span) {
+    keys[used] = "RowSpan";
+    result = integer(document, e->row_span, &values[used++]);
+  }
+  if (result == GSHSCENE_OK && e->column_span) {
+    keys[used] = "ColSpan";
+    result = integer(document, e->column_span, &values[used++]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, used, out);
+  }
+  return result;
+}
+
 /* One element's dictionary.  Its kids are its child elements in the caller's
  * order, which is the order of reading, and its own marked content, each
  * sequence before the first child painted after it. */
@@ -538,19 +573,9 @@ static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
       result = gpdfw_text_string(document, texts[i], &values[used++]);
     }
   }
-  if (result == GSHSCENE_OK && e->scope) {
-    static const char * const attribute_keys[2] = {"O", "Scope"};
-    static const char * const scopes[] = {"Row", "Column", "Both"};
-    const GPDF_Object * attribute[2] = {0};
-    result = gpdfw_name(document, "Table", &attribute[0]);
-    if (result == GSHSCENE_OK) {
-      result = gpdfw_name(document, scopes[e->scope - 1], &attribute[1]);
-    }
-    if (result == GSHSCENE_OK) {
-      keys[used] = "A";
-      result = gpdfw_dictionary(
-          document, attribute_keys, attribute, 2, &values[used++]);
-    }
+  if (result == GSHSCENE_OK && (e->scope || e->row_span || e->column_span)) {
+    keys[used] = "A";
+    result = table_attributes(document, e, &values[used++]);
   }
   if (result == GSHSCENE_OK && is_note(e)) {
     keys[used] = "ID";

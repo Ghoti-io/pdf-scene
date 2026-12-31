@@ -155,7 +155,8 @@ typedef struct GPDFSCENE_Write_Options {
    * is where its kind may not be (rows, cells, list and contents items);
    * headings that skip a level, or mix `H` with `H1`..`H6`; a `TH` without a
    * scope; a `Figure` or `Formula` without alternate or actual text; and
-   * table rows of unequal length.  gpdfscene_writer_add_link() refuses a link
+   * a table whose cells, spans counted, do not fill its rows alike: a gap, an
+   * overlap, a span past the last row, or more than 1000 columns.  gpdfscene_writer_add_link() refuses a link
    * without a description or not the content of a `Link` element, and
    * gpdfscene_writer_save() a document that is not tagged or has no title, a
    * glyph with no text, and encryption that withholds
@@ -235,6 +236,9 @@ typedef enum {
   GPDFSCENE_SCOPE_COUNT     ///< Number of values; not itself one.
 } GPDFSCENE_Scope;
 
+/** The most rows or columns a table cell covers. */
+#define GPDFSCENE_MOST_SPAN 1000
+
 /** A structure element of a tagged document (ISO 32000-1 14.8.4). */
 typedef struct GPDFSCENE_Element {
   /** The structure type: `Document`, `H1`, `P`, `Figure`, `Table` and so on;
@@ -247,6 +251,10 @@ typedef struct GPDFSCENE_Element {
   const char * language;    ///< `/Lang`, or NULL for the document's.
   /** Which cells a `TH` heads, a ::GPDFSCENE_Scope; none for other types. */
   uint32_t scope;
+  /** How many rows and columns a `TH` or `TD` covers, at most
+   * ::GPDFSCENE_MOST_SPAN; 0 is one, and other types take none. */
+  uint32_t row_span;
+  uint32_t column_span; ///< As `row_span`.
 } GPDFSCENE_Element;
 
 /** The parent of an element at the top of the tree. */
