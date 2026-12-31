@@ -3485,6 +3485,40 @@ TEST(Appearances, ACompositeFontsCodesMayBeOfOneByteOrTwo) {
   EXPECT_EQ(make(down).skipped, 1u);
 }
 
+TEST(Appearances, ACompositeFontsCodesMayBeOfFourBytes) {
+  /* UTF-32 as a CMap of its own: ASCII, Zhe, and one past the BMP. */
+  const string encoding =
+      "begincmap 1 begincodespacerange <00000000> <0010FFFF> "
+      "endcodespacerange 4 begincidrange <00000000> <0000007F> 0 "
+      "<00000416> <00000416> 200 <00000420> <00000420> 210 <0001D538> <0001D538> 300 endcidrange endcmap";
+  const string unicode =
+      "begincmap 1 begincodespacerange <00000000> <0010FFFF> "
+      "endcodespacerange 5 beginbfchar <00000041> <0041> <00000020> <0020> "
+      "<00000416> <0416> <00000420> <0420> <0001D538> <D835DD38> endbfchar endcmap";
+  const string file = file_with("", "",
+      {"<</Type /Annot /Subtype /Widget /T (a) /FT /Tx /Ff 4096 "
+       "/Rect [0 0 20 40] /DA (/Helv 8 Tf 0 g) "
+       "/V <FEFF00410020D835DD38042004160416>>>",
+          "<</Length " + std::to_string(unicode.size()) + ">>\nstream\n" +
+              unicode + "\nendstream",
+          "<</Type /CMap /CMapName /Own /Length " +
+              std::to_string(encoding.size()) + ">>\nstream\n" + encoding +
+              "\nendstream"},
+      "/Annots [5 0 R]",
+      "/AcroForm <</Fields [5 0 R] /DR <</Font <</Helv <</Type /Font "
+      "/Subtype /Type0 /BaseFont /F /Encoding 7 0 R /ToUnicode 6 0 R "
+      "/DescendantFonts [<</Type /Font /Subtype /CIDFontType2 /BaseFont /F "
+      "/DW 500>>]>>>>>>>>");
+  Loaded l(file);
+  const GPDFSCENE_Appearance_Report report = make(l);
+  EXPECT_EQ(report.made, 1u);
+  EXPECT_EQ(report.replaced, 0u);
+  const string made = appearance_of(l);
+  /* Broken at the four-byte space, not at U+0420, which ends in its byte. */
+  EXPECT_TRUE(has(made, "<00000041> Tj")) << made;
+  EXPECT_TRUE(has(made, "<0001D5380000042000000416")) << made;
+}
+
 TEST(Appearances, AStandardFontStatedWithoutWidthsHasItsOwn) {
   /* "Go", centered at 8 points in 40. */
   const string field = "/FT /Tx /Q 1 /Rect [0 0 40 10] "

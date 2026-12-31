@@ -288,15 +288,15 @@ static uint32_t utf8_next(const char * text, size_t * at) {
 }
 
 /* How a field's font takes text: a byte a character, or for a composite one
- * two, found through what the font says each code stands for. */
+ * one to four, found through what the font says each code stands for. */
 typedef struct {
   uint32_t character;
-  uint16_t code;
+  uint32_t code;
   uint8_t length; /* The code's, in bytes. */
 } Pair;
 
 typedef struct {
-  bool composite;  /* Codes are of one or two bytes, as its CMap says. */
+  bool composite;  /* Codes are of one to four bytes, as its CMap says. */
   Pair * pairs;    /* What the font says its codes stand for, by character. */
   size_t count;
   bool said[256];  /* Of a simple font: it says what the byte stands for. */
@@ -306,6 +306,10 @@ typedef struct {
  * given them. */
 enum { LINE_END = 0xFFFF };
 
+/* The most codes of three and four bytes that are asked what they stand for:
+ * more than any character collection has characters. */
+enum { MOST_LONG_CODES = 1 << 17 };
+
 static int by_character(const void * a, const void * b) {
   const Pair * x = a;
   const Pair * y = b;
@@ -313,7 +317,7 @@ static int by_character(const void * a, const void * b) {
     return x->character < y->character ? -1 : 1;
   }
   return x->length != y->length ? (int)x->length - (int)y->length
-                                : (int)x->code - (int)y->code;
+      : (x->code > y->code) - (x->code < y->code);
 }
 
 /* The shortest, then lowest, code of `character`, or NULL. */
@@ -332,55 +336,88 @@ static const Pair * pair_of(const Codes * codes, uint32_t character) {
       : NULL;
 }
 
+/* Keep what the code of `length` bytes stands for, if it is one character. */
+static GPDFSCENE_Result code_load(Maker * maker, const gpdfscene_Font * font,
+    Codes * codes, uint32_t value, unsigned length, size_t * room) {
+  uint8_t bytes[4] = {0, 0, 0, 0};
+  uint32_t said[GPDFSCENE_MOST_CHARACTERS];
+  GPDFSCENE_Text_Source source;
+  gpdfscene_Code code;
+  size_t at = 0;
+  for (unsigned i = 0; i < length; i++) {
+    bytes[i] = (uint8_t)(value >> 8 * (length - 1 - i));
+  }
+  const struct gpdfscene_Cmap * cmap =
+      codes->composite ? gpdfscene_font_cmap(font) : NULL;
+  /* Bytes outside every space are passed over, not a code. */
+  if (cmap && !gpdfscene_cmap_in_space(cmap, bytes, length)) {
+    return GPDFSCENE_OK;
+  }
+  /* Two are offered, so that a two-byte code is not read as one. */
+  const size_t offered = !codes->composite ? 1 : length < 2 ? 2 : length;
+  if (!gpdfscene_font_next(font, bytes, offered, &at, &code)) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  if (at != length ||
+      gpdfscene_font_characters(font, &code, said, &source) != 1) {
+    return GPDFSCENE_OK;
+  }
+  if (codes->count == *room) {
+    *room = *room ? 2 * *room : 256;
+    Pair * grown = maker->allocator->realloc_fn(
+        maker->allocator->ctx, codes->pairs, *room * sizeof *grown);
+    if (!grown) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    codes->pairs = grown;
+  }
+  if (!codes->composite) {
+    codes->said[value] = true;
+  }
+  codes->pairs[codes->count++] = (Pair){said[0], value, (uint8_t)length};
+  return GPDFSCENE_OK;
+}
+
 /* Read what every code of a font stands for: of a composite one, those of one
- * byte and of two.  Longer ones are not looked for. */
+ * byte and of two, and the longer ones its CMap lists. */
 static GPDFSCENE_Result codes_load(
     Maker * maker, const gpdfscene_Font * font, Codes * codes) {
+  GPDFSCENE_Result result = GPDFSCENE_OK;
   size_t room = 0;
   for (unsigned length = 1; length <= (codes->composite ? 2u : 1u); length++) {
     /* 0xFF alone and 0xFFFF are left out, for the mark that ends a line. */
     const uint32_t end =
         !codes->composite ? 256 : length == 1 ? 0xFF : LINE_END;
-    for (uint32_t i = 0; i < end; i++) {
-      const uint8_t bytes[2] = {
-          (uint8_t)(length == 2 ? i >> 8 : i), (uint8_t)(length == 2 ? i : 0)};
-      uint32_t said[GPDFSCENE_MOST_CHARACTERS];
-      GPDFSCENE_Text_Source source;
-      gpdfscene_Code code;
-      size_t at = 0;
+    for (uint32_t i = 0; i < end && result == GPDFSCENE_OK; i++) {
       /* The bytes that end a line are not for characters. */
       if (!codes->composite && (i == '\n' || i == '\r')) {
         continue;
       }
-      /* Two are offered, so that a two-byte code is not read as one. */
-      if (!gpdfscene_font_next(
-              font, bytes, codes->composite ? 2 : 1, &at, &code)) {
-        return GPDFSCENE_ERR_OOM;
-      }
-      if (at != length ||
-          gpdfscene_font_characters(font, &code, said, &source) != 1) {
-        continue;
-      }
-      if (codes->count == room) {
-        room = room ? 2 * room : 256;
-        Pair * grown = maker->allocator->realloc_fn(
-            maker->allocator->ctx, codes->pairs, room * sizeof *grown);
-        if (!grown) {
-          return GPDFSCENE_ERR_OOM;
-        }
-        codes->pairs = grown;
-      }
-      if (!codes->composite) {
-        codes->said[i] = true;
-      }
-      codes->pairs[codes->count++] =
-          (Pair){said[0], (uint16_t)i, (uint8_t)length};
+      result = code_load(maker, font, codes, i, length, &room);
     }
   }
-  if (codes->count) {
+  const struct gpdfscene_Cmap * cmap =
+      codes->composite ? gpdfscene_font_cmap(font) : NULL;
+  uint32_t low = 0, high = 0, asked = 0;
+  unsigned width = 0;
+  for (size_t r = 0; cmap && result == GPDFSCENE_OK &&
+       asked < MOST_LONG_CODES &&
+       gpdfscene_cmap_range(cmap, r, &low, &high, &width);
+       r++) {
+    for (uint32_t i = low; width > 2 && result == GPDFSCENE_OK &&
+         asked < MOST_LONG_CODES;
+         i++) {
+      asked++;
+      result = code_load(maker, font, codes, i, width, &room);
+      if (i == high) {
+        break;
+      }
+    }
+  }
+  if (result == GPDFSCENE_OK && codes->count) {
     qsort(codes->pairs, codes->count, sizeof *codes->pairs, by_character);
   }
-  return GPDFSCENE_OK;
+  return result;
 }
 
 /* The byte of a simple font for `c`: the one the font gives it, else the one
@@ -431,9 +468,10 @@ static void encode(Maker * maker, const char * text, bool ascii,
         pair = pair_of(codes, '?');
       }
       if (pair) {
-        const uint8_t bytes[2] = {
-            (uint8_t)(pair->length == 2 ? pair->code >> 8 : pair->code),
-            (uint8_t)pair->code};
+        uint8_t bytes[4] = {0, 0, 0, 0};
+        for (unsigned i = 0; i < pair->length; i++) {
+          bytes[i] = (uint8_t)(pair->code >> 8 * (pair->length - 1 - i));
+        }
         add_bytes(out, bytes, pair->length);
       }
       continue;
@@ -519,9 +557,11 @@ static bool is_space(const Codes * codes, const char * at, size_t step) {
   if (!space || space->length != step) {
     return false;
   }
-  return step == 1
-      ? (uint8_t)at[0] == space->code
-      : ((uint8_t)at[0] << 8 | (uint8_t)at[1]) == space->code;
+  uint32_t code = 0;
+  for (size_t i = 0; i < step; i++) {
+    code = code << 8 | (uint8_t)at[i];
+  }
+  return code == space->code;
 }
 
 /* One line of `text` from `*at`, no wider than `room` thousandths where `wrap`,

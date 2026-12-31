@@ -733,6 +733,33 @@ uint32_t gpdfscene_cmap_next(const gpdfscene_Cmap * cmap,
   return cmap->identity ? code : 0;
 }
 
+bool gpdfscene_cmap_in_space(
+    const gpdfscene_Cmap * cmap, const uint8_t * bytes, unsigned length) {
+  for (size_t s = 0; s < cmap->space_count; s++) {
+    const Space * space_ = &cmap->spaces[s];
+    unsigned i = 0;
+    while (i < length && space_->width == length &&
+        bytes[i] >= space_->low[i] && bytes[i] <= space_->high[i]) {
+      i++;
+    }
+    if (i == length) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool gpdfscene_cmap_range(const gpdfscene_Cmap * cmap, size_t index,
+    uint32_t * low, uint32_t * high, unsigned * width) {
+  if (index >= cmap->count) {
+    return false;
+  }
+  *low = cmap->ranges[index].low;
+  *high = cmap->ranges[index].high;
+  *width = cmap->ranges[index].width;
+  return true;
+}
+
 bool gpdfscene_cmap_vertical(const gpdfscene_Cmap * cmap) {
   return cmap->vertical;
 }

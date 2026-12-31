@@ -3385,5 +3385,9 @@
   {"id": "ua-tabs", "file": "write/links.c", "find": "result = gpdfw_name(document, \"S\", &order);", "replace": "result = gpdfw_name(document, \"R\", &order);", "tests": ["testWrite"]},
   {"id": "ua-permission", "file": "write/document.c", "find": "(options->encrypt->permissions & GPDF_PERMIT_ACCESSIBILITY))) {", "replace": "(options->encrypt->permissions & (GPDF_PERMIT_ACCESSIBILITY | GPDF_PERMIT_PRINT)))) {", "tests": ["testWrite"]},
   {"id": "ua-glyph-text", "file": "write/document.c", "find": "if ((accessible || conformance ==", "replace": "if ((conformance ==", "tests": ["testWrite"]},
-  {"id": "ua-notdef", "file": "write/sink.c", "find": "|| run->document->accessible)", "replace": ")", "tests": ["testWrite"]}
+  {"id": "ua-notdef", "file": "write/sink.c", "find": "|| run->document->accessible)", "replace": ")", "tests": ["testWrite"]},
+  {"id": "field-space", "file": "appearance/appearance.c", "find": "if (cmap && !gpdfscene_cmap_in_space(cmap, bytes, length)) {", "replace": "if (0) {", "tests": ["testRender"]},
+  {"id": "field-long", "file": "appearance/appearance.c", "find": "for (uint32_t i = low; width > 2 &&", "replace": "for (uint32_t i = low; width > 4 &&", "tests": ["testRender"]},
+  {"id": "field-long-bytes", "file": "appearance/appearance.c", "find": "bytes[i] = (uint8_t)(pair->code >> 8 * (pair->length - 1 - i));", "replace": "bytes[i] = (uint8_t)(pair->code >> 8 * (i & 1));", "tests": ["testRender"]},
+  {"id": "field-long-space", "file": "appearance/appearance.c", "find": "code = code << 8 | (uint8_t)at[i];", "replace": "code = (uint8_t)at[i];", "tests": ["testRender"]}
 ]

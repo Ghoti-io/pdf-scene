@@ -74,6 +74,20 @@ GPDFSCENE_Result gpdfscene_cmap_named(const GPDF_Allocator * allocator,
 uint32_t gpdfscene_cmap_next(const gpdfscene_Cmap * cmap,
     const uint8_t * bytes, size_t length, size_t * at, unsigned * width);
 
+/** Whether these `length` bytes, 1 to 4, are a code of one of the CMap's
+ * spaces. */
+bool gpdfscene_cmap_in_space(
+    const gpdfscene_Cmap * cmap, const uint8_t * bytes, unsigned length);
+
+/**
+ * The codes the CMap gives CIDs, as ranges that do not overlap, in the order
+ * of their widths and codes.
+ *
+ * @return False past the last range.
+ */
+bool gpdfscene_cmap_range(const gpdfscene_Cmap * cmap, size_t index,
+    uint32_t * low, uint32_t * high, unsigned * width);
+
 /** Whether the CMap writes downwards. */
 bool gpdfscene_cmap_vertical(const gpdfscene_Cmap * cmap);
 

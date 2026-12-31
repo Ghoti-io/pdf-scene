@@ -1127,6 +1127,11 @@ const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font) {
   return font->face;
 }
 
+const struct gpdfscene_Cmap * gpdfscene_font_cmap(
+    const gpdfscene_Font * font) {
+  return font->cmap;
+}
+
 bool gpdfscene_font_vertical(const gpdfscene_Font * font) {
   return font->cmap && gpdfscene_cmap_vertical(font->cmap);
 }

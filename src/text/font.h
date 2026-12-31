@@ -74,6 +74,11 @@ const GSHSCENE_Resource * gpdfscene_font_face(const gpdfscene_Font * font);
 /** Whether the font writes downwards. */
 bool gpdfscene_font_vertical(const gpdfscene_Font * font);
 
+/** A composite font's CMap; NULL for a simple font or one that was not
+ * read. */
+const struct gpdfscene_Cmap * gpdfscene_font_cmap(
+    const gpdfscene_Font * font);
+
 /** Take the code at `*at` of `bytes`, moving past it.  False where an
  * allocation failed and the glyph may not be the one to draw; the rest of
  * `out` is filled either way. */
