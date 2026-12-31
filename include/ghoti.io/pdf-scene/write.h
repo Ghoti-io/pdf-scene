@@ -101,17 +101,26 @@ typedef bool (*GPDFSCENE_Fallback)(void * context,
 /**
  * What a written document conforms to.
  *
- * Under PDF/A-2 (ISO 19005-2) the file carries the identification in its XMP
+ * Under PDF/A (ISO 19005) the file carries the identification in its XMP
  * metadata and an sRGB output intent, and images are not smoothed.
  * gpdfscene_writer_save() refuses, with ::GPDFSCENE_ERR_UNSUPPORTED, a save
- * that encrypts, and under level U a glyph with no text to map it to.  Level B
- * asks that the file look the same anywhere; level U also that its text be
- * recoverable.
+ * that encrypts, and under levels U and A a glyph with no text to map it to.
+ * Level B asks that the file look the same anywhere; level U also that its text
+ * be recoverable; level A also that it be tagged, so a save without a structure
+ * and a language is refused, as is text in the Unicode private use areas.  Part
+ * 3 is part 2 with attachments allowed.  Part 4 is written as PDF 2.0, which
+ * has no information dictionary: what gpdf_doc_set_metadata() put there is left
+ * in the XMP metadata only.
  */
 typedef enum {
   GPDFSCENE_CONFORMANCE_NONE = 0, ///< Nothing is claimed.
   GPDFSCENE_CONFORMANCE_PDFA_2B,  ///< PDF/A-2b.
   GPDFSCENE_CONFORMANCE_PDFA_2U,  ///< PDF/A-2u.
+  GPDFSCENE_CONFORMANCE_PDFA_2A,  ///< PDF/A-2a.
+  GPDFSCENE_CONFORMANCE_PDFA_3A,  ///< PDF/A-3a.
+  GPDFSCENE_CONFORMANCE_PDFA_3B,  ///< PDF/A-3b.
+  GPDFSCENE_CONFORMANCE_PDFA_3U,  ///< PDF/A-3u.
+  GPDFSCENE_CONFORMANCE_PDFA_4,   ///< PDF/A-4.
   GPDFSCENE_CONFORMANCE_COUNT     ///< Number of values; not itself one.
 } GPDFSCENE_Conformance;
 

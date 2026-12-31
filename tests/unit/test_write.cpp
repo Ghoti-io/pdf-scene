@@ -3283,6 +3283,111 @@ TEST(Write, APdfaDocumentSaysSoAndSaysWhatItsColorsMean) {
   }
 }
 
+/* A list saved at a level, with a structure or not, and a title. */
+GPDFSCENE_Result save_at(const GSHSCENE_List * list, uint32_t level,
+    bool structured, string * out, const char * language = "en") {
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  options.conformance = level;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  GPDFSCENE_Element element = {};
+  element.type = "P";
+  element.parent = GPDFSCENE_NO_PARENT;
+  if (structured) {
+    EXPECT_EQ(
+        gpdfscene_writer_set_structure(writer, &element, 1, language),
+        GPDFSCENE_OK);
+  }
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDF_Metadata values = {};
+  values.values[GPDF_INFO_TITLE] = "Title";
+  EXPECT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer), &values,
+                1u << GPDF_INFO_TITLE),
+      GPDF_OK);
+  GPDF_SaveOptions save = {};
+  save.structure = GPDF_STRUCTURE_TABLE;
+  out->clear();
+  const GPDFSCENE_Result result =
+      gpdfscene_writer_save(writer, &save, collect, out);
+  gpdfscene_writer_destroy(writer);
+  return result;
+}
+
+TEST(Write, EachPdfaLevelClaimsItself) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const struct {
+    uint32_t level;
+    const char * part;
+    const char * letter;
+    bool tagged;
+  } all[] = {
+      {GPDFSCENE_CONFORMANCE_PDFA_2B, "2", "B", false},
+      {GPDFSCENE_CONFORMANCE_PDFA_2U, "2", "U", false},
+      {GPDFSCENE_CONFORMANCE_PDFA_2A, "2", "A", true},
+      {GPDFSCENE_CONFORMANCE_PDFA_3A, "3", "A", true},
+      {GPDFSCENE_CONFORMANCE_PDFA_3B, "3", "B", false},
+      {GPDFSCENE_CONFORMANCE_PDFA_3U, "3", "U", false},
+      {GPDFSCENE_CONFORMANCE_PDFA_4, "4", nullptr, false},
+  };
+  for (const auto & one : all) {
+    string out;
+    ASSERT_EQ(save_at(s.list, one.level, true, &out), GPDFSCENE_OK);
+    EXPECT_TRUE(has(out, string(">") + one.part + "</pdfaid:part>"));
+    if (one.letter) {
+      EXPECT_TRUE(
+          has(out, string(">") + one.letter + "</pdfaid:conformance>"));
+    }
+    else {
+      EXPECT_FALSE(has(out, "pdfaid:conformance"));
+      EXPECT_TRUE(has(out, ">2020</pdfaid:rev>"));
+    }
+    /* Part 4 is PDF 2.0, without an information dictionary. */
+    const bool four = !one.letter;
+    EXPECT_EQ(out.compare(0, 8, "%PDF-2.0") == 0, four);
+    EXPECT_EQ(has(out, "/Info "), !four);
+    EXPECT_EQ(save_at(s.list, one.level, false, &out),
+        one.tagged ? GPDFSCENE_ERR_UNSUPPORTED : GPDFSCENE_OK);
+    if (one.tagged) {
+      EXPECT_EQ(save_at(s.list, one.level, true, &out, nullptr),
+          GPDFSCENE_ERR_UNSUPPORTED);
+    }
+  }
+}
+
+TEST(Write, LevelAHasNoPrivateUseText) {
+  for (const char * text : {"\xEE\x80\x80", "\xF3\xB0\x80\x80"}) {
+    Font font;
+    Scene s;
+    font.show(s, {1}, 10, text, {0});
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    string out;
+    EXPECT_EQ(save_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_2A, true, &out),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    EXPECT_EQ(save_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_2U, true, &out),
+        GPDFSCENE_OK);
+  }
+}
+
+TEST(Write, AMapSaysNoneOfTheCharactersThatAreNone) {
+  for (const char * text : {"\xEF\xBB\xBF", "\xEF\xBF\xBE"}) {
+    Font font;
+    Scene s;
+    font.show(s, {1}, 10, text, {0});
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    string out;
+    EXPECT_EQ(save_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_4, false, &out),
+        GPDFSCENE_OK);
+    EXPECT_FALSE(has(out, "<FEFF>\n"));
+    EXPECT_FALSE(has(out, "<FFFE>"));
+  }
+}
+
 TEST(Write, APdfaPageKeepsWithinItsSizes) {
   Scene s;
   s.fill(s.box(0, 0, 1, 1), rgba(0, 0, 0));

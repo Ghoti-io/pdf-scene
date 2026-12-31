@@ -824,3 +824,7 @@ GSHSCENE_Result gpdfw_structure_finish(Gpdfw_Document * document) {
   release(a, scratch);
   return result;
 }
+
+bool gpdfw_structure_has_language(const Gpdfw_Document * document) {
+  return document->structure && document->structure->language;
+}

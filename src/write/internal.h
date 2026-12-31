@@ -216,6 +216,10 @@ GSHSCENE_Result gpdfw_blank_code(Gpdfw_Document * document,
 void gpdfw_fonts_clear(Gpdfw_Document * document);
 /* Whether a glyph in use has no text of its own. */
 bool gpdfw_fonts_unmapped(const Gpdfw_Document * document);
+/* Whether a glyph in use stands for a private use character. */
+bool gpdfw_fonts_private(const Gpdfw_Document * document);
+/* Whether the document has a structure, which names a language. */
+bool gpdfw_structure_has_language(const Gpdfw_Document * document);
 /* The identification and the output intent of PDF/A. */
 GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document);
 /* Whether the structure is one PDF/UA-1 allows. */

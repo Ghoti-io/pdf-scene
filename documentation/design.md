@@ -258,16 +258,20 @@ opening the file may be sent to one.
 
 ### PDF/A
 
-`GPDFSCENE_Write_Options.conformance` makes the writer's file a PDF/A-2b or 2u
-one. It adds what the standard asks of the document as a whole, an sRGB output
-intent and the identification in the XMP, and keeps to what it forbids: no
-encryption, no image smoothing, and no text that names a font's `.notdef` (such
-a run is filled as outlines, with its text invisible over it). Under level U a
-save with a glyph that maps to no text is refused. What the writer draws is
-otherwise within the standard already: every font it names is embedded, and
-its annotations are links flagged to be printed. veraPDF accepts, at both
-levels, what this writes of the pages of the pdf.js test files. A sink takes no
-conformance: it writes one page stream into another's document.
+`GPDFSCENE_Write_Options.conformance` makes the writer's file a PDF/A-2 (A, B
+or U), PDF/A-3 (A, B or U) or PDF/A-4 one. It adds what the standard asks of
+the document as a whole, an sRGB output intent and the identification in the
+XMP, and keeps to what it forbids: no encryption, no image smoothing, and no
+text that names a font's `.notdef` (such a run is filled as outlines, with its
+text invisible over it). Under levels U and A a save with a glyph that maps to
+no text is refused; under level A also one with no structure and language, or
+with private use characters, for which the writer has no replacement text to
+give. Part 4 is written as PDF 2.0 without an information dictionary. PDF/A-1
+is not written: it has no transparency and no object streams. What the writer
+draws is otherwise within the standard already: every font it names is
+embedded, and its annotations are links flagged to be printed. veraPDF accepts,
+at every level, what this writes of the pages of the pdf.js test files. A sink
+takes no conformance: it writes one page stream into another's document.
 
 `gpdfscene_check()` checks a document against any level `gpdf_check()` knows,
 PDF/A-1 to PDF/A-4 and PDF/UA-1: its rules, and those that need the text of

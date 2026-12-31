@@ -586,8 +586,16 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
           (options->encrypt->permissions & GPDF_PERMIT_ACCESSIBILITY))) {
     return GPDFSCENE_ERR_UNSUPPORTED;
   }
-  if ((accessible || conformance == GPDFSCENE_CONFORMANCE_PDFA_2U) &&
-      gpdfw_fonts_unmapped(&writer->document)) {
+  const bool tagged = conformance == GPDFSCENE_CONFORMANCE_PDFA_2A ||
+      conformance == GPDFSCENE_CONFORMANCE_PDFA_3A;
+  const bool text = tagged || conformance == GPDFSCENE_CONFORMANCE_PDFA_2U ||
+      conformance == GPDFSCENE_CONFORMANCE_PDFA_3U;
+  if (tagged &&
+      (!gpdfw_structure_has_language(&writer->document) ||
+          gpdfw_fonts_private(&writer->document))) {
+    return GPDFSCENE_ERR_UNSUPPORTED;
+  }
+  if ((accessible || text) && gpdfw_fonts_unmapped(&writer->document)) {
     return GPDFSCENE_ERR_UNSUPPORTED;
   }
   GSHSCENE_Result fonts = gpdfw_fonts_finish(&writer->document);

@@ -27,6 +27,7 @@
 #include "internal.h"
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/color/icc.h>
+#include <ghoti.io/pdf/edit.h>
 #include <ghoti.io/pdf/metadata.h>
 #include <string.h>
 
@@ -104,14 +105,52 @@ static GSHSCENE_Result output_intent(Gpdfw_Document * document) {
   return result;
 }
 
+/* Part 4 is of PDF 2.0, and has no information dictionary. */
+static GSHSCENE_Result as_part_four(Gpdfw_Document * document) {
+  static const char * const names[1] = {"Version"};
+  const GPDF_Object * version = NULL;
+  GPDF_Ref catalog;
+  GSHSCENE_Result result = gpdfw_result(gpdf_object_reference(
+      gpdf_dictionary_find(gpdf_doc_trailer(document->doc), "Root"),
+      &catalog));
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "2.0", &version);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_put(document, catalog, names, &version, 1);
+  }
+  if (result == GSHSCENE_OK &&
+      gpdf_dictionary_find(gpdf_doc_trailer(document->doc), "Info")) {
+    result = gpdfw_result(gpdf_doc_set_info(document->doc, NULL));
+  }
+  return result;
+}
+
 GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document) {
   if (document->intended) {
     return GSHSCENE_OK;
   }
   GSHSCENE_Result result = output_intent(document);
   if (result == GSHSCENE_OK) {
-    result = gpdfw_result(gpdf_doc_set_pdfa(document->doc, 2,
-        document->conformance == GPDFSCENE_CONFORMANCE_PDFA_2U ? 'U' : 'B'));
+    static const struct {
+      int part;
+      char level;
+    } claims[GPDFSCENE_CONFORMANCE_COUNT] = {
+        [GPDFSCENE_CONFORMANCE_PDFA_2B] = {2, 'B'},
+        [GPDFSCENE_CONFORMANCE_PDFA_2U] = {2, 'U'},
+        [GPDFSCENE_CONFORMANCE_PDFA_2A] = {2, 'A'},
+        [GPDFSCENE_CONFORMANCE_PDFA_3A] = {3, 'A'},
+        [GPDFSCENE_CONFORMANCE_PDFA_3B] = {3, 'B'},
+        [GPDFSCENE_CONFORMANCE_PDFA_3U] = {3, 'U'},
+        [GPDFSCENE_CONFORMANCE_PDFA_4] = {4, 0},
+    };
+    result = gpdfw_result(gpdf_doc_set_pdfa(document->doc,
+        claims[document->conformance].part,
+        claims[document->conformance].level));
+  }
+  if (result == GSHSCENE_OK &&
+      document->conformance == GPDFSCENE_CONFORMANCE_PDFA_4) {
+    result = as_part_four(document);
   }
   document->intended = result == GSHSCENE_OK;
   return result;

@@ -91,6 +91,7 @@ static void font_free(Gpdfw_Document * document, Gpdfw_Font * font) {
   a->free_fn(a->ctx, font);
 }
 
+static bool mapped(const Gpdfw_Font * font, const Glyph * glyph);
 static uint32_t next_character(const char * text, size_t * at);
 
 /* ---- Glyphs that draw nothing ------------------------------------------- */
@@ -222,7 +223,11 @@ GSHSCENE_Result gpdfw_blank_code(Gpdfw_Document * document,
   size_t n = 0;
   while (*at < end && n < BLANK_CHARACTERS) {
     const uint32_t c = next_character(text, at);
-    characters[n++] = (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF ? 0xFFFD : c;
+    /* A map may say none of these (PDF/A-4 6.2.10.7). */
+    characters[n++] = (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF || !c ||
+            c == 0xFEFF || c == 0xFFFE
+        ? 0xFFFD
+        : c;
   }
   Gpdfw_Blank * blank = document->blank;
   if (!blank) {
@@ -864,7 +869,7 @@ static GSHSCENE_Result to_unicode(Gpdfw_Document * document,
   size_t n = 0;
   for (uint32_t code = 0; code < codes; code++) {
     const uint32_t glyph = glyph_of_code[code];
-    if (glyph != UINT32_MAX && font->glyphs[glyph].count) {
+    if (glyph != UINT32_MAX && mapped(font, &font->glyphs[glyph])) {
       entries[n].code = code;
       entries[n].codepoints = font->pool + font->glyphs[glyph].start;
       entries[n].count = font->glyphs[glyph].count;
@@ -1139,6 +1144,16 @@ GSHSCENE_Result gpdfw_fonts_finish(Gpdfw_Document * document) {
 
 /* Whether a glyph's text is what PDF/A's level U accepts: there, and with no
  * U+0000, U+FEFF or U+FFFE in it. */
+static bool private_use(const Gpdfw_Font * font, const Glyph * glyph) {
+  for (uint32_t i = 0; i < glyph->count; i++) {
+    const uint32_t c = font->pool[glyph->start + i];
+    if ((c >= 0xE000 && c <= 0xF8FF) || c >= 0xF0000) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool mapped(const Gpdfw_Font * font, const Glyph * glyph) {
   for (uint32_t i = 0; i < glyph->count; i++) {
     const uint32_t c = font->pool[glyph->start + i];
@@ -1147,6 +1162,25 @@ static bool mapped(const Gpdfw_Font * font, const Glyph * glyph) {
     }
   }
   return glyph->count > 0;
+}
+
+bool gpdfw_fonts_private(const Gpdfw_Document * document) {
+  const Gpdfw_Blank * blank = document->blank;
+  for (size_t i = 0; blank && i < blank->pool_count; i++) {
+    if ((blank->pool[i] >= 0xE000 && blank->pool[i] <= 0xF8FF) ||
+        blank->pool[i] >= 0xF0000) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < document->font_count; i++) {
+    const Gpdfw_Font * font = document->fonts[i];
+    for (uint32_t glyph = 0; font->face && glyph < font->glyph_count; glyph++) {
+      if (font->glyphs[glyph].used && private_use(font, &font->glyphs[glyph])) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 bool gpdfw_fonts_unmapped(const Gpdfw_Document * document) {
