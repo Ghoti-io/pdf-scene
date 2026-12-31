@@ -3335,5 +3335,13 @@
     "tests": [
       "testWrite"
     ]
-  }
+  },
+  {"id": "write-pdfa-no-intent", "file": "write/pdfa.c", "find": "  GSHSCENE_Result result = output_intent(document);", "replace": "  GSHSCENE_Result result = GSHSCENE_OK;", "tests": ["testWrite"]},
+  {"id": "write-pdfa-intent-twice", "file": "write/pdfa.c", "find": "  if (document->intended) {", "replace": "  if (0) {", "tests": ["testWrite"]},
+  {"id": "write-pdfa-level", "file": "write/pdfa.c", "find": "? 'U' : 'B'", "replace": "? 'U' : 'A'", "tests": ["testWrite"]},
+  {"id": "write-pdfa-smoothed", "file": "write/image.c", "find": "shape->interpolate && !document->conformance", "replace": "shape->interpolate", "tests": ["testWrite"]},
+  {"id": "write-pdfa-encrypted", "file": "write/document.c", "find": "if (conformance && options && options->encryption == GPDF_ENCRYPTION_SET) {", "replace": "if (0) {", "tests": ["testWrite"]},
+  {"id": "write-pdfa-unmapped-saved", "file": "write/document.c", "find": "      gpdfw_fonts_unmapped(&writer->document)) {", "replace": "      0) {", "tests": ["testWrite"]},
+  {"id": "write-pdfa-bom-mapped", "file": "write/font.c", "find": "!c || c == 0xFEFF || c == 0xFFFE", "replace": "!c || c == 0xFFFE", "tests": ["testWrite"]},
+  {"id": "write-pdfa-notdef", "file": "write/sink.c", "find": "(!glyphs.glyphs[i].id && run->document->conformance)", "replace": "0", "tests": ["testWrite"]}
 ]

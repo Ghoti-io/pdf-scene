@@ -115,7 +115,8 @@ static GSHSCENE_Result add_image(Gpdfw_Document * document,
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(gpdf_object_new_boolean(
-        document->arena, shape->interpolate, &values[4]));
+        document->arena,
+        shape->interpolate && !document->conformance, &values[4]));
   }
   if (result == GSHSCENE_OK && shape->colors) {
     result = gpdfw_result(gpdf_object_new_integer(

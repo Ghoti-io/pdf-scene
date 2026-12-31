@@ -3196,6 +3196,129 @@ TEST(Write, BadArgumentsAreRefused) {
   gpdfscene_writer_destroy(writer);
 }
 
+
+/* The object the output intent's profile is; 0 for none. */
+uint32_t profile_of(GPDFSCENE_Writer * writer) {
+  GPDF_Doc * doc = gpdfscene_writer_document(writer);
+  const GPDF_Object * catalog = nullptr;
+  const GPDF_Object * intents = nullptr;
+  const GPDF_Object * intent = nullptr;
+  if (gpdf_doc_dictionary_get(
+          doc, gpdf_doc_trailer(doc), "Root", &catalog) != GPDF_OK ||
+      gpdf_doc_dictionary_get(doc, catalog, "OutputIntents", &intents) !=
+          GPDF_OK ||
+      !gpdf_array_count(intents) ||
+      gpdf_doc_get(doc, gpdf_array_get(intents, 0), &intent) != GPDF_OK) {
+    return 0;
+  }
+  GPDF_Ref ref = {0, 0};
+  (void)gpdf_object_reference(
+      gpdf_dictionary_find(intent, "DestOutputProfile"), &ref);
+  return ref.number;
+}
+
+/* A list written with the claim of a standard. */
+string write_as(const GSHSCENE_List * list, uint32_t conformance,
+    GPDFSCENE_Result saved = GPDFSCENE_OK,
+    GPDF_EncryptionMode encryption = GPDF_ENCRYPTION_KEEP) {
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  options.conformance = conformance;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDF_SaveOptions save = {};
+  save.structure = GPDF_STRUCTURE_TABLE;
+  save.encryption = encryption;
+  GPDF_EncryptOptions secret = {};
+  save.encrypt = &secret;
+  string out;
+  EXPECT_EQ(
+      gpdfscene_writer_save(writer, &save, collect, &out), saved);
+  if (saved == GPDFSCENE_OK) {
+    /* A second save says the same: nothing is added to the document again. */
+    const uint32_t profile = profile_of(writer);
+    string again;
+    EXPECT_EQ(
+        gpdfscene_writer_save(writer, &save, collect, &again), GPDFSCENE_OK);
+    EXPECT_EQ(again, out);
+    EXPECT_EQ(profile_of(writer), profile);
+  }
+  gpdfscene_writer_destroy(writer);
+  return out;
+}
+
+TEST(Write, APdfaDocumentSaysSoAndSaysWhatItsColorsMean) {
+  Scene s;
+  const GSHSCENE_Resource * gray = image_of(s, 3, 2, GIMG_PIXEL_GRAY8, 1, 8,
+      [](uint32_t x, uint32_t, uint32_t) { return x * 80; });
+  s.fill(s.box(2, 2, 12, 8),
+      pictured(s, gray, 2, 2, 4, [](GSHSCENE_Image_Paint & p) {
+        p.magnify = GSHSCENE_IMAGE_FILTER_LINEAR;
+      }));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  const string plain = write_as(s.list, GPDFSCENE_CONFORMANCE_NONE);
+  EXPECT_FALSE(has(plain, "OutputIntent"));
+  EXPECT_FALSE(has(plain, "pdfaid"));
+  EXPECT_TRUE(has(plain, "/Interpolate true"));
+
+  for (uint32_t level :
+      {GPDFSCENE_CONFORMANCE_PDFA_2B, GPDFSCENE_CONFORMANCE_PDFA_2U}) {
+    const string pdf = write_as(s.list, level);
+    EXPECT_EQ(occurrences(pdf, "/S /GTS_PDFA1"), 1u);
+    EXPECT_TRUE(has(pdf, "/OutputConditionIdentifier (sRGB)"));
+    EXPECT_TRUE(has(pdf, "/N 3"));
+    EXPECT_TRUE(has(pdf, "acsp"));
+    EXPECT_TRUE(has(pdf, ">2</pdfaid:part>"));
+    EXPECT_TRUE(has(pdf,
+        level == GPDFSCENE_CONFORMANCE_PDFA_2U
+            ? ">U</pdfaid:conformance>"
+            : ">B</pdfaid:conformance>"));
+    EXPECT_FALSE(has(pdf, "/Interpolate true"));
+  }
+}
+
+TEST(Write, APdfaDocumentIsNotEncrypted) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  write_as(s.list, GPDFSCENE_CONFORMANCE_PDFA_2B, GPDFSCENE_ERR_UNSUPPORTED,
+      GPDF_ENCRYPTION_SET);
+  GPDFSCENE_Write_Options options = {};
+  options.conformance = GPDFSCENE_CONFORMANCE_COUNT;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, &options, &writer),
+      GPDFSCENE_ERR_INVALID);
+}
+
+TEST(Write, PdfaTextNamesNoNotdef) {
+  Font font;
+  Scene s;
+  font.show(s, {0, 1}, 10, "?A", {0, 1});
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_TRUE(has(write_as(s.list, GPDFSCENE_CONFORMANCE_NONE), "<0000"));
+  const string pdf = write_as(s.list, GPDFSCENE_CONFORMANCE_PDFA_2B);
+  EXPECT_FALSE(has(pdf, "<0000"));
+  /* Its outlines are filled, and its text is still there to be found. */
+  EXPECT_TRUE(has(pdf, "3 Tr"));
+  EXPECT_EQ(said(pdf), U"?A");
+}
+
+TEST(Write, LevelURefusesAGlyphThatMapsToNothing) {
+  for (const char * text : {"", "\xEF\xBB\xBF"}) {
+    Font font;
+    Scene s;
+    font.show(s, {1}, 10, text, {0});
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    write_as(s.list, GPDFSCENE_CONFORMANCE_PDFA_2B);
+    write_as(
+        s.list, GPDFSCENE_CONFORMANCE_PDFA_2U, GPDFSCENE_ERR_UNSUPPORTED);
+  }
+}
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -98,6 +98,23 @@ typedef struct GPDFSCENE_Fallback_Request {
 typedef bool (*GPDFSCENE_Fallback)(void * context,
     const GPDFSCENE_Fallback_Request * request, uint8_t * rgba);
 
+/**
+ * What a written document conforms to.
+ *
+ * Under PDF/A-2 (ISO 19005-2) the file carries the identification in its XMP
+ * metadata and an sRGB output intent, and images are not smoothed.
+ * gpdfscene_writer_save() refuses, with ::GPDFSCENE_ERR_UNSUPPORTED, a save
+ * that encrypts, and under level U a glyph with no text to map it to.  Level B
+ * asks that the file look the same anywhere; level U also that its text be
+ * recoverable.
+ */
+typedef enum {
+  GPDFSCENE_CONFORMANCE_NONE = 0, ///< Nothing is claimed.
+  GPDFSCENE_CONFORMANCE_PDFA_2B,  ///< PDF/A-2b.
+  GPDFSCENE_CONFORMANCE_PDFA_2U,  ///< PDF/A-2u.
+  GPDFSCENE_CONFORMANCE_COUNT     ///< Number of values; not itself one.
+} GPDFSCENE_Conformance;
+
 /** @brief How to write.  All zero is the default. */
 typedef struct GPDFSCENE_Write_Options {
   /** 0 for ::GPDFSCENE_WRITE_TOLERANCE; otherwise from 2^-14 to 16. */
@@ -125,6 +142,9 @@ typedef struct GPDFSCENE_Write_Options {
    * its lists, its page sizes, and where its links and outline entries lie.
    * 0 is points.  A sink takes the unit from its target instead. */
   uint32_t unit;
+  /** A standard the written document follows, a ::GPDFSCENE_Conformance.  A
+   * sink ignores it. */
+  uint32_t conformance;
 } GPDFSCENE_Write_Options;
 
 /**

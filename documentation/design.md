@@ -256,6 +256,19 @@ order with their depth, and writes them all shown open.
 tree of one node; a link may lead to a name given before it, and a reader
 opening the file may be sent to one.
 
+### PDF/A
+
+`GPDFSCENE_Write_Options.conformance` makes the writer's file a PDF/A-2b or 2u
+one. It adds what the standard asks of the document as a whole, an sRGB output
+intent and the identification in the XMP, and keeps to what it forbids: no
+encryption, no image smoothing, and no text that names a font's `.notdef` (such
+a run is filled as outlines, with its text invisible over it). Under level U a
+save with a glyph that maps to no text is refused. What the writer draws is
+otherwise within the standard already: every font it names is embedded, and
+its annotations are links flagged to be printed. veraPDF accepts, at both
+levels, what this writes of the pages of the pdf.js test files. A sink takes no
+conformance: it writes one page stream into another's document.
+
 ## Color
 
 Colors reach the list as sRGB doubles, converted through

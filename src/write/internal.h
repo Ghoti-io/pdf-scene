@@ -106,6 +106,8 @@ typedef struct {
   Gpdfw_Structure * structure; /* NULL for an untagged document. */
   size_t link_count;
   bool outlined;
+  uint32_t conformance;  /* A GPDFSCENE_Conformance. */
+  bool intended;         /* The output intent is written. */
   /* The destinations' names as written, in the order of their bytes. */
   const GPDF_Object ** names;
   size_t name_count;
@@ -211,6 +213,10 @@ GSHSCENE_Result gpdfw_blank_code(Gpdfw_Document * document,
     const char * text, size_t * at, size_t end, double width, uint32_t * font,
     uint8_t * code);
 void gpdfw_fonts_clear(Gpdfw_Document * document);
+/* Whether a glyph in use has no text of its own. */
+bool gpdfw_fonts_unmapped(const Gpdfw_Document * document);
+/* The identification and the output intent of PDF/A. */
+GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document);
 
 /** How a sink is configured. */
 typedef struct {

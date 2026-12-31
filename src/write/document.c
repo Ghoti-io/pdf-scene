@@ -335,7 +335,8 @@ static bool options_valid(const GPDFSCENE_Write_Options * options) {
           (options->fallback_resolution == 0.0 ||
               (options->fallback_resolution >= 1.0 &&
                   options->fallback_resolution <= 2400.0)) &&
-          options->unit < GSHSCENE_UNIT_COUNT);
+          options->unit < GSHSCENE_UNIT_COUNT &&
+          options->conformance < GPDFSCENE_CONFORMANCE_COUNT);
 }
 
 static void configure(
@@ -402,6 +403,7 @@ GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
     Gpdfw_Config config;
     configure(&config, options);
     config.document = &writer->document;
+    writer->document.conformance = options ? options->conformance : 0;
     result = gpdfw_sink_create(
         &writer->allocator, NULL, &config, &writer->sink, &writer->config);
   }
@@ -565,9 +567,20 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   defaults.compress_streams = !writer->config->uncompressed;
   defaults.structure = writer->config->uncompressed ? GPDF_STRUCTURE_TABLE
                                                     : GPDF_STRUCTURE_AUTO;
+  const uint32_t conformance = writer->document.conformance;
+  if (conformance && options && options->encryption == GPDF_ENCRYPTION_SET) {
+    return GPDFSCENE_ERR_UNSUPPORTED;
+  }
+  if (conformance == GPDFSCENE_CONFORMANCE_PDFA_2U &&
+      gpdfw_fonts_unmapped(&writer->document)) {
+    return GPDFSCENE_ERR_UNSUPPORTED;
+  }
   GSHSCENE_Result fonts = gpdfw_fonts_finish(&writer->document);
   if (fonts == GSHSCENE_OK) {
     fonts = gpdfw_structure_finish(&writer->document);
+  }
+  if (fonts == GSHSCENE_OK && conformance) {
+    fonts = gpdfw_pdfa_finish(&writer->document);
   }
   if (fonts != GSHSCENE_OK) {
     return scene_result(fonts);

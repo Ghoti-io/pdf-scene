@@ -1136,3 +1136,28 @@ GSHSCENE_Result gpdfw_fonts_finish(Gpdfw_Document * document) {
   }
   return result;
 }
+
+/* Whether a glyph's text is what PDF/A's level U accepts: there, and with no
+ * U+0000, U+FEFF or U+FFFE in it. */
+static bool mapped(const Gpdfw_Font * font, const Glyph * glyph) {
+  for (uint32_t i = 0; i < glyph->count; i++) {
+    const uint32_t c = font->pool[glyph->start + i];
+    if (!c || c == 0xFEFF || c == 0xFFFE) {
+      return false;
+    }
+  }
+  return glyph->count > 0;
+}
+
+bool gpdfw_fonts_unmapped(const Gpdfw_Document * document) {
+  for (size_t i = 0; i < document->font_count; i++) {
+    const Gpdfw_Font * font = document->fonts[i];
+    /* A font that could not be embedded has no glyphs to name. */
+    for (uint32_t glyph = 0; font->face && glyph < font->glyph_count; glyph++) {
+      if (font->glyphs[glyph].used && !mapped(font, &font->glyphs[glyph])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
