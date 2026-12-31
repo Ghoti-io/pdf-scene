@@ -218,6 +218,9 @@ typedef struct GPDFSCENE_Write_Options {
    * `TR` and others), an element with content that also has a child only a
    * grouping element may, and private use characters in the title or in the
    * text of the pages.
+   *
+   * PDF/UA-1 is defined on PDF 1.7, so a save that asks it together with
+   * ::GPDFSCENE_CONFORMANCE_PDFA_4 is refused.
    */
   uint32_t pdfua_part;
 } GPDFSCENE_Write_Options;

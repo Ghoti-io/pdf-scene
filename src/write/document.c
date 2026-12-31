@@ -610,6 +610,10 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
           (options->encrypt->permissions & GPDF_PERMIT_ACCESSIBILITY))) {
     why = "PDF/UA: the encryption does not permit accessibility";
   }
+  else if (accessible && !writer->document.ua2 &&
+      conformance == GPDFSCENE_CONFORMANCE_PDFA_4) {
+    why = "PDF/UA-1 is of PDF 1.7, and PDF/A-4 of PDF 2.0";
+  }
   else if (tagged && !gpdfw_structure_has_language(&writer->document)) {
     why = "PDF/A level A: the document has no structure and language";
   }

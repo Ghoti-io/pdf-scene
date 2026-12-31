@@ -3361,6 +3361,25 @@ TEST(Write, EachPdfaLevelClaimsItself) {
   }
 }
 
+TEST(Write, PdfUaOneIsNotOfPartFour) {
+  for (uint32_t part : {1u, 2u}) {
+    GPDFSCENE_Write_Options options = {};
+    options.accessible = true;
+    options.pdfua_part = part;
+    options.conformance = GPDFSCENE_CONFORMANCE_PDFA_4;
+    GPDFSCENE_Writer * writer = nullptr;
+    ASSERT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    string out;
+    EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    const char * why = gpdfscene_writer_refusal(writer);
+    ASSERT_NE(why, nullptr);
+    EXPECT_EQ(has(string(why), "PDF 1.7"), part == 1u);
+    gpdfscene_writer_destroy(writer);
+  }
+}
+
 TEST(Write, LevelAHasNoPrivateUseText) {
   for (const char * text : {"\xEE\x80\x80", "\xF3\xB0\x80\x80"}) {
     Font font;

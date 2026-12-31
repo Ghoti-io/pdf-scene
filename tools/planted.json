@@ -3491,5 +3491,6 @@
   {"id": "ua2-run-text", "file": "write/sink.c", "find": "gpdfw_has_private(text.text, text.length);", "replace": "false;", "tests": ["testWrite"]},
   {"id": "ua2-glyph-private", "file": "write/document.c", "find": "(writer->document.private_text ||\n          gpdfw_fonts_private(&writer->document))) {", "replace": "(writer->document.private_text)) {", "tests": ["testWrite"]},
   {"id": "ua2-part-option", "file": "write/document.c", "find": "options->pdfua_part <= 2 &&", "replace": "options->pdfua_part <= 3 &&", "tests": ["testWrite"]},
-  {"id": "ua2-part-alone", "file": "write/document.c", "find": "(!options->pdfua_part || options->accessible));", "replace": "true);", "tests": ["testWrite"]}
+  {"id": "ua2-part-alone", "file": "write/document.c", "find": "(!options->pdfua_part || options->accessible));", "replace": "true);", "tests": ["testWrite"]},
+  {"id": "ua-one-four", "file": "write/document.c", "find": "why = \"PDF/UA-1 is of PDF 1.7, and PDF/A-4 of PDF 2.0\";", "replace": "(void)0;", "tests": ["testWrite"]}
 ]
