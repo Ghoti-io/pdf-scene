@@ -157,8 +157,10 @@ static bool table_fits(Grid * grid, const GPDFSCENE_Element * elements,
 }
 
 GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
-    const GPDFSCENE_Element * elements, size_t count, const char * language) {
+    const GPDFSCENE_Element * elements, size_t count, const char * language,
+    const char ** why) {
   if (!language || !*language) {
+    *why = "PDF/UA: the document has no language";
     return GSHSCENE_ERR_UNSUPPORTED;
   }
   /* Children in the array's order, to walk the tree as it is read. */
@@ -186,17 +188,29 @@ GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
     const char * parent = e->parent == GPDFSCENE_NO_PARENT
         ? NULL
         : elements[e->parent].type;
-    if (!among(e->type, STANDARD) || !nested(e->type, parent) ||
-        (!strcmp(e->type, "TH") && e->scope == GPDFSCENE_SCOPE_NONE) ||
-        (among(e->type, "Figure Formula") &&
-            !(e->alternate && *e->alternate) &&
-            !(e->actual_text && *e->actual_text))) {
+    if (!among(e->type, STANDARD)) {
+      *why = "PDF/UA: a structure type is not a standard one";
+      result = GSHSCENE_ERR_UNSUPPORTED;
+    }
+    else if (!nested(e->type, parent)) {
+      *why = "PDF/UA: an element is not allowed where it is";
+      result = GSHSCENE_ERR_UNSUPPORTED;
+    }
+    else if (!strcmp(e->type, "TH") && e->scope == GPDFSCENE_SCOPE_NONE) {
+      *why = "PDF/UA: a TH has no scope";
+      result = GSHSCENE_ERR_UNSUPPORTED;
+    }
+    else if (among(e->type, "Figure Formula") &&
+        !(e->alternate && *e->alternate) &&
+        !(e->actual_text && *e->actual_text)) {
+      *why = "PDF/UA: a Figure or Formula has no alternate or actual text";
       result = GSHSCENE_ERR_UNSUPPORTED;
     }
   }
   for (size_t i = 0; i < count && result == GSHSCENE_OK; i++) {
     if (!strcmp(elements[i].type, "Table") &&
         !table_fits(grid, elements, links, links + count, i)) {
+      *why = "PDF/UA: a table's cells do not fill its rows alike";
       result = GSHSCENE_ERR_UNSUPPORTED;
     }
   }
@@ -219,6 +233,7 @@ GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
             parent == GPDFSCENE_NO_PARENT ? &top_headings : &headings[parent];
         plain = true;
         if (++*n > 1) {
+          *why = "PDF/UA: two H headings under one element";
           result = GSHSCENE_ERR_UNSUPPORTED;
         }
       }
@@ -226,6 +241,7 @@ GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
           !type[2]) {
         numbered = true;
         if (type[1] - '0' > level + 1) {
+          *why = "PDF/UA: a heading level is skipped";
           result = GSHSCENE_ERR_UNSUPPORTED;
         }
         level = type[1] - '0';
@@ -241,6 +257,7 @@ GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
       at = at == GPDFSCENE_NO_PARENT ? at : next_sibling[at];
     }
     if (numbered && plain) {
+      *why = "PDF/UA: both H and numbered headings";
       result = GSHSCENE_ERR_UNSUPPORTED;
     }
   }
@@ -276,9 +293,14 @@ GSHSCENE_Result gpdfw_ua_finish(Gpdfw_Document * document) {
   GPDF_Metadata stated;
   GSHSCENE_Result result =
       gpdfw_result(gpdf_doc_xmp(document->doc, &stated));
+  if (result == GSHSCENE_OK && !document->structure) {
+    document->refusal = "PDF/UA: the document is not tagged";
+    return GSHSCENE_ERR_UNSUPPORTED;
+  }
   if (result == GSHSCENE_OK &&
-      (!document->structure || !stated.values[GPDF_INFO_TITLE] ||
+      (!stated.values[GPDF_INFO_TITLE] ||
           !*stated.values[GPDF_INFO_TITLE])) {
+    document->refusal = "PDF/UA: the document has no title";
     return GSHSCENE_ERR_UNSUPPORTED;
   }
   if (result == GSHSCENE_OK) {

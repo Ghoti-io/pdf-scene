@@ -151,6 +151,14 @@ typedef struct GPDFSCENE_Write_Options {
    * its lists, its page sizes, and where its links and outline entries lie.
    * 0 is points.  A sink takes the unit from its target instead. */
   uint32_t unit;
+  /**
+   * Refuse the save, with ::GPDFSCENE_ERR_UNSUPPORTED, if a font lacks a glyph
+   * a run asks for.  Without this such a run is written with the font's
+   * `.notdef`, or, where `conformance` or `accessible` forbids naming it,
+   * filled as outlines with its text invisible over it: the text can still be
+   * found and read aloud, and the page shows an empty box.  A sink ignores it.
+   */
+  bool require_glyphs;
   /** A standard the written document follows, a ::GPDFSCENE_Conformance.  A
    * sink ignores it. */
   uint32_t conformance;
@@ -248,6 +256,9 @@ typedef enum {
 /** The most rows or columns a table cell covers. */
 #define GPDFSCENE_MOST_SPAN 1000
 
+/** The most header cells one cell names. */
+#define GPDFSCENE_MOST_HEADERS 1000
+
 /** A structure element of a tagged document (ISO 32000-1 14.8.4). */
 typedef struct GPDFSCENE_Element {
   /** The structure type: `Document`, `H1`, `P`, `Figure`, `Table` and so on;
@@ -264,6 +275,12 @@ typedef struct GPDFSCENE_Element {
    * ::GPDFSCENE_MOST_SPAN; 0 is one, and other types take none. */
   uint32_t row_span;
   uint32_t column_span; ///< As `row_span`.
+  /** The cells that head a `TH` or `TD`, where its row and column do not say:
+   * the indices of `TH` elements of the same table, at most
+   * ::GPDFSCENE_MOST_HEADERS.  They are given identifiers, and this cell's
+   * `Headers` attribute names them.  Other types take none. */
+  const size_t * headers;
+  size_t header_count; ///< How many `headers` there are.
 } GPDFSCENE_Element;
 
 /** The parent of an element at the top of the tree. */
@@ -372,6 +389,18 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_set_outline(
  * valid until the writer is destroyed.
  */
 GPDFSCENE_API GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer);
+
+/**
+ * Why the writer last answered ::GPDFSCENE_ERR_UNSUPPORTED from
+ * gpdfscene_writer_set_structure(), gpdfscene_writer_add_link() or
+ * gpdfscene_writer_save(): which rule of the standard asked for would be
+ * broken, in English, for a person.  NULL where the last such call gave no
+ * reason.  The text lasts as long as the program.
+ *
+ * A page that cannot be written says so in its report instead.
+ */
+GPDFSCENE_API const char * gpdfscene_writer_refusal(
+    const GPDFSCENE_Writer * writer);
 
 /**
  * Save the document.

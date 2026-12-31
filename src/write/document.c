@@ -405,6 +405,7 @@ GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
     config.document = &writer->document;
     writer->document.conformance = options ? options->conformance : 0;
     writer->document.accessible = options && options->accessible;
+    writer->document.require_glyphs = options && options->require_glyphs;
     result = gpdfw_sink_create(
         &writer->allocator, NULL, &config, &writer->sink, &writer->config);
   }
@@ -475,8 +476,10 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
   writer->config->width = width;
   writer->config->height = height;
   const size_t streams = gpdfw_structure_streams(&writer->document);
+  const bool missing = writer->document.missing_glyph;
   GSHSCENE_Result result = gshscene_sink_render(writer->sink, &request);
   if (result != GSHSCENE_OK) {
+    writer->document.missing_glyph = missing;
     gpdfw_structure_truncate(&writer->document, streams);
   }
   gshscene_report_destroy(own);
@@ -503,6 +506,7 @@ GPDFSCENE_Result gpdfscene_writer_add_link(
   points.height *= scale;
   points.to_x *= scale;
   points.to_y *= scale;
+  writer->document.refusal = NULL;
   return scene_result(gpdfw_add_link(&writer->document, &points));
 }
 
@@ -559,10 +563,16 @@ GPDFSCENE_Result gpdfscene_writer_set_destinations(GPDFSCENE_Writer * writer,
 
 GPDFSCENE_Result gpdfscene_writer_set_structure(GPDFSCENE_Writer * writer,
     const GPDFSCENE_Element * elements, size_t count, const char * language) {
-  return writer
-      ? scene_result(gpdfw_structure_set(
-            &writer->document, elements, count, language))
-      : GPDFSCENE_ERR_INVALID;
+  if (!writer) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  writer->document.refusal = NULL;
+  return scene_result(
+      gpdfw_structure_set(&writer->document, elements, count, language));
+}
+
+const char * gpdfscene_writer_refusal(const GPDFSCENE_Writer * writer) {
+  return writer ? writer->document.refusal : NULL;
 }
 
 GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
@@ -577,25 +587,37 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   defaults.structure = writer->config->uncompressed ? GPDF_STRUCTURE_TABLE
                                                     : GPDF_STRUCTURE_AUTO;
   const uint32_t conformance = writer->document.conformance;
-  if (conformance && options && options->encryption == GPDF_ENCRYPTION_SET) {
-    return GPDFSCENE_ERR_UNSUPPORTED;
-  }
   const bool accessible = writer->document.accessible;
-  if (accessible && options && options->encryption == GPDF_ENCRYPTION_SET &&
-      !(options->encrypt &&
-          (options->encrypt->permissions & GPDF_PERMIT_ACCESSIBILITY))) {
-    return GPDFSCENE_ERR_UNSUPPORTED;
-  }
   const bool tagged = conformance == GPDFSCENE_CONFORMANCE_PDFA_2A ||
       conformance == GPDFSCENE_CONFORMANCE_PDFA_3A;
   const bool text = tagged || conformance == GPDFSCENE_CONFORMANCE_PDFA_2U ||
       conformance == GPDFSCENE_CONFORMANCE_PDFA_3U;
-  if (tagged &&
-      (!gpdfw_structure_has_language(&writer->document) ||
-          gpdfw_fonts_private(&writer->document))) {
-    return GPDFSCENE_ERR_UNSUPPORTED;
+  const bool encrypting =
+      options && options->encryption == GPDF_ENCRYPTION_SET;
+  const char * why = NULL;
+  if (conformance && encrypting) {
+    why = "PDF/A: the document is encrypted";
   }
-  if ((accessible || text) && gpdfw_fonts_unmapped(&writer->document)) {
+  else if (accessible && encrypting &&
+      !(options->encrypt &&
+          (options->encrypt->permissions & GPDF_PERMIT_ACCESSIBILITY))) {
+    why = "PDF/UA: the encryption does not permit accessibility";
+  }
+  else if (tagged && !gpdfw_structure_has_language(&writer->document)) {
+    why = "PDF/A level A: the document has no structure and language";
+  }
+  else if (tagged && gpdfw_fonts_private(&writer->document)) {
+    why = "PDF/A level A: text in a private use area";
+  }
+  else if ((accessible || text) && gpdfw_fonts_unmapped(&writer->document)) {
+    why = "a glyph has no text to map it to";
+  }
+  else if (writer->document.require_glyphs &&
+      writer->document.missing_glyph) {
+    why = "a font lacks a glyph the text asks for";
+  }
+  writer->document.refusal = why;
+  if (why) {
     return GPDFSCENE_ERR_UNSUPPORTED;
   }
   GSHSCENE_Result fonts = gpdfw_fonts_finish(&writer->document);

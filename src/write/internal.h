@@ -107,6 +107,9 @@ typedef struct {
   size_t link_count;
   bool outlined;
   uint32_t conformance;  /* A GPDFSCENE_Conformance. */
+  const char * refusal;  /* Why the last refusal was, or NULL. */
+  bool missing_glyph;    /* A run has a glyph its font lacks. */
+  bool require_glyphs;   /* And that refuses the save. */
   bool intended;         /* The output intent is written. */
   bool accessible;       /* PDF/UA-1 was asked. */
   /* The destinations' names as written, in the order of their bytes. */
@@ -224,7 +227,8 @@ bool gpdfw_structure_has_language(const Gpdfw_Document * document);
 GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document);
 /* Whether the structure is one PDF/UA-1 allows. */
 GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
-    const GPDFSCENE_Element * elements, size_t count, const char * language);
+    const GPDFSCENE_Element * elements, size_t count, const char * language,
+    const char ** why);
 GSHSCENE_Result gpdfw_ua_finish(Gpdfw_Document * document);
 
 /** How a sink is configured. */

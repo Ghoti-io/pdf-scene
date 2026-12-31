@@ -1177,11 +1177,11 @@ string structure_of(const string & bytes) {
 }
 
 const GPDFSCENE_Element ELEMENTS[] = {
-    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
-    {"H1", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
-    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr", GPDFSCENE_SCOPE_NONE, 0, 0},
-    {"Figure", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
-    {"Span", 2, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0},
+    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
+    {"H1", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
+    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr", GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
+    {"Figure", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
+    {"Span", 2, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
 };
 
 /** A tagged document of one page; `result` is what adding it returned. */
@@ -1656,13 +1656,13 @@ TEST(Write, AStructureThatIsNotOneIsRefused) {
   ASSERT_EQ(
       gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
   const std::vector<std::vector<GPDFSCENE_Element>> bad = {
-      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
-      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
-      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
-      {{"P", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
-      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr, GPDFSCENE_SCOPE_NONE, 0, 0}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80", GPDFSCENE_SCOPE_NONE, 0, 0}},
+      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
+      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
+      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
+      {{"P", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80", GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
   };
   for (const auto & elements : bad) {
     EXPECT_EQ(gpdfscene_writer_set_structure(
@@ -3581,6 +3581,157 @@ TEST(Write, ATablesSpannedCellsFillItsRows) {
   EXPECT_FALSE(fits({{{0, 0}, {2, 0}, {0, 0}}, {{0, 2}, {0, 0}}}));
 }
 
+TEST(Write, ACellNamesTheCellsThatHeadIt) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  /* Table(0) of a head row (1: TH 2, TH 3) and a body (4) of a row (5: TD 6);
+   * and another table (7) with a row (8) and a TH (9). */
+  const char * types[] = {"Table", "TR", "TH", "TH", "TBody", "TR", "TD",
+      "Table", "TR", "TH"};
+  const size_t parents[] = {NONE, 0, 1, 1, 0, 4, 5, NONE, 7, 8};
+  std::vector<GPDFSCENE_Element> elements(10);
+  for (size_t i = 0; i < 10; i++) {
+    elements[i].type = types[i];
+    elements[i].parent = parents[i];
+  }
+  const auto set = [&](size_t cell, std::vector<size_t> headers,
+                       GPDFSCENE_Writer * writer) {
+    std::vector<GPDFSCENE_Element> with = elements;
+    with[cell].headers = headers.data();
+    with[cell].header_count = headers.size();
+    return gpdfscene_writer_set_structure(
+        writer, with.data(), with.size(), "en");
+  };
+  const auto refused = [&](size_t cell, std::vector<size_t> headers) {
+    GPDFSCENE_Writer * writer = nullptr;
+    EXPECT_EQ(
+        gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
+    const GPDFSCENE_Result result = set(cell, headers, writer);
+    gpdfscene_writer_destroy(writer);
+    return result == GPDFSCENE_ERR_INVALID;
+  };
+  EXPECT_FALSE(refused(6, {2, 3}));
+  EXPECT_FALSE(refused(3, {2}));
+  EXPECT_TRUE(refused(6, {9}));  /* Of another table. */
+  EXPECT_TRUE(refused(6, {6}));  /* Itself. */
+  EXPECT_TRUE(refused(2, {2}));
+  EXPECT_TRUE(refused(6, {1}));  /* Not a TH. */
+  EXPECT_TRUE(refused(6, {10})); /* No element. */
+  EXPECT_TRUE(refused(5, {2}));  /* Not a cell. */
+  EXPECT_TRUE(refused(6, std::vector<size_t>(GPDFSCENE_MOST_HEADERS + 1, 2)));
+
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  ASSERT_EQ(set(6, {3, 2}, writer), GPDFSCENE_OK);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDF_SaveOptions save = {};
+  save.structure = GPDF_STRUCTURE_TABLE;
+  string out;
+  ASSERT_EQ(
+      gpdfscene_writer_save(writer, &save, collect, &out), GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+  EXPECT_TRUE(has(out, "/Headers [(elem0000003) (elem0000002)]"));
+  EXPECT_EQ(occurrences(out, "/ID (elem000000"), 2u);
+  EXPECT_TRUE(has(out, "/IDTree"));
+}
+
+TEST(Write, ARefusalSaysWhichRule) {
+  GPDFSCENE_Write_Options options = {};
+  options.accessible = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_refusal(writer), nullptr);
+  EXPECT_EQ(gpdfscene_writer_refusal(nullptr), nullptr);
+  const auto why = [&](std::vector<std::pair<const char *, size_t>> tree,
+                       const char * language = "en") {
+    std::vector<GPDFSCENE_Element> elements(tree.size());
+    for (size_t i = 0; i < tree.size(); i++) {
+      elements[i].type = tree[i].first;
+      elements[i].parent = tree[i].second;
+    }
+    EXPECT_EQ(gpdfscene_writer_set_structure(
+                  writer, elements.data(), elements.size(), language),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    const char * said = gpdfscene_writer_refusal(writer);
+    return string(said ? said : "");
+  };
+  EXPECT_TRUE(has(why({{"P", NONE}}, ""), "no language"));
+  EXPECT_TRUE(has(why({{"Odd", NONE}}), "standard"));
+  EXPECT_TRUE(has(why({{"TR", NONE}}), "not allowed where"));
+  EXPECT_TRUE(
+      has(why({{"Table", NONE}, {"TR", 0}, {"TH", 1}}), "no scope"));
+  EXPECT_TRUE(has(why({{"Figure", NONE}}), "alternate"));
+  EXPECT_TRUE(has(why({{"Table", NONE}, {"TR", 0}}), "fill its rows"));
+  EXPECT_TRUE(has(why({{"H2", NONE}}), "skipped"));
+  EXPECT_TRUE(has(why({{"H", NONE}, {"H", NONE}}), "two H"));
+  EXPECT_TRUE(has(why({{"H1", NONE}, {"H", NONE}}), "numbered"));
+  /* Or no title. */
+  GPDFSCENE_Writer * untitled = nullptr;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &untitled), GPDFSCENE_OK);
+  GPDFSCENE_Element element = {};
+  element.type = "P";
+  element.parent = NONE;
+  ASSERT_EQ(gpdfscene_writer_set_structure(untitled, &element, 1, "en"),
+      GPDFSCENE_OK);
+  string none;
+  EXPECT_EQ(gpdfscene_writer_save(untitled, nullptr, collect, &none),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(string(gpdfscene_writer_refusal(untitled)), "no title"));
+  gpdfscene_writer_destroy(untitled);
+  /* A save says why too: here there is no structure. */
+  string out;
+  EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(string(gpdfscene_writer_refusal(writer)), "not tagged"));
+  gpdfscene_writer_destroy(writer);
+}
+
+TEST(Write, AMissingGlyphCanRefuseTheSave) {
+  for (int both = 0; both < 4; both++) {
+    const bool accessible = both & 1;
+    const bool required = both & 2;
+    Font font;
+    Scene s;
+    font.show(s, {0}, 10, "?", {0});
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    GPDFSCENE_Write_Options options = {};
+    options.accessible = accessible;
+    options.require_glyphs = required;
+    GPDFSCENE_Writer * writer = nullptr;
+    ASSERT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    GPDFSCENE_Element element = {};
+    element.type = "P";
+    element.parent = NONE;
+    ASSERT_EQ(gpdfscene_writer_set_structure(writer, &element, 1, "en"),
+        GPDFSCENE_OK);
+    ASSERT_EQ(gpdfscene_writer_add_page(
+                  writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+        GPDFSCENE_OK);
+    GPDF_Metadata values = {};
+    values.values[GPDF_INFO_TITLE] = "Title";
+    EXPECT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer),
+                  &values, 1u << GPDF_INFO_TITLE),
+        GPDF_OK);
+    string out;
+    EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+        required ? GPDFSCENE_ERR_UNSUPPORTED : GPDFSCENE_OK);
+    if (required) {
+      EXPECT_TRUE(
+          has(string(gpdfscene_writer_refusal(writer)), "lacks a glyph"));
+    }
+    gpdfscene_writer_destroy(writer);
+  }
+}
+
 TEST(Write, AnAccessibleEntryHasWhatAReaderNeeds) {
   GPDFSCENE_Write_Options options = {};
   options.accessible = true;
@@ -3702,10 +3853,10 @@ TEST(Write, AnAccessibleDocumentSaysSoAndShowsItsTitle) {
   EXPECT_TRUE(has(pdf, ">1</pdfuaid:part>"));
   EXPECT_TRUE(has(pdf, "/DisplayDocTitle true"));
   EXPECT_TRUE(has(pdf, "/Tabs /S"));
-  EXPECT_TRUE(has(pdf, "/ID (note0000002)"));
-  EXPECT_TRUE(has(pdf, "/ID (note0000004)"));
+  EXPECT_TRUE(has(pdf, "/ID (elem0000002)"));
+  EXPECT_TRUE(has(pdf, "/ID (elem0000004)"));
   EXPECT_TRUE(has(pdf, "/IDTree"));
-  EXPECT_TRUE(has(pdf, "(note0000002) "));
+  EXPECT_TRUE(has(pdf, "(elem0000002) "));
   string refused;
   EXPECT_EQ(save_accessible(nullptr, true, 0, false, &refused),
       GPDFSCENE_ERR_UNSUPPORTED);

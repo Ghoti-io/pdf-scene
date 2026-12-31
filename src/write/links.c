@@ -115,6 +115,8 @@ GSHSCENE_Result gpdfw_add_link(
   if (document->accessible &&
       (!link->description || !*link->description || !link->element ||
           strcmp(gpdfw_structure_type(document, link->element - 1), "Link"))) {
+    document->refusal =
+        "PDF/UA: a link needs a Link element and a description";
     return GSHSCENE_ERR_UNSUPPORTED;
   }
   if (document->link_count == GPDFW_MOST_LINKS) {

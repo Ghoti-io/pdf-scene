@@ -53,6 +53,7 @@
 #define gpdfscene_writer_add_page GHOTIIO_PDF_SCENE(gpdfscene_writer_add_page)
 #define gpdfscene_writer_document GHOTIIO_PDF_SCENE(gpdfscene_writer_document)
 #define gpdfscene_writer_save GHOTIIO_PDF_SCENE(gpdfscene_writer_save)
+#define gpdfscene_writer_refusal GHOTIIO_PDF_SCENE(gpdfscene_writer_refusal)
 #define gpdfscene_writer_add_link GHOTIIO_PDF_SCENE(gpdfscene_writer_add_link)
 #define gpdfscene_writer_set_destinations                                      \
   GHOTIIO_PDF_SCENE(gpdfscene_writer_set_destinations)

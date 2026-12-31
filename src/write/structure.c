@@ -39,6 +39,9 @@ typedef struct {
   uint32_t scope;
   uint32_t row_span;
   uint32_t column_span;
+  size_t * headers; /* The elements that head this cell. */
+  size_t header_count;
+  bool heads; /* Another cell names it so. */
 } Element;
 
 /* The marked content of one content stream: a page's, or a form's. */
@@ -95,6 +98,7 @@ void gpdfw_structure_clear(Gpdfw_Document * document) {
     release(a, s->elements[i].alternate);
     release(a, s->elements[i].actual_text);
     release(a, s->elements[i].language);
+    release(a, s->elements[i].headers);
   }
   gpdfw_structure_truncate(document, 0);
   release(a, s->annotations);
@@ -180,6 +184,38 @@ static GSHSCENE_Result copy(
   return GSHSCENE_OK;
 }
 
+/* The table a cell is of, through its row and perhaps a group of rows. */
+static size_t table_above(const GPDFSCENE_Element * elements, size_t at) {
+  while (at != GPDFSCENE_NO_PARENT && strcmp(elements[at].type, "Table")) {
+    const size_t parent = elements[at].parent;
+    at = parent < at ? parent : GPDFSCENE_NO_PARENT;
+  }
+  return at;
+}
+
+/* Whether what a cell names as its headers are TH cells of its table. */
+static bool headers_named(
+    const GPDFSCENE_Element * elements, size_t count, size_t cell) {
+  const GPDFSCENE_Element * e = &elements[cell];
+  if (!e->header_count) {
+    return true;
+  }
+  const size_t table = table_above(elements, cell);
+  if (!e->headers || e->header_count > GPDFSCENE_MOST_HEADERS ||
+      table == GPDFSCENE_NO_PARENT) {
+    return false;
+  }
+  for (size_t i = 0; i < e->header_count; i++) {
+    const size_t at = e->headers[i];
+    if (at >= count || at == cell || !is_type(elements[at].type) ||
+        strcmp(elements[at].type, "TH") ||
+        table_above(elements, at) != table) {
+      return false;
+    }
+  }
+  return true;
+}
+
 GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
     const GPDFSCENE_Element * elements, size_t count, const char * language) {
   const GPDF_Allocator * a = document->allocator;
@@ -198,15 +234,18 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
         (elements[i].scope && strcmp(elements[i].type, "TH")) ||
         elements[i].row_span > GPDFSCENE_MOST_SPAN ||
         elements[i].column_span > GPDFSCENE_MOST_SPAN ||
-        ((elements[i].row_span || elements[i].column_span) &&
+        ((elements[i].row_span || elements[i].column_span ||
+             elements[i].header_count) &&
             strcmp(elements[i].type, "TH") &&
-            strcmp(elements[i].type, "TD"))) {
+            strcmp(elements[i].type, "TD")) ||
+        !headers_named(elements, count, i)) {
       return GSHSCENE_ERR_INVALID;
     }
   }
   if (document->accessible) {
     const GSHSCENE_Result allowed =
-        gpdfw_ua_structure(a, elements, count, language);
+        gpdfw_ua_structure(
+            a, elements, count, language, &document->refusal);
     if (allowed != GSHSCENE_OK) {
       return allowed;
     }
@@ -227,6 +266,18 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
     e->row_span = elements[i].row_span;
     e->column_span = elements[i].column_span;
     result = copy(a, elements[i].type, &e->type);
+    if (result == GSHSCENE_OK && elements[i].header_count) {
+      e->headers =
+          a->malloc_fn(a->ctx, elements[i].header_count * sizeof *e->headers);
+      if (!e->headers) {
+        result = GSHSCENE_ERR_OOM;
+      }
+      else {
+        memcpy(e->headers, elements[i].headers,
+            elements[i].header_count * sizeof *e->headers);
+        e->header_count = elements[i].header_count;
+      }
+    }
     if (result == GSHSCENE_OK) {
       result = copy(a, elements[i].alternate, &e->alternate);
     }
@@ -235,6 +286,11 @@ GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
     }
     if (result == GSHSCENE_OK) {
       result = copy(a, elements[i].language, &e->language);
+    }
+  }
+  for (size_t i = 0; i < s->count && result == GSHSCENE_OK; i++) {
+    for (size_t k = 0; k < s->elements[i].header_count; k++) {
+      s->elements[s->elements[i].headers[k]].heads = true;
     }
   }
   if (result != GSHSCENE_OK) {
@@ -438,15 +494,16 @@ static GSHSCENE_Result object_reference(Gpdfw_Document * document,
   return result;
 }
 
-/* A note has an identifier (PDF/UA), which the tree's root maps back to it.
- * Fixed width, so the elements' order is the names' order. */
-static bool is_note(const Element * e) {
-  return !strcmp(e->type, "Note");
+/* A note has an identifier (PDF/UA), and so has a cell another names as its
+ * header; the tree's root maps it back.  Fixed width, so the elements' order is
+ * the names' order. */
+static bool identified(const Element * e) {
+  return e->heads || !strcmp(e->type, "Note");
 }
 
 static GSHSCENE_Result identifier(
     Gpdfw_Document * document, size_t index, const GPDF_Object ** out) {
-  char name[12] = "note";
+  char name[12] = "elem";
   for (int digit = 10; digit >= 4; digit--, index /= 10) {
     name[digit] = (char)('0' + index % 10);
   }
@@ -461,7 +518,7 @@ static GSHSCENE_Result id_tree(
   const GPDF_Allocator * a = document->allocator;
   size_t notes = 0;
   for (size_t i = 0; i < s->count; i++) {
-    notes += is_note(&s->elements[i]);
+    notes += identified(&s->elements[i]);
   }
   *out = NULL;
   if (!notes) {
@@ -472,7 +529,7 @@ static GSHSCENE_Result id_tree(
   GSHSCENE_Result result = names ? GSHSCENE_OK : GSHSCENE_ERR_OOM;
   size_t used = 0;
   for (size_t i = 0; i < s->count && result == GSHSCENE_OK; i++) {
-    if (is_note(&s->elements[i])) {
+    if (identified(&s->elements[i])) {
       result = identifier(document, i, &names[used++]);
       if (result == GSHSCENE_OK) {
         result = reference(document, s->refs[i], &names[used++]);
@@ -496,8 +553,8 @@ static GSHSCENE_Result id_tree(
 static GSHSCENE_Result table_attributes(
     Gpdfw_Document * document, const Element * e, const GPDF_Object ** out) {
   static const char * const scopes[] = {"Row", "Column", "Both"};
-  const char * keys[4] = {"O"};
-  const GPDF_Object * values[4] = {0};
+  const char * keys[5] = {"O"};
+  const GPDF_Object * values[5] = {0};
   size_t used = 1;
   GSHSCENE_Result result = gpdfw_name(document, "Table", &values[0]);
   if (result == GSHSCENE_OK && e->scope) {
@@ -511,6 +568,21 @@ static GSHSCENE_Result table_attributes(
   if (result == GSHSCENE_OK && e->column_span) {
     keys[used] = "ColSpan";
     result = integer(document, e->column_span, &values[used++]);
+  }
+  if (result == GSHSCENE_OK && e->header_count) {
+    const GPDF_Allocator * a = document->allocator;
+    const GPDF_Object ** names =
+        a->malloc_fn(a->ctx, e->header_count * sizeof *names);
+    result = names ? GSHSCENE_OK : GSHSCENE_ERR_OOM;
+    for (size_t i = 0; i < e->header_count && result == GSHSCENE_OK; i++) {
+      result = identifier(document, e->headers[i], &names[i]);
+    }
+    if (result == GSHSCENE_OK) {
+      keys[used] = "Headers";
+      result = gpdfw_result(gpdf_object_new_array(
+          document->arena, names, e->header_count, &values[used++]));
+    }
+    release(a, names);
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_dictionary(document, keys, values, used, out);
@@ -573,11 +645,12 @@ static GSHSCENE_Result element_object(Gpdfw_Document * document, size_t index,
       result = gpdfw_text_string(document, texts[i], &values[used++]);
     }
   }
-  if (result == GSHSCENE_OK && (e->scope || e->row_span || e->column_span)) {
+  if (result == GSHSCENE_OK &&
+      (e->scope || e->row_span || e->column_span || e->header_count)) {
     keys[used] = "A";
     result = table_attributes(document, e, &values[used++]);
   }
-  if (result == GSHSCENE_OK && is_note(e)) {
+  if (result == GSHSCENE_OK && identified(e)) {
     keys[used] = "ID";
     result = identifier(document, index, &values[used++]);
   }
