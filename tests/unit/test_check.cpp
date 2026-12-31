@@ -21,7 +21,7 @@
 /**
  * @file
  *
- * The rules of PDF/A-2 that need the fonts read.
+ * The rules of PDF/A and PDF/UA that need the fonts read.
  */
 
 #include <ghoti.io/pdf-scene/check.h>
@@ -47,13 +47,18 @@ string stream(const string & dictionary, const string & data) {
 /* One page showing `content`, with `font` as /F (object 5), its descriptor
  * object 6 and its program object 7. */
 string file_of(const string & content, const string & font,
-    const string & descriptor, const string & program) {
-  const std::vector<string> objects = {"<</Type /Catalog /Pages 2 0 R>>",
+    const string & descriptor, const string & program,
+    const std::vector<string> & more = {}, const string & catalog = "",
+    const string & page = "") {
+  std::vector<string> objects = {
+      "<</Type /Catalog /Pages 2 0 R " + catalog + ">>",
       "<</Type /Pages /Kids [3 0 R] /Count 1>>",
       "<</Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R "
-      "/Resources <</Font <</F 5 0 R>>>>>>",
+      "/Resources <</Font <</F 5 0 R>>>>" +
+          page + ">>",
       stream("", content), "<<" + font + ">>", "<<" + descriptor + ">>",
       stream("", program)};
+  objects.insert(objects.end(), more.begin(), more.end());
   string out = "%PDF-1.7\n";
   std::vector<size_t> offsets;
   for (size_t i = 0; i < objects.size(); i++) {
@@ -61,13 +66,14 @@ string file_of(const string & content, const string & font,
     out += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
   }
   const size_t at = out.size();
-  out += "xref\n0 8\n0000000000 65535 f \n";
+  const string size = std::to_string(objects.size() + 1);
+  out += "xref\n0 " + size + "\n0000000000 65535 f \n";
   for (size_t offset : offsets) {
     char line[32];
     snprintf(line, sizeof line, "%010zu 00000 n \n", offset);
     out += line;
   }
-  return out + "trailer\n<</Size 8 /Root 1 0 R>>\nstartxref\n" +
+  return out + "trailer\n<</Size " + size + " /Root 1 0 R>>\nstartxref\n" +
       std::to_string(at) + "\n%%EOF\n";
 }
 
@@ -257,6 +263,96 @@ TEST(PdfaFonts, PdfUaNamesTheRulesItsOwnWay) {
   EXPECT_EQ(ua(type1("BT /F 10 Tf (A) Tj ET", "", "500",
                 "/Type /FontDescriptor /Flags 4 /FontFile 7 0 R")),
       Rules{"7.21.7-1"});
+}
+
+/* A file whose glyph A is U+E000, shown by `content`, with a structure tree
+ * whose one element has `element` in it. */
+string private_use(const string & content, const string & element = "",
+    const string & tree = "/Nums [0 [9 0 R]]", const string & above = "") {
+  return file_of(content,
+      SIMPLE + "/FirstChar 65 /Widths [500 500 500] /ToUnicode 8 0 R",
+      EMBEDDED, fonts::type1(),
+      {stream("", "1 beginbfchar <41> <E000> endbfchar"),
+          "<</Type /StructElem /S /P /P 10 0 R " + element + ">>",
+          "<</Type /StructElem /S /Sect /K [9 0 R] " + above + ">>",
+          "<</Type /StructTreeRoot /ParentTree 12 0 R>>",
+          "<<" + tree + ">>"},
+      "/StructTreeRoot 11 0 R", " /StructParents 0");
+}
+
+TEST(PdfaFonts, LevelAAsksForTheTextOfPrivateUse) {
+  const Rules fault{"6.2.11.7.3-1"};
+  const string show = "/P <</MCID 0>> BDC BT /F 10 Tf (A) Tj ET EMC";
+  const auto a = [](const string & bytes) {
+    return broken(bytes, GPDF_CHECK_PDFA_2A);
+  };
+  EXPECT_EQ(a(private_use(show)), fault);
+  EXPECT_EQ(broken(private_use(show), GPDF_CHECK_PDFA_2U), Rules{});
+  /* Said on the marked content, on its element, or on one above it. */
+  EXPECT_EQ(a(private_use("/Span <</ActualText (a)>> BDC " + show + " EMC")),
+      Rules{});
+  EXPECT_EQ(a(private_use(show, "/ActualText (a)")), Rules{});
+  EXPECT_EQ(
+      a(private_use(show, "", "/Nums [0 [9 0 R]]", "/ActualText (a)")),
+      Rules{});
+  EXPECT_EQ(a(private_use(show, "",
+                "/Kids [<</Limits [0 0] /Nums [0 [10 0 R]]>>]")),
+      fault);
+  EXPECT_EQ(a(private_use(show, "/ActualText (a)",
+                "/Kids [<</Limits [5 9] /Nums [0 [10 0 R]]>>"
+                " <</Limits [0 0] /Nums [0 [9 0 R]]>>]")),
+      Rules{});
+  /* Content under no id has no element to say it. */
+  EXPECT_EQ(a(private_use("BT /F 10 Tf (A) Tj ET", "/ActualText (a)")), fault);
+}
+
+TEST(PdfaFonts, EachStandardNumbersTheRulesItsOwnWay) {
+  const string bare = file_of("BT /F 10 Tf (A) Tj ET",
+      "/Type /Font /Subtype /Type1 /BaseFont /Helvetica", "", "");
+  EXPECT_EQ(broken(bare, GPDF_CHECK_PDFA_1B), Rules{"6.3.4-1"});
+  EXPECT_EQ(broken(bare, GPDF_CHECK_PDFA_3B), Rules{"6.2.11.4.1-1"});
+  EXPECT_EQ(broken(bare, GPDF_CHECK_PDFA_4), Rules{"6.2.10.4.1-1"});
+}
+
+TEST(PdfaFonts, PartOneAsksEverySubsetForItsCharSet) {
+  const string show = "BT /F 10 Tf (A) Tj ET";
+  const auto with = [&](const string & names, const string & content) {
+    return broken(type1(content, "", "500",
+                      "/Type /FontDescriptor /Flags 32 /CharSet (" + names +
+                          ") /FontFile 7 0 R"),
+        GPDF_CHECK_PDFA_1B);
+  };
+  EXPECT_EQ(broken(type1(show), GPDF_CHECK_PDFA_1B), Rules{"6.3.5-2"});
+  /* The glyphs shown are asked for, and no others. */
+  EXPECT_EQ(with("/sq", show), Rules{});
+  EXPECT_EQ(with("/sq/none", show), Rules{});
+  EXPECT_EQ(with("/b", show), Rules{"6.3.5-2"});
+  EXPECT_EQ(with("/b", "BT /F 10 Tf 3 Tr (A) Tj ET"), Rules{});
+  /* A whole font needs none. */
+  EXPECT_EQ(broken(file_of(show,
+                       "/Type /Font /Subtype /Type1 /BaseFont /T "
+                       "/FontDescriptor 6 0 R /FirstChar 65 /Widths [500]",
+                       EMBEDDED, fonts::type1()),
+                GPDF_CHECK_PDFA_1B),
+      Rules{});
+}
+
+TEST(PdfaFonts, ATypeThreeGlyphSaysItsOwnWidth) {
+  const auto with = [](const string & width, const string & proc,
+                        const string & content = "BT /F 10 Tf (AA) Tj ET") {
+    return broken(file_of(content,
+        "/Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] "
+        "/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /Widths [" +
+            width + "] /Encoding <</Differences [65 /g]>> "
+            "/CharProcs <</g 7 0 R>>",
+        "", proc));
+  };
+  EXPECT_EQ(with("500", "500 0 d0"), Rules{});
+  EXPECT_EQ(with("501", "500 0 0 0 500 500 d1"), Rules{});
+  EXPECT_EQ(with("502", "500 0 d0"), Rules{"6.2.11.5-1"});
+  EXPECT_EQ(with("0", "500 0 0 0 500 500 d1"), Rules{"6.2.11.5-1"});
+  EXPECT_EQ(with("0", "500 0 m"), Rules{});
+  EXPECT_EQ(with("0", "500 0 d0", "BT /F 10 Tf 3 Tr (A) Tj ET"), Rules{});
 }
 
 TEST(PdfaFonts, ArgumentsAreChecked) {

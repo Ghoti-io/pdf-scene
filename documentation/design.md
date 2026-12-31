@@ -269,14 +269,16 @@ its annotations are links flagged to be printed. veraPDF accepts, at both
 levels, what this writes of the pages of the pdf.js test files. A sink takes no
 conformance: it writes one page stream into another's document.
 
-`gpdfscene_check()` checks a document against PDF/A-2b, 2u or PDF/UA-1: the
-rules of `gpdf_check()`, and those that need the text of the pages and the font
-programs — embedding, glyphs present, widths, CharSet and CIDSet, the `cmap`
-of a TrueType font and the names of its differences, `.notdef`, and under level
-U and PDF/UA what each glyph says.  As there, each was established by
-veraPDF's verdicts.  On its 1,008 level B and U test files the two agree about
-these rules on 1,006, differing about one missing glyph in a composite
-TrueType font and one width; on its 297 PDF/UA-1 files they agree on all.
+`gpdfscene_check()` checks a document against any level `gpdf_check()` knows,
+PDF/A-1 to PDF/A-4 and PDF/UA-1: its rules, and those that need the text of
+the pages and the font programs — embedding, glyphs present, widths (a Type 3
+glyph's own included), CharSet and CIDSet, the `cmap` of a TrueType font and
+the names of its differences, `.notdef`, and where the level asks, what each
+glyph says.  Each standard numbers these rules its own way.  As there, each was
+established by veraPDF's verdicts.  On the 1,157 files of its PDF/A-1a, 1b,
+2a, 3b, 4, 4e and 4f folders the two agree about these rules on all but two
+deliberately broken TrueType files; on its 1,008 level 2B and 2U files and its
+297 PDF/UA-1 files they agree on all.
 
 ### PDF/UA
 

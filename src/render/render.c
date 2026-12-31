@@ -2861,7 +2861,17 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
         break;
       }
       if (in->seen) {
-        in->seen->code(in->seen->user, font, &code, state->text_mode);
+        size_t open = 0;
+        while (open < in->mark_count && !in->actual[open]) {
+          open++;
+        }
+        size_t under = in->mark_count;
+        while (under > 0 && in->mcids[under - 1] < 0) {
+          under--;
+        }
+        in->seen->code(in->seen->user, font, &code, state->text_mode,
+            open < in->mark_count, under ? in->mcids[under - 1] : -1,
+            under ? in->streams[under - 1] : 0);
       }
       if (code.missing && visible) {
         note(in, GPDFSCENE_SKIPPED_TEXT);

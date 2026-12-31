@@ -13,6 +13,7 @@
  */
 
 #include <ghoti.io/pdf-scene/check.h>
+#include <ghoti.io/pdf/page.h>
 #include <ghoti.io/pdf-scene/text.h>
 #include <ghoti.io/font/cmap.h>
 #include <ghoti.io/font/glyph.h>
@@ -28,13 +29,15 @@
 typedef struct Check {
   GPDF_Doc * doc;
   const gpdfscene_Font * last; /* Whose subset was looked at. */
+  const gpdfscene_Font * drawn; /* Whose Type 3 widths were, */
+  uint8_t looked[32];           /* and which codes of it. */
   GPDF_CheckReport * report;
   GPDF_CheckLevel level;
   size_t page;
   GPDFSCENE_Result result;
 } Check;
 
-/* What is found, by its clause and test in PDF/A-2 and in PDF/UA-1. */
+/* What is found, by its clause and test in each standard. */
 typedef enum {
   UNEMBEDDED,
   MISSING_GLYPH,
@@ -46,33 +49,72 @@ typedef enum {
   SYMBOL_CMAP,
   UNMAPPED,
   NOT_A_CHARACTER,
+  PRIVATE_USE,
   NOTDEF,
 } Fault;
 
+/* A rule's place in one standard; a NULL clause where it asks nothing. */
+typedef struct {
+  const char * clause;
+  int test;
+} Place;
+
+/* The standards that number their rules alike. */
+typedef enum { PART_1, PART_2_AND_3, PART_4, ACCESSIBLE, FAMILIES } Family;
+
+static Family family_of(GPDF_CheckLevel level) {
+  switch (level) {
+  case GPDF_CHECK_PDFA_1A:
+  case GPDF_CHECK_PDFA_1B:
+    return PART_1;
+  case GPDF_CHECK_PDFA_4:
+  case GPDF_CHECK_PDFA_4E:
+  case GPDF_CHECK_PDFA_4F:
+    return PART_4;
+  case GPDF_CHECK_PDFUA_1:
+    return ACCESSIBLE;
+  default:
+    return PART_2_AND_3;
+  }
+}
+
+/* Whether the level asks that text be recoverable: U, A and PDF/UA. */
+static bool wants_text(GPDF_CheckLevel level) {
+  return level != GPDF_CHECK_PDFA_1B && level != GPDF_CHECK_PDFA_2B &&
+      level != GPDF_CHECK_PDFA_3B;
+}
+
 static void found(Check * check, Fault fault) {
-  static const struct {
-    const char * a;
-    const char * ua;
-    int a_test;
-    int ua_test;
-  } rules[] = {
-      {"6.2.11.4.1", "7.21.4.1", 1, 1},
-      {"6.2.11.4.1", "7.21.4.1", 2, 2},
-      {"6.2.11.4.2", "7.21.4.2", 1, 1},
-      {"6.2.11.4.2", "7.21.4.2", 2, 2},
-      {"6.2.11.5", "7.21.5", 1, 1},
-      {"6.2.11.6", "7.21.6", 1, 1},
-      {"6.2.11.6", "7.21.6", 2, 2},
-      {"6.2.11.6", "7.21.6", 4, 4},
-      {"6.2.11.7.2", "7.21.7", 1, 1},
-      {"6.2.11.7.2", "7.21.7", 2, 2},
-      {"6.2.11.8", "7.21.8", 1, 1},
+  static const Place places[][FAMILIES] = {
+      [UNEMBEDDED] = {{"6.3.4", 1}, {"6.2.11.4.1", 1}, {"6.2.10.4.1", 1},
+          {"7.21.4.1", 1}},
+      [MISSING_GLYPH] = {{"6.3.5", 1}, {"6.2.11.4.1", 2}, {"6.2.10.4.1", 2},
+          {"7.21.4.1", 2}},
+      [CHARSET] = {{"6.3.5", 2}, {"6.2.11.4.2", 1}, {NULL, 0},
+          {"7.21.4.2", 1}},
+      [CIDSET] = {{"6.3.5", 3}, {"6.2.11.4.2", 2}, {NULL, 0},
+          {"7.21.4.2", 2}},
+      [WIDTH] = {{"6.3.6", 1}, {"6.2.11.5", 1}, {"6.2.10.5", 1},
+          {"7.21.5", 1}},
+      [CMAP_UNUSABLE] = {{NULL, 0}, {"6.2.11.6", 1}, {"6.2.10.6", 1},
+          {"7.21.6", 1}},
+      [DIFFERENCES] = {{"6.3.7", 1}, {"6.2.11.6", 2}, {"6.2.10.6", 2},
+          {"7.21.6", 2}},
+      [SYMBOL_CMAP] = {{"6.3.7", 3}, {"6.2.11.6", 4}, {"6.2.10.6", 4},
+          {"7.21.6", 4}},
+      [UNMAPPED] = {{"6.3.8", 1}, {"6.2.11.7.2", 1}, {NULL, 0},
+          {"7.21.7", 1}},
+      [NOT_A_CHARACTER] = {{NULL, 0}, {"6.2.11.7.2", 2}, {"6.2.10.7", 1},
+          {"7.21.7", 2}},
+      [PRIVATE_USE] = {{NULL, 0}, {"6.2.11.7.3", 1}, {NULL, 0}, {NULL, 0}},
+      [NOTDEF] = {{NULL, 0}, {"6.2.11.8", 1}, {"6.2.10.9", 1},
+          {"7.21.8", 1}},
   };
+  const Place * place = &places[fault][family_of(check->level)];
   const GPDF_Ref none = {0, 0};
-  const bool ua = check->level == GPDF_CHECK_PDFUA_1;
-  if (gpdf_check_report_add(check->report,
-          ua ? rules[fault].ua : rules[fault].a,
-          ua ? rules[fault].ua_test : rules[fault].a_test, none,
+  /* A level the clause is not part of refuses it, which says nothing. */
+  if (place->clause &&
+      gpdf_check_report_add(check->report, place->clause, place->test, none,
           check->page) == GPDF_ERR_OOM) {
     check->result = GPDFSCENE_ERR_OOM;
   }
@@ -170,8 +212,141 @@ static void truetype(
   }
 }
 
+/* Whether a font's name is a subset's: six capitals and a plus before it. */
+static bool is_subset(Check * check, const GPDF_Object * object) {
+  const uint8_t * name = NULL;
+  size_t length = 0;
+  if (gpdf_object_name(get(check, object, "BaseFont"), &name, &length) !=
+          GPDF_OK ||
+      length < 7 || name[6] != '+') {
+    return false;
+  }
+  for (size_t i = 0; i < 6; i++) {
+    if (name[i] < 'A' || name[i] > 'Z') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* PDF/A-1 asks every subset for its set of glyphs: a Type 1 font's CharSet
+ * names those shown, and a composite font has a CIDSet. */
+static void part_one_sets(
+    Check * check, const gpdfscene_Facts * facts, bool shown) {
+  const GPDF_Object * object = facts->object;
+  const uint8_t * set = NULL;
+  size_t length = 0;
+  if (!is_subset(check, object)) {
+    return;
+  }
+  if (facts->composite) {
+    object = gpdf_array_get(get(check, object, "DescendantFonts"), 0);
+    if (gpdf_doc_get(check->doc, object, &object) != GPDF_OK ||
+        gpdf_object_type(get(check,
+            get(check, object, "FontDescriptor"), "CIDSet")) !=
+            GPDF_OBJECT_STREAM) {
+      found(check, CIDSET);
+    }
+    return;
+  }
+  if (gpdf_object_name(get(check, object, "Subtype"), &set, &length) !=
+          GPDF_OK ||
+      length < 5 || memcmp(set + length - 5, "Type1", 5)) {
+    return;
+  }
+  if (gpdf_object_string(get(check, get(check, object, "FontDescriptor"),
+                             "CharSet"),
+          &set, &length) != GPDF_OK ||
+      (shown && facts->name[0] && strcmp(facts->name, ".notdef") &&
+          !gpdfscene_charset_lists(set, length, facts->name))) {
+    found(check, CHARSET);
+  }
+}
+
+/* The value the number tree at `node` has for `key`, or NULL. */
+static const GPDF_Object * numbered(
+    Check * check, const GPDF_Object * node, int64_t key, int depth) {
+  const GPDF_Object * numbers = get(check, node, "Nums");
+  const GPDF_Object * kids = get(check, node, "Kids");
+  for (size_t i = 0; i + 1 < gpdf_array_count(numbers); i += 2) {
+    int64_t at = 0;
+    if (gpdf_object_integer(gpdf_array_get(numbers, i), &at) == GPDF_OK &&
+        at == key) {
+      return gpdf_array_get(numbers, i + 1);
+    }
+  }
+  for (size_t i = 0; depth < 32 && i < gpdf_array_count(kids); i++) {
+    const GPDF_Object * kid = NULL;
+    int64_t least = 0;
+    int64_t most = 0;
+    if (gpdf_doc_get(check->doc, gpdf_array_get(kids, i), &kid) != GPDF_OK) {
+      continue;
+    }
+    const GPDF_Object * limits = get(check, kid, "Limits");
+    if (gpdf_object_integer(gpdf_array_get(limits, 0), &least) == GPDF_OK &&
+        gpdf_object_integer(gpdf_array_get(limits, 1), &most) == GPDF_OK &&
+        (key < least || key > most)) {
+      continue;
+    }
+    const GPDF_Object * value = numbered(check, kid, key, depth + 1);
+    if (value) {
+      return value;
+    }
+  }
+  return NULL;
+}
+
+/* Whether the structure element the content is part of, or one above it, has
+ * an ActualText. */
+static bool element_replaced(Check * check, int32_t mcid, uint32_t stream) {
+  const GPDF_Object * content = NULL;
+  const GPDF_Object * element = NULL;
+  int64_t key = 0;
+  if (mcid < 0) {
+    return false;
+  }
+  if (stream) {
+    const GPDF_Ref ref = {stream, 0};
+    if (gpdf_doc_resolve(check->doc, ref, &content) != GPDF_OK) {
+      return false;
+    }
+  }
+  else {
+    GPDF_Page page;
+    if (gpdf_doc_page(check->doc, check->page - 1, &page) != GPDF_OK) {
+      return false;
+    }
+    content = page.dictionary;
+  }
+  if (gpdf_object_integer(get(check, content, "StructParents"), &key) !=
+      GPDF_OK) {
+    return false;
+  }
+  const GPDF_Object * catalog =
+      get(check, gpdf_doc_trailer(check->doc), "Root");
+  const GPDF_Object * tree =
+      get(check, get(check, catalog, "StructTreeRoot"), "ParentTree");
+  const GPDF_Object * elements = numbered(check, tree, key, 0);
+  if (!elements ||
+      gpdf_doc_get(check->doc, elements, &elements) != GPDF_OK ||
+      gpdf_doc_get(check->doc, gpdf_array_get(elements, (size_t)mcid),
+          &element) != GPDF_OK) {
+    return false;
+  }
+  for (int depth = 0; element && depth < 64; depth++) {
+    if (gpdf_object_type(get(check, element, "ActualText")) ==
+        GPDF_OBJECT_STRING) {
+      return true;
+    }
+    element = gpdf_dictionary_find(element, "P") ? get(check, element, "P")
+                                                 : NULL;
+  }
+  return false;
+}
+
 static void seen(void * user, const gpdfscene_Font * font,
-    const gpdfscene_Code * code, int mode) {
+    const gpdfscene_Code * code, int mode, bool replaced, int32_t mcid,
+    uint32_t stream) {
   Check * check = user;
   gpdfscene_Facts facts;
   const bool shown = mode % 4 != 3;
@@ -188,7 +363,8 @@ static void seen(void * user, const gpdfscene_Font * font,
         GPDFSCENE_OK) {
       check->result = GPDFSCENE_ERR_OOM;
     }
-    if (!charset) {
+    /* Part 1 asks otherwise: see part_one_sets(). */
+    if (!charset && family_of(check->level) != PART_1) {
       found(check, CHARSET);
     }
     if (!cidset) {
@@ -196,7 +372,28 @@ static void seen(void * user, const gpdfscene_Font * font,
     }
     truetype(check, font, facts.object);
   }
+  if (facts.type3 && shown && code->code < 256) {
+    if (font != check->drawn) {
+      check->drawn = font;
+      memset(check->looked, 0, sizeof check->looked);
+    }
+    if (!(check->looked[code->code / 8] & 1u << code->code % 8)) {
+      bool differ = false;
+      check->looked[code->code / 8] |= (uint8_t)(1u << code->code % 8);
+      if (gpdfscene_font_type3_widths(check->doc,
+              gpdf_doc_allocator(check->doc), font, (uint8_t)code->code,
+              &differ) != GPDFSCENE_OK) {
+        check->result = GPDFSCENE_ERR_OOM;
+      }
+      if (differ) {
+        found(check, WIDTH);
+      }
+    }
+  }
   if (facts.embedded && !facts.type3) {
+    if (family_of(check->level) == PART_1) {
+      part_one_sets(check, &facts, shown);
+    }
     if (shown && !facts.present) {
       found(check, MISSING_GLYPH);
     }
@@ -207,7 +404,7 @@ static void seen(void * user, const gpdfscene_Font * font,
       found(check, NOTDEF);
     }
   }
-  if (check->level != GPDF_CHECK_PDFA_2B) {
+  if (wants_text(check->level)) {
     uint32_t characters[GPDFSCENE_MOST_CHARACTERS];
     GPDFSCENE_Text_Source source;
     const size_t count =
@@ -221,13 +418,19 @@ static void seen(void * user, const gpdfscene_Font * font,
           characters[i] == 0xFFFE) {
         found(check, NOT_A_CHARACTER);
       }
+      if (!replaced &&
+          ((characters[i] >= 0xE000 && characters[i] <= 0xF8FF) ||
+              characters[i] >= 0xF0000) &&
+          !element_replaced(check, mcid, stream)) {
+        found(check, PRIVATE_USE);
+      }
     }
   }
 }
 
 GPDFSCENE_Result gpdfscene_check(GPDF_Doc * doc, GPDF_CheckLevel level,
     const GPDFSCENE_Render_Options * options, GPDF_CheckReport ** out) {
-  Check check = {doc, NULL, NULL, level, 0, GPDFSCENE_OK};
+  Check check = {.doc = doc, .level = level, .result = GPDFSCENE_OK};
   const gpdfscene_Seen hook = {seen, &check};
   size_t pages = 0;
   GPDF_Result checked;
@@ -254,6 +457,7 @@ GPDFSCENE_Result gpdfscene_check(GPDF_Doc * doc, GPDF_CheckLevel level,
     GPDFSCENE_Result result = GPDFSCENE_ERR_OOM;
     check.page = page + 1;
     check.last = NULL;
+    check.drawn = NULL;
     if (gshscene_store_create(NULL, NULL, &store) == GSHSCENE_OK &&
         gshscene_list_create(NULL, NULL, store, &list) == GSHSCENE_OK) {
       result = gpdfscene_seen_page(doc, page, store, list, options, &hook);

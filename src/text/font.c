@@ -33,9 +33,11 @@
 #include <ghoti.io/font/pdf.h>
 #include <ghoti.io/font/scene.h>
 #include <ghoti.io/font/shape.h>
+#include <ghoti.io/pdf/content.h>
 #include <ghoti.io/pdf/filter.h>
 
 #include <stdlib.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1345,6 +1347,43 @@ GPDFSCENE_Result gpdfscene_font_glyph_stream(GPDF_Doc * doc,
   return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
 }
 
+GPDFSCENE_Result gpdfscene_font_type3_widths(GPDF_Doc * doc,
+    const GPDF_Allocator * allocator, const gpdfscene_Font * font,
+    uint8_t code, bool * differ) {
+  const GPDF_Object * stream = NULL;
+  GPDF_Ref ref;
+  GPDF_Decoded data;
+  GPDF_Content * content = NULL;
+  GPDF_Operation op;
+  double width = 0;
+
+  *differ = false;
+  GPDFSCENE_Result result =
+      gpdfscene_font_glyph_stream(doc, font, code, &stream, &ref);
+  if (result != GPDFSCENE_OK || !stream) {
+    return result;
+  }
+  GPDF_Result read = gpdf_doc_stream_decode(doc, stream, &data);
+  if (read != GPDF_OK) {
+    return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+  }
+  read = gpdf_content_create(
+      allocator, NULL, NULL, data.data, data.length, &content);
+  if (read == GPDF_OK) {
+    read = gpdf_content_next(content, &op);
+  }
+  /* A glyph's content begins by saying its width: `d0` or `d1`. */
+  if (read == GPDF_OK && op.name && op.count && op.name_length == 2 &&
+      op.name[0] == 'd' && (op.name[1] == '0' || op.name[1] == '1') &&
+      gpdf_object_number(op.operands[0], &width) == GPDF_OK) {
+    *differ =
+        fabs((width - font->width[code]) * font->matrix[0]) > 0.001;
+  }
+  gpdf_content_destroy(content);
+  gpdf_decoded_clear(&data, gpdf_doc_allocator(doc));
+  return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+}
+
 GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
     const GPDF_Allocator * allocator, const GPDF_Object * object,
     GPDFSCENE_Find_Font find_font, void * find_font_user,
@@ -1525,6 +1564,7 @@ void gpdfscene_font_facts(const gpdfscene_Font * font,
                font->program, code->glyph, NULL, &name, NULL, &error) ==
       GFNT_OK) {
     out->notdef = strcmp(name, ".notdef") == 0;
+    (void)snprintf(out->name, sizeof out->name, "%s", name);
     gfnt_glyph_name_free(NULL, name);
   }
   if (!font->upem) {
@@ -1545,9 +1585,8 @@ void gpdfscene_font_facts(const gpdfscene_Font * font,
   }
 }
 
-/* Whether the `/CharSet` string `set`, names each led by a solidus, has
- * `name`. */
-static bool listed(const uint8_t * set, size_t length, const char * name) {
+bool gpdfscene_charset_lists(
+    const uint8_t * set, size_t length, const char * name) {
   const size_t wanted = strlen(name);
   for (size_t i = 0; i + wanted < length; i++) {
     if (set[i] == '/' && memcmp(set + i + 1, name, wanted) == 0 &&
@@ -1655,7 +1694,7 @@ GPDFSCENE_Result gpdfscene_font_subset(GPDF_Doc * doc,
       char * name = NULL;
       if (gfnt_face_glyph_name(
               font->program, glyph, NULL, &name, NULL, &error) == GFNT_OK) {
-        *charset = strcmp(name, ".notdef") == 0 || listed(set, length, name);
+        *charset = strcmp(name, ".notdef") == 0 || gpdfscene_charset_lists(set, length, name);
         gfnt_glyph_name_free(NULL, name);
       }
     }

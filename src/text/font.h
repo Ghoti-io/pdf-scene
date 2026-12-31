@@ -132,7 +132,19 @@ typedef struct gpdfscene_Facts {
   bool notdef;   /**< The code draws the glyph named `.notdef`. */
   double stated; /**< The dictionary's width, in thousandths, */
   double own;    /**< and the program's, or -1 where it has none. */
+  char name[128]; /**< The glyph's name in the program, or empty. */
 } gpdfscene_Facts;
+
+/** Whether the `/CharSet` string `set`, names each led by a solidus, has
+ * `name`. */
+bool gpdfscene_charset_lists(
+    const uint8_t * set, size_t length, const char * name);
+
+/** Whether a Type 3 glyph's own width differs from the dictionary's by more
+ * than a thousandth of a unit of text space. */
+GPDFSCENE_Result gpdfscene_font_type3_widths(GPDF_Doc * doc,
+    const GPDF_Allocator * allocator, const gpdfscene_Font * font,
+    uint8_t code, bool * differ);
 
 void gpdfscene_font_facts(const gpdfscene_Font * font,
     const gpdfscene_Code * code, gpdfscene_Facts * out);

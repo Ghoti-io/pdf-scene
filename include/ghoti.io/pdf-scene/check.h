@@ -8,7 +8,7 @@
 
 /**
  * @file
- * Checking a document against PDF/A-2 or PDF/UA-1, its fonts included.
+ * Checking a document against PDF/A or PDF/UA-1, its fonts included.
  */
 
 #ifndef GHOTI_IO_GPDFSCENE_CHECK_H

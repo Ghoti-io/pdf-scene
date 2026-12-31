@@ -21,8 +21,12 @@
 
 /** Called for each code shown, `mode` being the text rendering mode. */
 typedef struct gpdfscene_Seen {
+  /* `replaced` is whether marked content around it has an ActualText, and
+   * `mcid` the content id it is under, or -1, as stated in the form whose
+   * object number is `stream`, or 0 for the page. */
   void (*code)(void * user, const gpdfscene_Font * font,
-      const gpdfscene_Code * code, int mode);
+      const gpdfscene_Code * code, int mode, bool replaced, int32_t mcid,
+      uint32_t stream);
   void * user;
 } gpdfscene_Seen;
 
