@@ -54,6 +54,8 @@
 #define gpdfscene_writer_document GHOTIIO_PDF_SCENE(gpdfscene_writer_document)
 #define gpdfscene_writer_save GHOTIIO_PDF_SCENE(gpdfscene_writer_save)
 #define gpdfscene_writer_add_link GHOTIIO_PDF_SCENE(gpdfscene_writer_add_link)
+#define gpdfscene_writer_set_destinations                                      \
+  GHOTIIO_PDF_SCENE(gpdfscene_writer_set_destinations)
 #define gpdfscene_writer_set_outline GHOTIIO_PDF_SCENE(gpdfscene_writer_set_outline)
 #define gpdfscene_writer_set_structure GHOTIIO_PDF_SCENE(gpdfscene_writer_set_structure)
 #define gpdfw_text GHOTIIO_PDF_SCENE(gpdfw_text)

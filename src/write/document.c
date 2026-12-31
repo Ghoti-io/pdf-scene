@@ -65,6 +65,9 @@ void gpdfw_document_clear(Gpdfw_Document * document) {
   if (document->pages) {
     document->allocator->free_fn(document->allocator->ctx, document->pages);
   }
+  if (document->names) {
+    document->allocator->free_fn(document->allocator->ctx, document->names);
+  }
   memset(document, 0, sizeof *document);
 }
 
@@ -513,6 +516,32 @@ GPDFSCENE_Result gpdfscene_writer_set_outline(GPDFSCENE_Writer * writer,
   }
   const GSHSCENE_Result result =
       gpdfw_set_outline(&writer->document, points ? points : items, count);
+  writer->allocator.free_fn(writer->allocator.ctx, points);
+  return scene_result(result);
+}
+
+GPDFSCENE_Result gpdfscene_writer_set_destinations(GPDFSCENE_Writer * writer,
+    const GPDFSCENE_Destination_Name * names, size_t count) {
+  if (!writer) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  const double scale = gpdfw_points_per_unit(writer->unit);
+  GPDFSCENE_Destination_Name * points = NULL;
+  /* A count that is refused anyway is not copied. */
+  if (scale != 1 && names && count && count <= (size_t)1 << 20) {
+    points = writer->allocator.malloc_fn(
+        writer->allocator.ctx, count * sizeof *points);
+    if (!points) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    for (size_t i = 0; i < count; i++) {
+      points[i] = names[i];
+      points[i].x = names[i].x * scale;
+      points[i].y = names[i].y * scale;
+    }
+  }
+  const GSHSCENE_Result result = gpdfw_set_destinations(
+      &writer->document, points ? points : names, count);
   writer->allocator.free_fn(writer->allocator.ctx, points);
   return scene_result(result);
 }

@@ -28,6 +28,7 @@
 #include <ghoti.io/pdf/annotation.h>
 #include <ghoti.io/pdf/page.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The top of an added page's box, its height in this writer's pages. */
@@ -58,14 +59,55 @@ static bool is_place(double value) {
   return value >= -1.0e7 && value <= 1.0e7;
 }
 
+/* The order of a name tree's keys: by their bytes (7.9.6). */
+static int by_bytes(const GPDF_Object * a, const GPDF_Object * b) {
+  const uint8_t * first = NULL;
+  const uint8_t * second = NULL;
+  size_t first_length = 0;
+  size_t second_length = 0;
+  (void)gpdf_object_string(a, &first, &first_length);
+  (void)gpdf_object_string(b, &second, &second_length);
+  const int order = memcmp(first, second,
+      first_length < second_length ? first_length : second_length);
+  return order ? order
+               : (first_length > second_length) -
+          (first_length < second_length);
+}
+
+/* Whether `name`, as the document writes text, is one that was given. */
+static GSHSCENE_Result find_name(Gpdfw_Document * document, const char * name,
+    const GPDF_Object ** out) {
+  const GPDF_Object * key = NULL;
+  GSHSCENE_Result result = gpdfw_text_string(document, name, &key);
+  size_t low = 0;
+  size_t high = document->name_count;
+  *out = NULL;
+  while (result == GSHSCENE_OK && low < high) {
+    const size_t mid = low + (high - low) / 2;
+    const int order = by_bytes(key, document->names[mid]);
+    if (!order) {
+      *out = document->names[mid];
+      break;
+    }
+    if (order < 0) {
+      high = mid;
+    }
+    else {
+      low = mid + 1;
+    }
+  }
+  return result;
+}
+
 GSHSCENE_Result gpdfw_add_link(
     Gpdfw_Document * document, const GPDFSCENE_Link * link) {
   if (link->page >= document->page_count || !is_place(link->x) ||
       !is_place(link->y) || !(link->width > 0 && link->width <= 1.0e7) ||
       !(link->height > 0 && link->height <= 1.0e7) ||
-      (link->uri ? !is_address(link->uri)
-                 : link->to_page >= document->page_count ||
-                  !is_place(link->to_x) || !is_place(link->to_y)) ||
+      (link->uri           ? !is_address(link->uri) || link->to_name != NULL
+              : link->to_name ? !gpdfw_is_utf8(link->to_name)
+                              : link->to_page >= document->page_count ||
+                      !is_place(link->to_x) || !is_place(link->to_y)) ||
       !gpdfw_is_utf8(link->description) ||
       link->element > gpdfw_structure_count(document)) {
     return GSHSCENE_ERR_INVALID;
@@ -76,7 +118,14 @@ GSHSCENE_Result gpdfw_add_link(
   double height = 0;
   double target = 0;
   GSHSCENE_Result result = page_height(document, link->page, &height);
-  if (result == GSHSCENE_OK && !link->uri) {
+  const GPDF_Object * named = NULL;
+  if (result == GSHSCENE_OK && link->to_name) {
+    result = find_name(document, link->to_name, &named);
+    if (result == GSHSCENE_OK && !named) {
+      result = GSHSCENE_ERR_INVALID;
+    }
+  }
+  if (result == GSHSCENE_OK && !link->uri && !named) {
     result = page_height(document, link->to_page, &target);
   }
   if (result != GSHSCENE_OK) {
@@ -97,13 +146,15 @@ GSHSCENE_Result gpdfw_add_link(
     fields |= GPDF_ANNOT_SET_URI;
   }
   else {
+    /* A named one is written over this, a link needing a target to be made. */
+    const size_t to = named ? link->page : link->to_page;
     annotation.destination.kind = GPDF_DESTINATION_XYZ;
-    annotation.destination.page = link->to_page;
-    annotation.destination.page_ref = document->pages[link->to_page];
+    annotation.destination.page = to;
+    annotation.destination.page_ref = document->pages[to];
     annotation.destination.given =
         GPDF_DESTINATION_LEFT | GPDF_DESTINATION_TOP;
-    annotation.destination.left = link->to_x;
-    annotation.destination.top = target - link->to_y;
+    annotation.destination.left = named ? 0 : link->to_x;
+    annotation.destination.top = named ? 0 : target - link->to_y;
     fields |= GPDF_ANNOT_SET_DESTINATION;
   }
   if (link->description) {
@@ -113,11 +164,15 @@ GSHSCENE_Result gpdfw_add_link(
   size_t index = 0;
   result = gpdfw_result(gpdf_doc_annotation_add(
       document->doc, link->page, &annotation, fields, &index));
-  if (result == GSHSCENE_OK && link->element) {
+  if (result == GSHSCENE_OK && (link->element || named)) {
     GPDF_Annotation added;
     result = gpdfw_result(
         gpdf_doc_annotation(document->doc, link->page, index, &added));
-    if (result == GSHSCENE_OK) {
+    if (result == GSHSCENE_OK && named) {
+      static const char * const keys[1] = {"Dest"};
+      result = gpdfw_put(document, added.ref, keys, &named, 1);
+    }
+    if (result == GSHSCENE_OK && link->element) {
       result = gpdfw_structure_annotation(
           document, link->element - 1, link->page, added.ref);
     }
@@ -160,14 +215,14 @@ static GSHSCENE_Result put_count(
 }
 
 /* `[page /XYZ null top null]`: the place, at the zoom the reader has. */
-static GSHSCENE_Result destination(Gpdfw_Document * document,
-    const GPDFSCENE_Outline_Item * item, const GPDF_Object ** out) {
+static GSHSCENE_Result destination(Gpdfw_Document * document, size_t page,
+    const double * left, double y, const GPDF_Object ** out) {
   double height = 0;
   const GPDF_Object * parts[5] = {0};
-  GSHSCENE_Result result = page_height(document, item->page, &height);
+  GSHSCENE_Result result = page_height(document, page, &height);
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(gpdf_object_new_reference(
-        document->arena, document->pages[item->page], &parts[0]));
+        document->arena, document->pages[page], &parts[0]));
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_name(document, "XYZ", &parts[1]);
@@ -178,9 +233,13 @@ static GSHSCENE_Result destination(Gpdfw_Document * document,
   }
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(gpdf_object_new_real(
-        document->arena, height - item->y, &parts[3]));
+        document->arena, height - y, &parts[3]));
   }
   parts[4] = parts[2];
+  if (result == GSHSCENE_OK && left) {
+    result = gpdfw_result(
+        gpdf_object_new_real(document->arena, *left, &parts[2]));
+  }
   if (result == GSHSCENE_OK) {
     result = gpdfw_result(
         gpdf_object_new_array(document->arena, parts, 5, out));
@@ -219,7 +278,8 @@ static GSHSCENE_Result write_item(Gpdfw_Document * document,
   }
   if (result == GSHSCENE_OK) {
     e.keys[e.count] = "Dest";
-    result = destination(document, item, &e.values[e.count++]);
+    result = destination(
+        document, item->page, NULL, item->y, &e.values[e.count++]);
   }
   const GPDF_Object * written = NULL;
   if (result == GSHSCENE_OK) {
@@ -345,5 +405,95 @@ GSHSCENE_Result gpdfw_set_outline(Gpdfw_Document * document,
     document->outlined = true;
   }
   a->free_fn(a->ctx, nodes);
+  return result;
+}
+
+typedef struct {
+  const GPDF_Object * key;
+  const GPDFSCENE_Destination_Name * item;
+} Named;
+
+static int by_key(const void * a, const void * b) {
+  return by_bytes(((const Named *)a)->key, ((const Named *)b)->key);
+}
+
+GSHSCENE_Result gpdfw_set_destinations(Gpdfw_Document * document,
+    const GPDFSCENE_Destination_Name * items, size_t count) {
+  if (document->name_count || !items || !count ||
+      count > GPDFW_MOST_ELEMENTS) {
+    return GSHSCENE_ERR_INVALID;
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (!items[i].name || !*items[i].name || !gpdfw_is_utf8(items[i].name) ||
+        items[i].page >= document->page_count || !is_place(items[i].x) ||
+        !is_place(items[i].y)) {
+      return GSHSCENE_ERR_INVALID;
+    }
+  }
+  const GPDF_Allocator * a = document->allocator;
+  Named * sorted = a->calloc_fn(a->ctx, count, sizeof *sorted);
+  const GPDF_Object ** pairs = a->calloc_fn(a->ctx, count, 2 * sizeof *pairs);
+  const GPDF_Object ** names = a->calloc_fn(a->ctx, count, sizeof *names);
+  GSHSCENE_Result result =
+      sorted && pairs && names ? GSHSCENE_OK : GSHSCENE_ERR_OOM;
+  for (size_t i = 0; i < count && result == GSHSCENE_OK; i++) {
+    sorted[i].item = &items[i];
+    result = gpdfw_text_string(document, items[i].name, &sorted[i].key);
+  }
+  if (result == GSHSCENE_OK) {
+    qsort(sorted, count, sizeof *sorted, by_key);
+    for (size_t i = 1; i < count && result == GSHSCENE_OK; i++) {
+      if (!by_bytes(sorted[i - 1].key, sorted[i].key)) {
+        result = GSHSCENE_ERR_INVALID;
+      }
+    }
+  }
+  for (size_t i = 0; i < count && result == GSHSCENE_OK; i++) {
+    const GPDFSCENE_Destination_Name * item = sorted[i].item;
+    names[i] = pairs[2 * i] = sorted[i].key;
+    result = destination(
+        document, item->page, &item->x, item->y, &pairs[2 * i + 1]);
+  }
+  /* One leaf holds them all: the root of the tree. */
+  static const char * const names_key[1] = {"Names"};
+  static const char * const dests_key[1] = {"Dests"};
+  const GPDF_Object * array = NULL;
+  const GPDF_Object * written = NULL;
+  GPDF_Ref leaf = {0, 0};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, pairs, 2 * count, &array));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, names_key, &array, 1, &written);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(document->doc, written, &leaf));
+  }
+  const GPDF_Object * reference = NULL;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_reference(document->arena, leaf, &reference));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, dests_key, &reference, 1, &written);
+  }
+  GPDF_Ref catalog;
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_reference(
+        gpdf_dictionary_find(gpdf_doc_trailer(document->doc), "Root"),
+        &catalog));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_put(document, catalog, names_key, &written, 1);
+  }
+  if (result == GSHSCENE_OK) {
+    document->names = names;
+    document->name_count = count;
+    names = NULL;
+  }
+  a->free_fn(a->ctx, sorted);
+  a->free_fn(a->ctx, pairs);
+  a->free_fn(a->ctx, names);
   return result;
 }

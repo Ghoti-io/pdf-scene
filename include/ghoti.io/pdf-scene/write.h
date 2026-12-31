@@ -234,7 +234,7 @@ typedef struct GPDFSCENE_Link {
   /** Where it leads: an address, in ASCII with no spaces or control
    * characters, or NULL for a place in the document. */
   const char * uri;
-  size_t to_page; ///< Without `uri`: the page, already added.
+  size_t to_page; ///< Without `uri` or `to_name`: the page, already added.
   double to_x;    ///< And the point of it to show at the window's top left.
   double to_y;
   /** What it says to someone who cannot see it, UTF-8, or NULL. */
@@ -242,6 +242,9 @@ typedef struct GPDFSCENE_Link {
   /** In a tagged document, the element it belongs to, numbered as an item's
    * tag is (usually a `Link`); 0 for none. */
   size_t element;
+  /** Or, without `uri`, the name of a destination already given to
+   * gpdfscene_writer_set_destinations(); NULL otherwise. */
+  const char * to_name;
 } GPDFSCENE_Link;
 
 /**
@@ -253,6 +256,27 @@ typedef struct GPDFSCENE_Link {
  */
 GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_add_link(
     GPDFSCENE_Writer * writer, const GPDFSCENE_Link * link);
+
+/** A place a name leads to, from within the document or from outside it (as
+ * `file.pdf#nameddest=intro` does). */
+typedef struct GPDFSCENE_Destination_Name {
+  const char * name; ///< UTF-8, not empty.
+  size_t page;       ///< The page, from 0; already added.
+  double x;          ///< The point of it to show at the window's top left.
+  double y;
+} GPDFSCENE_Destination_Name;
+
+/**
+ * Name places of the document (ISO 32000-1 12.3.2.3).  Once; links may then
+ * lead to the names.
+ *
+ * @return ::GPDFSCENE_OK; ::GPDFSCENE_ERR_INVALID, with nothing named, for a
+ *   second call, no names, a name that is empty, not UTF-8 or given twice, or
+ *   a page or a point that is not one.
+ */
+GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_set_destinations(
+    GPDFSCENE_Writer * writer, const GPDFSCENE_Destination_Name * names,
+    size_t count);
 
 /** An entry of the outline, or bookmarks. */
 typedef struct GPDFSCENE_Outline_Item {

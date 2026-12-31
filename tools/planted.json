@@ -3060,7 +3060,7 @@
   ]
  },
   {"id": "link-rect-unflipped", "file": "write/links.c", "find": "annotation.rect.top = height - link->y;", "replace": "annotation.rect.top = link->y;", "tests": ["testWrite"]},
-  {"id": "link-target-unflipped", "file": "write/links.c", "find": "annotation.destination.top = target - link->to_y;", "replace": "annotation.destination.top = height - link->to_y;", "tests": ["testWrite"]},
+  {"id": "link-target-unflipped", "file": "write/links.c", "find": "annotation.destination.top = named ? 0 : target - link->to_y;", "replace": "annotation.destination.top = height - link->to_y;", "tests": ["testWrite"]},
   {"id": "link-address-unread", "file": "write/links.c", "find": "if (*uri <= ' ' || *uri > '~') {", "replace": "if (0) {", "tests": ["testWrite"]},
   {"id": "link-element-unkept", "file": "write/links.c", "find": "if (result == GSHSCENE_OK && link->element) {", "replace": "if (0 && link->element) {", "tests": ["testWrite"]},
   {"id": "link-key-clashes", "file": "write/structure.c", "find": "const size_t key = s->stream_count + i;", "replace": "const size_t key = i;", "tests": ["testWrite"]},
@@ -3262,6 +3262,78 @@
     "replace": "mask.matte[i] = decode[2 * i];",
     "tests": [
       "testRender"
+    ]
+  },
+  {
+    "id": "write-names-unsorted",
+    "file": "write/links.c",
+    "find": "    qsort(sorted, count, sizeof *sorted, by_key);\n",
+    "replace": "",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-names-twice-taken",
+    "file": "write/links.c",
+    "find": "      if (!by_bytes(sorted[i - 1].key, sorted[i].key)) {",
+    "replace": "      if (0) {",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-names-again",
+    "file": "write/links.c",
+    "find": "if (document->name_count || !items || !count ||",
+    "replace": "if (!items || !count ||",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-name-unknown-linked",
+    "file": "write/links.c",
+    "find": "    if (result == GSHSCENE_OK && !named) {\n      result = GSHSCENE_ERR_INVALID;\n    }\n",
+    "replace": "",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-name-link-without-dest",
+    "file": "write/links.c",
+    "find": "      result = gpdfw_put(document, added.ref, keys, &named, 1);",
+    "replace": "      result = GSHSCENE_OK;",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-name-with-address",
+    "file": "write/links.c",
+    "find": "!is_address(link->uri) || link->to_name != NULL",
+    "replace": "!is_address(link->uri)",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-name-empty-taken",
+    "file": "write/links.c",
+    "find": "!*items[i].name || ",
+    "replace": "",
+    "tests": [
+      "testWrite"
+    ]
+  },
+  {
+    "id": "write-name-left-unsaid",
+    "file": "write/links.c",
+    "find": "  if (result == GSHSCENE_OK && left) {",
+    "replace": "  if (0) {",
+    "tests": [
+      "testWrite"
     ]
   }
 ]

@@ -106,6 +106,9 @@ typedef struct {
   Gpdfw_Structure * structure; /* NULL for an untagged document. */
   size_t link_count;
   bool outlined;
+  /* The destinations' names as written, in the order of their bytes. */
+  const GPDF_Object ** names;
+  size_t name_count;
 } Gpdfw_Document;
 
 /* The most links a document is given. */
@@ -116,6 +119,8 @@ double gpdfw_points_per_unit(uint32_t unit_of_target);
 
 GSHSCENE_Result gpdfw_add_link(
     Gpdfw_Document * document, const GPDFSCENE_Link * link);
+GSHSCENE_Result gpdfw_set_destinations(Gpdfw_Document * document,
+    const GPDFSCENE_Destination_Name * items, size_t count);
 GSHSCENE_Result gpdfw_set_outline(Gpdfw_Document * document,
     const GPDFSCENE_Outline_Item * items, size_t count);
 /* An annotation that is content of an element. */

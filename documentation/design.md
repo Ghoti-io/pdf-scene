@@ -152,8 +152,7 @@ image, content of the first element in it, so the structure inside it is lost.
 
 This is the structure only. It does not make a PDF/UA file: nothing checks that
 the types are standard ones or nested as they may be, that figures have
-alternate text, or that fonts map to Unicode, and links and outlines are not
-written.
+alternate text, or that fonts map to Unicode.
 
 The tests read the written files back with this library where it can read what
 is in them, and `make write-check` compares them in three other renderers, one
@@ -252,8 +251,10 @@ y down from the page's top), and only for pages already added.
 an address or to a point of a page; in a tagged document it can name its
 element, which then holds it as an object reference, and the parent tree names
 the element back. `gpdfscene_writer_set_outline()` takes the entries in reading
-order with their depth, and writes them all shown open. No named destinations
-are made.
+order with their depth, and writes them all shown open.
+`gpdfscene_writer_set_destinations()` names points of pages, once, in a name
+tree of one node; a link may lead to a name given before it, and a reader
+opening the file may be sent to one.
 
 ## Color
 

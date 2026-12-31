@@ -1371,6 +1371,86 @@ TEST(Write, LinksLeadToAPlaceOrAnAddress) {
   EXPECT_STREQ(a.contents, "An example");
 }
 
+TEST(Write, NamedPlacesAreReadBackInOrderAndLinkedTo) {
+  Pages pages;
+  const GPDFSCENE_Destination_Name names[] = {
+      {"zeta", 1, 4, 8}, {"alpha", 0, 1, 2}, {"\xc3\xa9t\xc3\xa9", 1, 0, 0},
+      {"alp", 0, 3, 4}};
+  GPDFSCENE_Link link = a_link();
+  link.to_name = "zeta";
+  /* A name has to have been given. */
+  EXPECT_EQ(gpdfscene_writer_add_link(pages.writer, &link),
+      GPDFSCENE_ERR_INVALID);
+  ASSERT_EQ(gpdfscene_writer_set_destinations(pages.writer, names, 4),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_set_destinations(pages.writer, names, 1),
+      GPDFSCENE_ERR_INVALID);
+  link.to_name = "zet";
+  EXPECT_EQ(gpdfscene_writer_add_link(pages.writer, &link),
+      GPDFSCENE_ERR_INVALID);
+  link.to_name = "zeta";
+  link.uri = "https://example.org/";
+  EXPECT_EQ(gpdfscene_writer_add_link(pages.writer, &link),
+      GPDFSCENE_ERR_INVALID);
+  link.uri = nullptr;
+  for (const char * name : {"alp", "alpha", "zeta", "\xc3\xa9t\xc3\xa9"}) {
+    link.to_name = name;
+    EXPECT_EQ(
+        gpdfscene_writer_add_link(pages.writer, &link), GPDFSCENE_OK)
+        << name;
+  }
+  const string pdf = pages.save();
+  Reading r(pdf);
+  size_t count = 0;
+  ASSERT_EQ(gpdf_doc_named_count(r.doc, &count), GPDF_OK);
+  ASSERT_EQ(count, 4u);
+  /* In the order of the bytes written: UTF-16 with its mark comes last. */
+  const char * expected[] = {"alp", "alpha", "zeta"};
+  GPDF_Destination where;
+  const uint8_t * name = nullptr;
+  size_t length = 0;
+  for (size_t i = 0; i < 3; i++) {
+    ASSERT_EQ(
+        gpdf_doc_named_destination(r.doc, i, &name, &length, &where), GPDF_OK);
+    EXPECT_EQ(string(reinterpret_cast<const char *>(name), length),
+        expected[i]);
+  }
+  EXPECT_EQ(where.page, 1u);
+  EXPECT_EQ(where.kind, GPDF_DESTINATION_XYZ);
+  EXPECT_EQ(where.left, 4);
+  EXPECT_EQ(where.top, 92);
+  /* Each link leads where its name does. */
+  GPDF_Annotation a;
+  for (size_t i = 0; i < 4; i++) {
+    ASSERT_EQ(gpdf_doc_annotation(r.doc, 0, i, &a), GPDF_OK);
+    EXPECT_EQ(a.destination.kind, GPDF_DESTINATION_XYZ) << i;
+    EXPECT_EQ(a.destination.page, i < 2 ? 0u : 1u) << i;
+  }
+  EXPECT_TRUE(has(pdf, "/Dest (zeta)"));
+}
+
+TEST(Write, NamesThatAreNotNamesAreRefused) {
+  Pages pages;
+  const GPDFSCENE_Destination_Name good = {"a", 0, 0, 0};
+  std::vector<std::vector<GPDFSCENE_Destination_Name>> bad(
+      6, std::vector<GPDFSCENE_Destination_Name>{good});
+  bad[0][0].name = "";
+  bad[1][0].name = "\x80";
+  bad[2][0].page = 2;
+  bad[3][0].x = std::nan("");
+  bad[4][0].y = 1e9;
+  bad[5].push_back(good);
+  for (size_t i = 0; i < bad.size(); i++) {
+    EXPECT_EQ(gpdfscene_writer_set_destinations(
+                  pages.writer, bad[i].data(), bad[i].size()),
+        GPDFSCENE_ERR_INVALID)
+        << i;
+  }
+  EXPECT_EQ(gpdfscene_writer_set_destinations(pages.writer, &good, 0),
+      GPDFSCENE_ERR_INVALID);
+  EXPECT_FALSE(has(pages.save(), "/Dests"));
+}
+
 TEST(Write, ALinkThatIsNotOneIsRefused) {
   Pages pages;
   std::vector<GPDFSCENE_Link> bad(9, a_link());
