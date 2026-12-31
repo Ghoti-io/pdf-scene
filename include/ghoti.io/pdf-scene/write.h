@@ -183,6 +183,43 @@ typedef struct GPDFSCENE_Write_Options {
    * what a picture shows, only a person can judge.  A sink ignores this.
    */
   bool accessible;
+  /**
+   * Which part of PDF/UA `accessible` asks for: 0 or 1 for PDF/UA-1, 2 for
+   * PDF/UA-2 (ISO 14289-2); ::GPDFSCENE_ERR_INVALID for any other, or for one
+   * given without `accessible`.
+   *
+   * PDF/UA-2 is written as PDF 2.0, without an information dictionary, so of
+   * PDF/A it may be asked only with ::GPDFSCENE_CONFORMANCE_PDFA_4.  It asks
+   * all that PDF/UA-1 does of entries, links, the title, the language, glyphs
+   * and encryption, and these besides.  gpdfscene_writer_set_structure()
+   * refuses, with ::GPDFSCENE_ERR_UNSUPPORTED:
+   * - a tree whose root is not exactly one `Document`;
+   * - a type that is not standard in PDF 2.0 or PDF 1.7 (`H1` and up, `Title`,
+   *   `FENote`, `Aside` and the rest), `H`, `Note`, or a type where the
+   *   structure may not have it, `Part`, `Div` and `NonStruct` counted as their
+   *   parent;
+   * - more than one `Caption` under an element other than `Sect` or `Private`,
+   *   or one that is neither first nor last; more than one `THead` or `TFoot`
+   *   in a table, or `Sect` in a heading;
+   * - a `Ruby` that is not `RB RT` or `RB RP RT RP`, or a `Warichu` that is not
+   *   `WP WT WP`;
+   * - a `TOCI` with no `references`, in it or below it;
+   * - an `L` whose items have an `Lbl` and whose `numbering` is unsaid or none;
+   * - a private use character in text for a person (alternate or actual text,
+   *   a language).
+   *
+   * gpdfscene_writer_add_link() refuses a link to a place of the document that
+   * names no element (`to_element`, or a name given with one), a description
+   * that differs from its element's alternate text, and private use characters;
+   * gpdfscene_writer_set_outline() an entry that names no element or whose
+   * title has a private use character; gpdfscene_writer_set_destinations() a
+   * name with no element.  gpdfscene_writer_save() refuses content, or a link,
+   * directly in an element that holds none (`Document`, `Sect`, `L`, `Table`,
+   * `TR` and others), an element with content that also has a child only a
+   * grouping element may, and private use characters in the title or in the
+   * text of the pages.
+   */
+  uint32_t pdfua_part;
 } GPDFSCENE_Write_Options;
 
 /**
@@ -259,6 +296,28 @@ typedef enum {
 /** The most header cells one cell names. */
 #define GPDFSCENE_MOST_HEADERS 1000
 
+/** How the items of a list are labeled (`ListNumbering`, ISO 32000-2
+ * 14.8.5.5).  `Unordered`, `Description` and `Ordered` are of PDF 2.0. */
+typedef enum {
+  GPDFSCENE_NUMBERING_UNSAID = 0,  ///< Not said.
+  GPDFSCENE_NUMBERING_NONE,        ///< No labels of a system.
+  GPDFSCENE_NUMBERING_UNORDERED,   ///< Bullets of no particular kind.
+  GPDFSCENE_NUMBERING_DESCRIPTION, ///< Terms and their descriptions.
+  GPDFSCENE_NUMBERING_DISC,        ///< Solid round bullets.
+  GPDFSCENE_NUMBERING_CIRCLE,      ///< Open round bullets.
+  GPDFSCENE_NUMBERING_SQUARE,      ///< Square bullets.
+  GPDFSCENE_NUMBERING_ORDERED,     ///< Numbers of no particular kind.
+  GPDFSCENE_NUMBERING_DECIMAL,     ///< 1, 2, 3.
+  GPDFSCENE_NUMBERING_UPPER_ROMAN, ///< I, II, III.
+  GPDFSCENE_NUMBERING_LOWER_ROMAN, ///< i, ii, iii.
+  GPDFSCENE_NUMBERING_UPPER_ALPHA, ///< A, B, C.
+  GPDFSCENE_NUMBERING_LOWER_ALPHA, ///< a, b, c.
+  GPDFSCENE_NUMBERING_COUNT        ///< Number of values; not itself one.
+} GPDFSCENE_Numbering;
+
+/** The most elements one element refers to. */
+#define GPDFSCENE_MOST_REFERENCES 1000
+
 /** A structure element of a tagged document (ISO 32000-1 14.8.4). */
 typedef struct GPDFSCENE_Element {
   /** The structure type: `Document`, `H1`, `P`, `Figure`, `Table` and so on;
@@ -281,6 +340,15 @@ typedef struct GPDFSCENE_Element {
    * `Headers` attribute names them.  Other types take none. */
   const size_t * headers;
   size_t header_count; ///< How many `headers` there are.
+  /** How an `L`'s items are labeled, a ::GPDFSCENE_Numbering; none for other
+   * types. */
+  uint32_t numbering;
+  /** The indices of other elements this one refers to (`Ref`, PDF 2.0): what a
+   * `TOCI` is the entry of, the `FENote` a `Reference` points at.  At most
+   * ::GPDFSCENE_MOST_REFERENCES.  Between an `FENote` and another element one
+   * side's saying so is enough: each is written with a `Ref` to the other. */
+  const size_t * references;
+  size_t reference_count; ///< How many `references` there are.
 } GPDFSCENE_Element;
 
 /** The parent of an element at the top of the tree. */
@@ -331,6 +399,10 @@ typedef struct GPDFSCENE_Link {
   /** Or, without `uri`, the name of a destination already given to
    * gpdfscene_writer_set_destinations(); NULL otherwise. */
   const char * to_name;
+  /** Without `uri` or `to_name`, the element at `to_page`'s place, numbered as
+   * an item's tag is; 0 for none.  With one, the link also says which element
+   * it goes to (a structure destination, PDF 2.0). */
+  size_t to_element;
 } GPDFSCENE_Link;
 
 /**
@@ -350,6 +422,9 @@ typedef struct GPDFSCENE_Destination_Name {
   size_t page;       ///< The page, from 0; already added.
   double x;          ///< The point of it to show at the window's top left.
   double y;
+  /** The element at that place, numbered as an item's tag is; 0 for none.  A
+   * link to the name goes to it too. */
+  size_t element;
 } GPDFSCENE_Destination_Name;
 
 /**
@@ -371,6 +446,8 @@ typedef struct GPDFSCENE_Outline_Item {
   size_t level;
   size_t page; ///< The page it shows, from 0; already added.
   double y;    ///< How far down that page, in the writer's unit.
+  /** The element it shows, numbered as an item's tag is; 0 for none. */
+  size_t element;
 } GPDFSCENE_Outline_Item;
 
 /**
@@ -392,7 +469,8 @@ GPDFSCENE_API GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer);
 
 /**
  * Why the writer last answered ::GPDFSCENE_ERR_UNSUPPORTED from
- * gpdfscene_writer_set_structure(), gpdfscene_writer_add_link() or
+ * gpdfscene_writer_set_structure(), gpdfscene_writer_add_link(),
+ * gpdfscene_writer_set_outline(), gpdfscene_writer_set_destinations() or
  * gpdfscene_writer_save(): which rule of the standard asked for would be
  * broken, in English, for a person.  NULL where the last such call gave no
  * reason.  The text lasts as long as the program.

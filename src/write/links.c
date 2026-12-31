@@ -74,6 +74,10 @@ static int by_bytes(const GPDF_Object * a, const GPDF_Object * b) {
           (first_length < second_length);
 }
 
+static bool private_in(const char * text) {
+  return text && gpdfw_has_private(text, strlen(text));
+}
+
 /* Whether `name`, as the document writes text, is one that was given. */
 static GSHSCENE_Result find_name(Gpdfw_Document * document, const char * name,
     const GPDF_Object ** out) {
@@ -99,6 +103,68 @@ static GSHSCENE_Result find_name(Gpdfw_Document * document, const char * name,
   return result;
 }
 
+/* `[subject /XYZ left top null]`: the place, at the zoom the reader has.  The
+ * subject is the page, or element `element` (numbered from 1) on it. */
+static GSHSCENE_Result destination(Gpdfw_Document * document, size_t page,
+    size_t element, const double * left, double y, const GPDF_Object ** out) {
+  double height = 0;
+  const GPDF_Object * parts[5] = {0};
+  GPDF_Ref subject = {0, 0};
+  GSHSCENE_Result result = page_height(document, page, &height);
+  if (result == GSHSCENE_OK && element) {
+    result = gpdfw_structure_ref(document, element - 1, &subject);
+  }
+  else if (result == GSHSCENE_OK) {
+    subject = document->pages[page];
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_reference(document->arena, subject, &parts[0]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "XYZ", &parts[1]);
+  }
+  if (result == GSHSCENE_OK) {
+    result =
+        gpdfw_result(gpdf_object_new_null(document->arena, &parts[2]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_real(
+        document->arena, height - y, &parts[3]));
+  }
+  parts[4] = parts[2];
+  if (result == GSHSCENE_OK && left) {
+    result = gpdfw_result(
+        gpdf_object_new_real(document->arena, *left, &parts[2]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, parts, 5, out));
+  }
+  return result;
+}
+
+/* A place as a page's and as an element's: a GoTo action's `D` and `SD`, or,
+ * without `action`, a named destination's. */
+static GSHSCENE_Result structured(Gpdfw_Document * document, size_t page,
+    size_t element, const double * left, double y, bool action,
+    const GPDF_Object ** out) {
+  const char * keys[3] = {"D", "SD", "S"};
+  const GPDF_Object * values[3] = {0};
+  GSHSCENE_Result result =
+      destination(document, page, 0, left, y, &values[0]);
+  if (result == GSHSCENE_OK) {
+    result = destination(document, page, element, left, y, &values[1]);
+  }
+  if (result == GSHSCENE_OK && action) {
+    result = gpdfw_name(document, "GoTo", &values[2]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, keys, values, action ? 3 : 2, out);
+  }
+  return result;
+}
+
 GSHSCENE_Result gpdfw_add_link(
     Gpdfw_Document * document, const GPDFSCENE_Link * link) {
   if (link->page >= document->page_count || !is_place(link->x) ||
@@ -109,7 +175,9 @@ GSHSCENE_Result gpdfw_add_link(
                               : link->to_page >= document->page_count ||
                       !is_place(link->to_x) || !is_place(link->to_y)) ||
       !gpdfw_is_utf8(link->description) ||
-      link->element > gpdfw_structure_count(document)) {
+      link->element > gpdfw_structure_count(document) ||
+      link->to_element > gpdfw_structure_count(document) ||
+      (link->to_element && (link->uri || link->to_name))) {
     return GSHSCENE_ERR_INVALID;
   }
   if (document->accessible &&
@@ -118,6 +186,24 @@ GSHSCENE_Result gpdfw_add_link(
     document->refusal =
         "PDF/UA: a link needs a Link element and a description";
     return GSHSCENE_ERR_UNSUPPORTED;
+  }
+  if (document->ua2) {
+    const char * alternate =
+        gpdfw_structure_alternate(document, link->element - 1);
+    if (!link->uri && !link->to_name && !link->to_element) {
+      document->refusal =
+          "PDF/UA-2: a link within the document names no element";
+    }
+    else if (alternate && strcmp(alternate, link->description)) {
+      document->refusal = "PDF/UA-2: a link's description is not its "
+                          "element's alternate text";
+    }
+    else if (private_in(link->description)) {
+      document->refusal = "PDF/UA-2: a private use character in a link";
+    }
+    if (document->refusal) {
+      return GSHSCENE_ERR_UNSUPPORTED;
+    }
   }
   if (document->link_count == GPDFW_MOST_LINKS) {
     return GSHSCENE_ERR_LIMIT;
@@ -147,9 +233,11 @@ GSHSCENE_Result gpdfw_add_link(
   annotation.rect.bottom = height - link->y - link->height;
   annotation.border_style = 'S';
   uint32_t fields = GPDF_ANNOT_SET_RECT | GPDF_ANNOT_SET_BORDER;
-  if (link->uri) {
-    annotation.uri = (const uint8_t *)link->uri;
-    annotation.uri_length = strlen(link->uri);
+  if (link->uri || link->to_element) {
+    /* An action to an element's place is written over this one. */
+    const char * address = link->uri ? link->uri : "about:blank";
+    annotation.uri = (const uint8_t *)address;
+    annotation.uri_length = strlen(address);
     fields |= GPDF_ANNOT_SET_URI;
   }
   else {
@@ -171,13 +259,22 @@ GSHSCENE_Result gpdfw_add_link(
   size_t index = 0;
   result = gpdfw_result(gpdf_doc_annotation_add(
       document->doc, link->page, &annotation, fields, &index));
-  if (result == GSHSCENE_OK && (link->element || named)) {
+  if (result == GSHSCENE_OK && (link->element || named || link->to_element)) {
     GPDF_Annotation added;
     result = gpdfw_result(
         gpdf_doc_annotation(document->doc, link->page, index, &added));
     if (result == GSHSCENE_OK && named) {
       static const char * const keys[1] = {"Dest"};
       result = gpdfw_put(document, added.ref, keys, &named, 1);
+    }
+    if (result == GSHSCENE_OK && link->to_element) {
+      static const char * const keys[1] = {"A"};
+      const GPDF_Object * action = NULL;
+      result = structured(document, link->to_page, link->to_element,
+          &link->to_x, link->to_y, true, &action);
+      if (result == GSHSCENE_OK) {
+        result = gpdfw_put(document, added.ref, keys, &action, 1);
+      }
     }
     if (result == GSHSCENE_OK && link->element) {
       result = gpdfw_structure_annotation(
@@ -231,39 +328,6 @@ static GSHSCENE_Result put_count(
       (int64_t)count, &entries->values[entries->count++]));
 }
 
-/* `[page /XYZ null top null]`: the place, at the zoom the reader has. */
-static GSHSCENE_Result destination(Gpdfw_Document * document, size_t page,
-    const double * left, double y, const GPDF_Object ** out) {
-  double height = 0;
-  const GPDF_Object * parts[5] = {0};
-  GSHSCENE_Result result = page_height(document, page, &height);
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_result(gpdf_object_new_reference(
-        document->arena, document->pages[page], &parts[0]));
-  }
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_name(document, "XYZ", &parts[1]);
-  }
-  if (result == GSHSCENE_OK) {
-    result =
-        gpdfw_result(gpdf_object_new_null(document->arena, &parts[2]));
-  }
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_result(gpdf_object_new_real(
-        document->arena, height - y, &parts[3]));
-  }
-  parts[4] = parts[2];
-  if (result == GSHSCENE_OK && left) {
-    result = gpdfw_result(
-        gpdf_object_new_real(document->arena, *left, &parts[2]));
-  }
-  if (result == GSHSCENE_OK) {
-    result = gpdfw_result(
-        gpdf_object_new_array(document->arena, parts, 5, out));
-  }
-  return result;
-}
-
 static GSHSCENE_Result write_item(Gpdfw_Document * document,
     const GPDFSCENE_Outline_Item * item, const Node * nodes, size_t index,
     size_t count, GPDF_Ref root) {
@@ -293,10 +357,15 @@ static GSHSCENE_Result write_item(Gpdfw_Document * document,
       result = put_count(document, &e, node->under);
     }
   }
-  if (result == GSHSCENE_OK) {
+  if (result == GSHSCENE_OK && item->element) {
+    e.keys[e.count] = "A";
+    result = structured(document, item->page, item->element, NULL, item->y,
+        true, &e.values[e.count++]);
+  }
+  else if (result == GSHSCENE_OK) {
     e.keys[e.count] = "Dest";
     result = destination(
-        document, item->page, NULL, item->y, &e.values[e.count++]);
+        document, item->page, 0, NULL, item->y, &e.values[e.count++]);
   }
   const GPDF_Object * written = NULL;
   if (result == GSHSCENE_OK) {
@@ -356,8 +425,20 @@ GSHSCENE_Result gpdfw_set_outline(Gpdfw_Document * document,
     if (!items[i].title || !gpdfw_is_utf8(items[i].title) ||
         items[i].level >= MOST_LEVELS ||
         items[i].level > (i ? items[i - 1].level + 1 : 0) ||
-        items[i].page >= document->page_count || !is_place(items[i].y)) {
+        items[i].page >= document->page_count || !is_place(items[i].y) ||
+        items[i].element > gpdfw_structure_count(document)) {
       return GSHSCENE_ERR_INVALID;
+    }
+  }
+  for (size_t i = 0; document->ua2 && i < count; i++) {
+    if (!items[i].element) {
+      document->refusal = "PDF/UA-2: an outline entry names no element";
+      return GSHSCENE_ERR_UNSUPPORTED;
+    }
+    if (private_in(items[i].title)) {
+      document->refusal =
+          "PDF/UA-2: a private use character in an outline title";
+      return GSHSCENE_ERR_UNSUPPORTED;
     }
   }
   const GPDF_Allocator * a = document->allocator;
@@ -443,8 +524,15 @@ GSHSCENE_Result gpdfw_set_destinations(Gpdfw_Document * document,
   for (size_t i = 0; i < count; i++) {
     if (!items[i].name || !*items[i].name || !gpdfw_is_utf8(items[i].name) ||
         items[i].page >= document->page_count || !is_place(items[i].x) ||
-        !is_place(items[i].y)) {
+        !is_place(items[i].y) ||
+        items[i].element > gpdfw_structure_count(document)) {
       return GSHSCENE_ERR_INVALID;
+    }
+  }
+  for (size_t i = 0; document->ua2 && i < count; i++) {
+    if (!items[i].element) {
+      document->refusal = "PDF/UA-2: a named destination names no element";
+      return GSHSCENE_ERR_UNSUPPORTED;
     }
   }
   const GPDF_Allocator * a = document->allocator;
@@ -468,8 +556,11 @@ GSHSCENE_Result gpdfw_set_destinations(Gpdfw_Document * document,
   for (size_t i = 0; i < count && result == GSHSCENE_OK; i++) {
     const GPDFSCENE_Destination_Name * item = sorted[i].item;
     names[i] = pairs[2 * i] = sorted[i].key;
-    result = destination(
-        document, item->page, &item->x, item->y, &pairs[2 * i + 1]);
+    result = item->element
+        ? structured(document, item->page, item->element, &item->x, item->y,
+              false, &pairs[2 * i + 1])
+        : destination(
+              document, item->page, 0, &item->x, item->y, &pairs[2 * i + 1]);
   }
   /* One leaf holds them all: the root of the tree. */
   static const char * const names_key[1] = {"Names"};

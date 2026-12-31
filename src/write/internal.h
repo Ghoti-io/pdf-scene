@@ -111,7 +111,9 @@ typedef struct {
   bool missing_glyph;    /* A run has a glyph its font lacks. */
   bool require_glyphs;   /* And that refuses the save. */
   bool intended;         /* The output intent is written. */
-  bool accessible;       /* PDF/UA-1 was asked. */
+  bool accessible;       /* PDF/UA was asked. */
+  bool ua2;              /* And part 2 of it. */
+  bool private_text;     /* A run's own text has a private use character. */
   /* The destinations' names as written, in the order of their bytes. */
   const GPDF_Object ** names;
   size_t name_count;
@@ -144,6 +146,17 @@ GSHSCENE_Result gpdfw_put(Gpdfw_Document * document, GPDF_Ref ref,
 GSHSCENE_Result gpdfw_structure_set(Gpdfw_Document * document,
     const GPDFSCENE_Element * elements, size_t count, const char * language);
 void gpdfw_structure_clear(Gpdfw_Document * document);
+/* The object element `element` is written as. */
+GSHSCENE_Result gpdfw_structure_ref(
+    Gpdfw_Document * document, size_t element, GPDF_Ref * out);
+/* An element's parent, ::GPDFSCENE_NO_PARENT at the top; its alternate text;
+ * and whether it has content of its own, marked or an annotation. */
+size_t gpdfw_structure_parent(
+    const Gpdfw_Document * document, size_t element);
+const char * gpdfw_structure_alternate(
+    const Gpdfw_Document * document, size_t element);
+void gpdfw_structure_own_content(
+    const Gpdfw_Document * document, bool * out);
 /* How many elements there are; 0 for an untagged document. */
 size_t gpdfw_structure_count(const Gpdfw_Document * document);
 const char * gpdfw_structure_type(
@@ -225,10 +238,17 @@ bool gpdfw_fonts_private(const Gpdfw_Document * document);
 bool gpdfw_structure_has_language(const Gpdfw_Document * document);
 /* The identification and the output intent of PDF/A. */
 GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document);
-/* Whether the structure is one PDF/UA-1 allows. */
+/* Catalog version 2.0 and no information dictionary. */
+GSHSCENE_Result gpdfw_pdf_2(Gpdfw_Document * document);
+/* Whether the structure is one PDF/UA-1, or with `ua2` PDF/UA-2, allows. */
 GSHSCENE_Result gpdfw_ua_structure(const GPDF_Allocator * allocator,
     const GPDFSCENE_Element * elements, size_t count, const char * language,
-    const char ** why);
+    bool ua2, const char ** why);
+/* Under PDF/UA-2, whether content is only where elements may hold it.  Sets
+ * the document's refusal. */
+GSHSCENE_Result gpdfw_ua_content(Gpdfw_Document * document);
+/* Whether UTF-8 text, or NULL, has a private use character. */
+bool gpdfw_has_private(const char * text, size_t length);
 GSHSCENE_Result gpdfw_ua_finish(Gpdfw_Document * document);
 
 /** How a sink is configured. */

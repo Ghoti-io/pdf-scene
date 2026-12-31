@@ -2899,6 +2899,8 @@ static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
   write_color(run, rgba, "rg\n");
   gpdfw_matrix(content(run), map);
   if (!plain) {
+    run->document->private_text = run->document->private_text ||
+        gpdfw_has_private(text.text, text.length);
     gpdfw_actual_text(content(run), &text);
   }
   char operand[24];

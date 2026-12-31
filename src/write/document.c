@@ -336,7 +336,9 @@ static bool options_valid(const GPDFSCENE_Write_Options * options) {
               (options->fallback_resolution >= 1.0 &&
                   options->fallback_resolution <= 2400.0)) &&
           options->unit < GSHSCENE_UNIT_COUNT &&
-          options->conformance < GPDFSCENE_CONFORMANCE_COUNT);
+          options->conformance < GPDFSCENE_CONFORMANCE_COUNT &&
+          options->pdfua_part <= 2 &&
+          (!options->pdfua_part || options->accessible));
 }
 
 static void configure(
@@ -405,6 +407,7 @@ GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
     config.document = &writer->document;
     writer->document.conformance = options ? options->conformance : 0;
     writer->document.accessible = options && options->accessible;
+    writer->document.ua2 = options && options->pdfua_part == 2;
     writer->document.require_glyphs = options && options->require_glyphs;
     result = gpdfw_sink_create(
         &writer->allocator, NULL, &config, &writer->sink, &writer->config);
@@ -477,9 +480,11 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
   writer->config->height = height;
   const size_t streams = gpdfw_structure_streams(&writer->document);
   const bool missing = writer->document.missing_glyph;
+  const bool private_text = writer->document.private_text;
   GSHSCENE_Result result = gshscene_sink_render(writer->sink, &request);
   if (result != GSHSCENE_OK) {
     writer->document.missing_glyph = missing;
+    writer->document.private_text = private_text;
     gpdfw_structure_truncate(&writer->document, streams);
   }
   gshscene_report_destroy(own);
@@ -529,6 +534,7 @@ GPDFSCENE_Result gpdfscene_writer_set_outline(GPDFSCENE_Writer * writer,
       points[i].y *= scale;
     }
   }
+  writer->document.refusal = NULL;
   const GSHSCENE_Result result =
       gpdfw_set_outline(&writer->document, points ? points : items, count);
   writer->allocator.free_fn(writer->allocator.ctx, points);
@@ -555,6 +561,7 @@ GPDFSCENE_Result gpdfscene_writer_set_destinations(GPDFSCENE_Writer * writer,
       points[i].y = names[i].y * scale;
     }
   }
+  writer->document.refusal = NULL;
   const GSHSCENE_Result result = gpdfw_set_destinations(
       &writer->document, points ? points : names, count);
   writer->allocator.free_fn(writer->allocator.ctx, points);
@@ -609,6 +616,11 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   else if (tagged && gpdfw_fonts_private(&writer->document)) {
     why = "PDF/A level A: text in a private use area";
   }
+  else if (writer->document.ua2 &&
+      (writer->document.private_text ||
+          gpdfw_fonts_private(&writer->document))) {
+    why = "PDF/UA-2: text in a private use area";
+  }
   else if ((accessible || text) && gpdfw_fonts_unmapped(&writer->document)) {
     why = "a glyph has no text to map it to";
   }
@@ -619,6 +631,12 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   writer->document.refusal = why;
   if (why) {
     return GPDFSCENE_ERR_UNSUPPORTED;
+  }
+  if (writer->document.ua2) {
+    const GSHSCENE_Result held = gpdfw_ua_content(&writer->document);
+    if (held != GSHSCENE_OK) {
+      return scene_result(held);
+    }
   }
   GSHSCENE_Result fonts = gpdfw_fonts_finish(&writer->document);
   if (fonts == GSHSCENE_OK) {

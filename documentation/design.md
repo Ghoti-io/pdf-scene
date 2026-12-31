@@ -286,7 +286,8 @@ deliberately broken TrueType files; on its 1,008 level 2B and 2U files and its
 
 ### PDF/UA
 
-`accessible` in the options asks for PDF/UA-1, alone or with a PDF/A level.
+`accessible` in the options asks for PDF/UA-1, alone or with a PDF/A level,
+or with `pdfua_part` for part 2.
 The writer refuses what would make the claim false where a machine can tell:
 the structure's types and where they are, heading levels, table rows and header
 scopes, alternate text, link descriptions, the title, the language, glyphs with
@@ -297,10 +298,41 @@ must fill its rows alike.  A cell may name the cells that head it where its
 row and column do not say.  `gpdfscene_writer_refusal()` says which rule a
 refusal was for.
 
+`pdfua_part` 2 asks for PDF/UA-2, alone or with PDF/A-4, the only PDF/A of
+the same PDF 2.0.  The file says version 2.0, has no information dictionary,
+and puts the elements of PDF 2.0's types in its standard namespace; the types
+only PDF 1.7 has (`TOC`, `TOCI`, `Reference`, `BibEntry`, `Code`, `Quote`,
+`BlockQuote`, `Art`, `Index`, `Private`) are left in the default one.  The tree
+is one `Document` at the root.
+
+What may hold what is a table of every pair of types, with which of them may
+hold content and which may not group once they do; `Part`, `Div` and
+`NonStruct` are looked through.  The table was made by asking veraPDF about a
+hand-built file for each pair, and checked by writing each pair with this
+writer: it passes every file the writer makes of them.  Content is judged when
+the document is saved, since only then is it known.
+
+Three things join elements, and the writer guesses none.  An element's
+`references` are its `Ref`, mirrored only where one side is an `FENote`, which
+must be referred back to.  A list says its `numbering`.  A link, an outline
+entry and a named destination name the element they go to, and are written
+with a structure destination (`SD`) beside the page's.
+
+Text for a person may have no private use characters, so the writer refuses
+them in alternate and actual text, languages, the title, outline titles, link
+descriptions and the text of the pages.  That last is more than the standard
+asks: a private use glyph with replacement text on its element would do, and
+the writer does not yet look for it, so an icon font's glyph is refused.
+
+The writer also keeps PDF/UA-1's rule that heading levels are not skipped, and
+asks a `TH` for its scope, though veraPDF asks neither of part 2.  It does not
+ask that links to different places be in different elements.
+
 Whether a paragraph was tagged as a paragraph, whether content tagged 0 is
 really decoration, and whether alternate text says what a picture shows are a
-person's to judge.  No ISO 14289 text is held; the rules rest on what veraPDF
-says, and veraPDF passes 279 pages of other documents written this way.
+person's to judge.  No ISO 14289 or ISO/TS 32005 text is held; the rules rest
+on what veraPDF says, and veraPDF passes 279 pages of other documents written
+this way as part 1, and 273 as part 2.
 
 ## Color
 

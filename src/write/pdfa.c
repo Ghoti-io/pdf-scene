@@ -105,8 +105,8 @@ static GSHSCENE_Result output_intent(Gpdfw_Document * document) {
   return result;
 }
 
-/* Part 4 is of PDF 2.0, and has no information dictionary. */
-static GSHSCENE_Result as_part_four(Gpdfw_Document * document) {
+/* PDF/A-4 and PDF/UA-2 are of PDF 2.0, and have no information dictionary. */
+GSHSCENE_Result gpdfw_pdf_2(Gpdfw_Document * document) {
   static const char * const names[1] = {"Version"};
   const GPDF_Object * version = NULL;
   GPDF_Ref catalog;
@@ -150,7 +150,7 @@ GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document) {
   }
   if (result == GSHSCENE_OK &&
       document->conformance == GPDFSCENE_CONFORMANCE_PDFA_4) {
-    result = as_part_four(document);
+    result = gpdfw_pdf_2(document);
   }
   document->intended = result == GSHSCENE_OK;
   return result;

@@ -36,6 +36,7 @@
 #include <ghoti.io/shape-scene/image.h>
 #include <ghoti.io/pdf-scene/render.h>
 #include <ghoti.io/pdf-scene/write.h>
+#include <ghoti.io/pdf-scene/check.h>
 #include <ghoti.io/pdf/outline.h>
 #include <ghoti.io/pdf/annotation.h>
 #include <ghoti.io/pdf/page.h>
@@ -1177,11 +1178,11 @@ string structure_of(const string & bytes) {
 }
 
 const GPDFSCENE_Element ELEMENTS[] = {
-    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
-    {"H1", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
-    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr", GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
-    {"Figure", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
-    {"Span", 2, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0},
+    {"Document", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0},
+    {"H1", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0},
+    {"P", 0, "A\xC3\xA9\xF0\x9D\x94\xB8", "plain", "fr", GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0},
+    {"Figure", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0},
+    {"Span", 2, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0},
 };
 
 /** A tagged document of one page; `result` is what adding it returned. */
@@ -1375,8 +1376,8 @@ TEST(Write, LinksLeadToAPlaceOrAnAddress) {
 TEST(Write, NamedPlacesAreReadBackInOrderAndLinkedTo) {
   Pages pages;
   const GPDFSCENE_Destination_Name names[] = {
-      {"zeta", 1, 4, 8}, {"alpha", 0, 1, 2}, {"\xc3\xa9t\xc3\xa9", 1, 0, 0},
-      {"alp", 0, 3, 4}};
+      {"zeta", 1, 4, 8, 0}, {"alpha", 0, 1, 2, 0},
+      {"\xc3\xa9t\xc3\xa9", 1, 0, 0, 0}, {"alp", 0, 3, 4, 0}};
   GPDFSCENE_Link link = a_link();
   link.to_name = "zeta";
   /* A name has to have been given. */
@@ -1432,7 +1433,7 @@ TEST(Write, NamedPlacesAreReadBackInOrderAndLinkedTo) {
 
 TEST(Write, NamesThatAreNotNamesAreRefused) {
   Pages pages;
-  const GPDFSCENE_Destination_Name good = {"a", 0, 0, 0};
+  const GPDFSCENE_Destination_Name good = {"a", 0, 0, 0, 0};
   std::vector<std::vector<GPDFSCENE_Destination_Name>> bad(
       6, std::vector<GPDFSCENE_Destination_Name>{good});
   bad[0][0].name = "";
@@ -1548,7 +1549,7 @@ TEST(Write, AWriterInPixelsTakesEveryLengthInThem) {
   link.to_x = 4;
   link.to_y = 8;
   ASSERT_EQ(gpdfscene_writer_add_link(writer, &link), GPDFSCENE_OK);
-  const GPDFSCENE_Outline_Item item = {"Here", 0, 0, 100};
+  const GPDFSCENE_Outline_Item item = {"Here", 0, 0, 100, 0};
   ASSERT_EQ(gpdfscene_writer_set_outline(writer, &item, 1), GPDFSCENE_OK);
   GPDF_Doc * doc = gpdfscene_writer_document(writer);
   GPDF_Page page = {};
@@ -1575,9 +1576,9 @@ TEST(Write, AWriterInPixelsTakesEveryLengthInThem) {
 
 TEST(Write, TheOutlineIsATree) {
   Pages pages;
-  const GPDFSCENE_Outline_Item items[] = {{"One", 0, 0, 0},
-      {"One a", 1, 0, 50}, {"One a i", 2, 0, 60}, {"One b", 1, 1, 0},
-      {"Tw\xC3\xB6", 0, 1, 25}};
+  const GPDFSCENE_Outline_Item items[] = {{"One", 0, 0, 0, 0},
+      {"One a", 1, 0, 50, 0}, {"One a i", 2, 0, 60, 0}, {"One b", 1, 1, 0, 0},
+      {"Tw\xC3\xB6", 0, 1, 25, 0}};
   ASSERT_EQ(gpdfscene_writer_set_outline(pages.writer, items, 5),
       GPDFSCENE_OK);
   EXPECT_EQ(gpdfscene_writer_set_outline(pages.writer, items, 5),
@@ -1609,15 +1610,15 @@ TEST(Write, TheOutlineIsATree) {
 TEST(Write, AnOutlineThatIsNotOneIsRefused) {
   Pages pages;
   const std::vector<std::vector<GPDFSCENE_Outline_Item>> bad = {
-      {{"a", 1, 0, 0}}, {{"a", 0, 0, 0}, {"b", 2, 0, 0}},
-      {{nullptr, 0, 0, 0}}, {{"\x80", 0, 0, 0}}, {{"a", 0, 2, 0}},
-      {{"a", 0, 0, HUGE_VAL}}};
+      {{"a", 1, 0, 0, 0}}, {{"a", 0, 0, 0, 0}, {"b", 2, 0, 0, 0}},
+      {{nullptr, 0, 0, 0, 0}}, {{"\x80", 0, 0, 0, 0}}, {{"a", 0, 2, 0, 0}},
+      {{"a", 0, 0, HUGE_VAL, 0}}, {{"a", 0, 0, 0, 1}}};
   for (const auto & items : bad) {
     EXPECT_EQ(gpdfscene_writer_set_outline(
                   pages.writer, items.data(), items.size()),
         GPDFSCENE_ERR_INVALID);
   }
-  const GPDFSCENE_Outline_Item one = {"a", 0, 0, 0};
+  const GPDFSCENE_Outline_Item one = {"a", 0, 0, 0, 0};
   EXPECT_EQ(gpdfscene_writer_set_outline(pages.writer, &one, 0),
       GPDFSCENE_ERR_INVALID);
   EXPECT_FALSE(has(pages.save(), "/Outlines"));
@@ -1656,13 +1657,13 @@ TEST(Write, AStructureThatIsNotOneIsRefused) {
   ASSERT_EQ(
       gpdfscene_writer_create(nullptr, nullptr, &writer), GPDFSCENE_OK);
   const std::vector<std::vector<GPDFSCENE_Element>> bad = {
-      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
-      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
-      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
-      {{"P", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
-      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
-      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80", GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0}},
+      {{"P Q", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0}},
+      {{"", GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0}},
+      {{nullptr, GPDFSCENE_NO_PARENT, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0}},
+      {{"P", 0, nullptr, nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, "\xC0\xAF", nullptr, nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, "\xED\xA0\x80", nullptr, GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0}},
+      {{"P", GPDFSCENE_NO_PARENT, nullptr, nullptr, "\x80", GPDFSCENE_SCOPE_NONE, 0, 0, nullptr, 0, 0, nullptr, 0}},
   };
   for (const auto & elements : bad) {
     EXPECT_EQ(gpdfscene_writer_set_structure(
@@ -3959,6 +3960,688 @@ TEST(Write, AnAccessibleGlyphHasText) {
   EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
       GPDFSCENE_ERR_UNSUPPORTED);
   gpdfscene_writer_destroy(writer);
+}
+
+/* A tree as {type, parent}, with what both parts of PDF/UA ask of entries. */
+struct Tree {
+  std::vector<GPDFSCENE_Element> e;
+  std::vector<std::vector<size_t>> refs;
+  Tree(std::initializer_list<Kind> kinds) {
+    for (const Kind & k : kinds) {
+      GPDFSCENE_Element x = {};
+      x.type = k.type;
+      x.parent = k.parent;
+      x.scope = strcmp(k.type, "TH") ? GPDFSCENE_SCOPE_NONE
+                                     : GPDFSCENE_SCOPE_COLUMN;
+      x.alternate = strcmp(k.type, "Figure") ? nullptr : "a picture";
+      e.push_back(x);
+    }
+    refs.resize(e.size());
+  }
+  Tree & refer(size_t from, size_t to) {
+    refs[from].push_back(to);
+    e[from].references = refs[from].data();
+    e[from].reference_count = refs[from].size();
+    return *this;
+  }
+  Tree & numbered(size_t at, uint32_t how) {
+    e[at].numbering = how;
+    return *this;
+  }
+};
+
+GPDFSCENE_Writer * part_two_writer(
+    uint32_t conformance = GPDFSCENE_CONFORMANCE_NONE) {
+  GPDFSCENE_Write_Options options = {};
+  options.uncompressed = true;
+  options.accessible = true;
+  options.pdfua_part = 2;
+  options.conformance = conformance;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  return writer;
+}
+
+/* Why PDF/UA-2 refuses a tree; empty where it does not. */
+string part_two_says(const Tree & tree, const char * language = "en",
+    uint32_t conformance = GPDFSCENE_CONFORMANCE_NONE) {
+  GPDFSCENE_Writer * writer = part_two_writer(conformance);
+  const GPDFSCENE_Result result = gpdfscene_writer_set_structure(
+      writer, tree.e.data(), tree.e.size(), language);
+  const char * why = gpdfscene_writer_refusal(writer);
+  const string said = result == GPDFSCENE_OK ? "" : why ? why : "no reason";
+  EXPECT_EQ(result == GPDFSCENE_OK,
+      said.empty());
+  if (result != GPDFSCENE_OK) {
+    EXPECT_EQ(result, GPDFSCENE_ERR_UNSUPPORTED);
+  }
+  gpdfscene_writer_destroy(writer);
+  return said;
+}
+
+TEST(Write, APartOfPdfUaIsOneOfTwo) {
+  GPDFSCENE_Write_Options options = {};
+  GPDFSCENE_Writer * writer = nullptr;
+  options.pdfua_part = 2;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, &options, &writer),
+      GPDFSCENE_ERR_INVALID);
+  options.accessible = true;
+  options.pdfua_part = 3;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, &options, &writer),
+      GPDFSCENE_ERR_INVALID);
+  options.pdfua_part = 1;
+  ASSERT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  /* Part 1, as with 0: a root of any standard type. */
+  GPDFSCENE_Element e = {};
+  e.type = "P";
+  e.parent = NONE;
+  EXPECT_EQ(
+      gpdfscene_writer_set_structure(writer, &e, 1, "en"), GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+}
+
+TEST(Write, PartTwoIsOfPdf2AndOnlyOfPdfAFour) {
+  const Tree tree = {{"Document", NONE}};
+  EXPECT_EQ(part_two_says(tree, "en", GPDFSCENE_CONFORMANCE_PDFA_4), "");
+  for (uint32_t level = GPDFSCENE_CONFORMANCE_PDFA_2B;
+       level < GPDFSCENE_CONFORMANCE_PDFA_4; level++) {
+    EXPECT_TRUE(has(part_two_says(tree, "en", level), "PDF 1.7")) << level;
+  }
+}
+
+TEST(Write, PartTwoHasOneDocumentAndTypesWhereTheyMayBe) {
+  EXPECT_TRUE(has(part_two_says({{"P", NONE}}), "root"));
+  EXPECT_TRUE(has(part_two_says({{"Part", NONE}, {"P", 0}}), "root"));
+  EXPECT_TRUE(has(
+      part_two_says({{"Document", NONE}, {"Document", NONE}}), "root"));
+  EXPECT_TRUE(has(part_two_says({{"Document", NONE}, {"H", 0}}), "H and"));
+  EXPECT_TRUE(
+      has(part_two_says({{"Document", NONE}, {"Note", 0}}), "H and Note"));
+  EXPECT_TRUE(has(
+      part_two_says({{"Document", NONE}, {"Chapter", 0}}), "standard"));
+  EXPECT_TRUE(
+      has(part_two_says({{"Document", NONE}, {"H0", 0}}), "standard"));
+  /* Types PDF 2.0 added, and a heading past six. */
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"Title", 0}, {"Aside", 0},
+                {"FENote", 0}, {"H1", 0}, {"H2", 0}, {"H3", 0}, {"H4", 0},
+                {"H5", 0}, {"H6", 0}, {"H7", 0}, {"Sect", 0}, {"H8", 11},
+                {"P", 0}, {"Em", 13}, {"Strong", 13}, {"Sub", 13}}),
+      "");
+  const char * where = "not allowed where";
+  for (const char * stray : {"Span", "Em", "Lbl", "TR", "LI", "TOCI",
+           "Caption", "Quote", "Reference", "RB"}) {
+    EXPECT_TRUE(
+        has(part_two_says({{"Document", NONE}, {stray, 0}}), where))
+        << stray;
+  }
+  EXPECT_TRUE(has(
+      part_two_says({{"Document", NONE}, {"P", 0}, {"Div", 1}}), where));
+  EXPECT_TRUE(has(
+      part_two_says({{"Document", NONE}, {"P", 0}, {"P", 1}}), where));
+  /* Part, Div and NonStruct are looked through, however deep. */
+  for (const char * through : {"Part", "Div", "NonStruct"}) {
+    EXPECT_TRUE(has(
+        part_two_says({{"Document", NONE}, {through, 0}, {"Span", 1}}),
+        where))
+        << through;
+    Tree list = {{"Document", NONE}, {"L", 0}, {"LI", 1}, {through, 2},
+        {"Lbl", 3}};
+    EXPECT_TRUE(has(part_two_says(list), "ListNumbering")) << through;
+    /* An LI may hold a Div and a NonStruct, but no Part. */
+    EXPECT_EQ(part_two_says(list.numbered(1, GPDFSCENE_NUMBERING_DISC)),
+        through == string("Part")
+            ? "PDF/UA-2: an element is not allowed where it is"
+            : "")
+        << through;
+    EXPECT_EQ(part_two_says({{"Document", NONE}, {through, 0}, {through, 1},
+                  {"P", 2}}),
+        "");
+  }
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"Table", 0}, {"NonStruct", 1},
+                {"TR", 2}, {"TD", 3}}),
+      "");
+  /* A row looked through is still counted. */
+  EXPECT_TRUE(has(part_two_says({{"Document", NONE}, {"Table", 0},
+                      {"TR", 1}, {"TD", 2}, {"NonStruct", 1}, {"TR", 4},
+                      {"TD", 5}, {"TD", 5}}),
+      "fill its rows"));
+}
+
+TEST(Write, PartTwoCountsAndOrdersChildren) {
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"Figure", 0}, {"Caption", 1},
+                {"P", 1}}),
+      "");
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"Figure", 0}, {"P", 1},
+                {"Caption", 1}}),
+      "");
+  EXPECT_TRUE(has(part_two_says({{"Document", NONE}, {"Figure", 0}, {"P", 1},
+                      {"Caption", 1}, {"P", 1}}),
+      "first nor last"));
+  /* What is looked through does not come between. */
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"Figure", 0},
+                {"NonStruct", 1}, {"Caption", 1}}),
+      "");
+  EXPECT_TRUE(has(part_two_says({{"Document", NONE}, {"Figure", 0},
+                      {"Caption", 1}, {"Caption", 1}}),
+      "two Captions"));
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"Sect", 0}, {"Caption", 1},
+                {"Caption", 1}}),
+      "");
+  for (const char * group : {"THead", "TFoot"}) {
+    EXPECT_TRUE(has(part_two_says({{"Document", NONE}, {"Table", 0},
+                        {group, 1}, {"TR", 2}, {"TD", 3}, {group, 1},
+                        {"TR", 5}, {"TD", 6}}),
+        "two THead"))
+        << group;
+  }
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"H1", 0}, {"Sect", 1}}), "");
+  EXPECT_TRUE(has(part_two_says({{"Document", NONE}, {"H1", 0}, {"Sect", 1},
+                      {"Sect", 1}}),
+      "two Sect"));
+  const Tree ruby = {{"Document", NONE}, {"P", 0}, {"Ruby", 1}, {"RB", 2},
+      {"RT", 2}, {"Ruby", 1}, {"RB", 5}, {"RP", 5}, {"RT", 5}, {"RP", 5},
+      {"Warichu", 1}, {"WP", 10}, {"WT", 10}, {"WP", 10}};
+  EXPECT_EQ(part_two_says(ruby), "");
+  for (const Tree & wrong : {Tree{{"Document", NONE}, {"P", 0}, {"Ruby", 1}},
+           Tree{{"Document", NONE}, {"P", 0}, {"Ruby", 1}, {"RT", 2},
+               {"RB", 2}},
+           Tree{{"Document", NONE}, {"P", 0}, {"Ruby", 1}, {"RB", 2},
+               {"RT", 2}, {"RT", 2}},
+           Tree{{"Document", NONE}, {"P", 0}, {"Warichu", 1}, {"WT", 2},
+               {"WP", 2}}}) {
+    EXPECT_TRUE(has(part_two_says(wrong), "in their order"));
+  }
+}
+
+TEST(Write, PartTwoAsksWhatEntriesReferToAndListsSay) {
+  Tree toc = {{"Document", NONE}, {"H1", 0}, {"TOC", 0}, {"TOCI", 2},
+      {"Reference", 3}};
+  EXPECT_TRUE(has(part_two_says(toc), "TOCI refers"));
+  Tree below = toc;
+  EXPECT_EQ(part_two_says(toc.refer(3, 1)), "");
+  EXPECT_EQ(part_two_says(below.refer(4, 1)), "");
+  Tree list = {{"Document", NONE}, {"L", 0}, {"LI", 1}, {"Lbl", 2},
+      {"LBody", 2}};
+  EXPECT_TRUE(has(part_two_says(list), "ListNumbering"));
+  EXPECT_TRUE(has(part_two_says(list.numbered(1, GPDFSCENE_NUMBERING_NONE)),
+      "ListNumbering"));
+  EXPECT_EQ(
+      part_two_says(list.numbered(1, GPDFSCENE_NUMBERING_UNORDERED)), "");
+  EXPECT_EQ(part_two_says({{"Document", NONE}, {"L", 0}, {"LI", 1},
+                {"LBody", 2}}),
+      "");
+}
+
+TEST(Write, PartTwoHasNoPrivateUseTextInTheStructure) {
+  const char * const own = "a\xee\x80\x80";
+  for (int which = 0; which < 3; which++) {
+    Tree tree = {{"Document", NONE}, {"P", 0}};
+    (which == 0 ? tree.e[1].alternate
+            : which == 1 ? tree.e[1].actual_text
+                         : tree.e[1].language) = own;
+    EXPECT_TRUE(has(part_two_says(tree), "private use")) << which;
+  }
+  /* The last of the supplementary planes' too, and the document's. */
+  EXPECT_TRUE(has(part_two_says({{"Document", NONE}}, "en-\xf3\xb0\x80\x80"),
+      "private use"));
+  Tree near = {{"Document", NONE}};
+  near.e[0].alternate = "\xed\x9f\xbf\xef\xa4\x80";
+  EXPECT_EQ(part_two_says(near), "");
+}
+
+TEST(Write, PartTwoLooksThroughEveryElementThatOnlyPasses) {
+  Tree list = {{"Document", NONE}, {"L", 0}, {"LI", 1}, {"NonStruct", 2},
+      {"NonStruct", 3}, {"Lbl", 4}};
+  /* The label is the item's, however far below it. */
+  EXPECT_TRUE(has(part_two_says(list), "ListNumbering"));
+  EXPECT_EQ(part_two_says(list.numbered(1, GPDFSCENE_NUMBERING_DECIMAL)), "");
+}
+
+TEST(Write, WhatAnElementRefersToIsAnotherElement) {
+  GPDFSCENE_Writer * writer = part_two_writer();
+  Tree tree = {{"Document", NONE}, {"P", 0}};
+  const auto set = [&]() {
+    return gpdfscene_writer_set_structure(writer, tree.e.data(), 2, "en");
+  };
+  size_t at = 2;
+  tree.e[1].references = &at;
+  tree.e[1].reference_count = 1;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  at = 1;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  at = 0;
+  tree.e[1].reference_count = GPDFSCENE_MOST_REFERENCES + 1;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  tree.e[1].reference_count = 1;
+  tree.e[1].references = nullptr;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  tree.e[1].reference_count = 0;
+  tree.e[1].numbering = GPDFSCENE_NUMBERING_DISC;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  tree.e[1].type = "L";
+  tree.e[1].numbering = GPDFSCENE_NUMBERING_COUNT;
+  EXPECT_EQ(set(), GPDFSCENE_ERR_INVALID);
+  tree.e[1].numbering = GPDFSCENE_NUMBERING_LOWER_ALPHA;
+  EXPECT_EQ(set(), GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+}
+
+/* A page with content tagged to each of `marked`, then `tree` saved under
+ * PDF/UA-2; `text` is what each run says it is. */
+GPDFSCENE_Result save_part_two(const Tree & tree,
+    const std::vector<size_t> & marked, string * out, string * why,
+    const char * text = "A", const char * title = "A title",
+    uint32_t conformance = GPDFSCENE_CONFORMANCE_NONE) {
+  Font font;
+  Scene s;
+  for (size_t element : marked) {
+    font.show(s, {1}, 10, text, {0});
+    tagged(s.list, (uint32_t)element + 1);
+  }
+  EXPECT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  GPDFSCENE_Writer * writer = part_two_writer(conformance);
+  EXPECT_EQ(gpdfscene_writer_set_structure(
+                writer, tree.e.data(), tree.e.size(), "en"),
+      GPDFSCENE_OK)
+      << gpdfscene_writer_refusal(writer);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDF_Metadata values = {};
+  values.values[GPDF_INFO_TITLE] = title;
+  values.values[GPDF_INFO_AUTHOR] = "Someone";
+  EXPECT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer), &values,
+                1u << GPDF_INFO_TITLE | 1u << GPDF_INFO_AUTHOR),
+      GPDF_OK);
+  const GPDFSCENE_Result result =
+      gpdfscene_writer_save(writer, nullptr, collect, out);
+  const char * said = gpdfscene_writer_refusal(writer);
+  *why = said ? said : "";
+  gpdfscene_writer_destroy(writer);
+  return result;
+}
+
+TEST(Write, PartTwoHasContentOnlyWhereElementsHoldIt) {
+  string out, why;
+  const auto refused = [&](const Tree & tree,
+                           const std::vector<size_t> & marked) {
+    out.clear();
+    return save_part_two(tree, marked, &out, &why) ==
+        GPDFSCENE_ERR_UNSUPPORTED && out.empty();
+  };
+  for (const char * type : {"Sect", "Art", "TOC", "L", "Table"}) {
+    Tree tree = {{"Document", NONE}, {type, 0}, {"TR", 1}, {"TD", 2}};
+    if (strcmp(type, "Table")) {
+      tree = {{"Document", NONE}, {type, 0}};
+    }
+    EXPECT_TRUE(refused(tree, {1})) << type;
+    EXPECT_TRUE(has(why, "holds none")) << type;
+  }
+  EXPECT_TRUE(refused({{"Document", NONE}}, {0}));
+  EXPECT_TRUE(refused({{"Document", NONE}, {"Div", 0}}, {1}));
+  EXPECT_TRUE(refused({{"Document", NONE}, {"Part", 0}, {"NonStruct", 1}},
+      {2}));
+  EXPECT_TRUE(refused({{"Document", NONE}, {"L", 0}, {"LI", 1}}, {2}));
+  EXPECT_TRUE(has(why, "holds none"));
+  /* A note or link with content of its own groups nothing. */
+  const Tree note = {{"Document", NONE}, {"FENote", 0}, {"Caption", 1}};
+  EXPECT_TRUE(refused(note, {1}));
+  EXPECT_TRUE(has(why, "grouping"));
+  EXPECT_FALSE(refused(note, {2}));
+  EXPECT_TRUE(refused({{"Document", NONE}, {"Link", 0}, {"P", 1}},
+      {1, 2}));
+  EXPECT_TRUE(refused({{"Document", NONE}, {"Link", 0}, {"NonStruct", 1},
+                          {"P", 1}},
+      {2}));
+  EXPECT_TRUE(refused({{"Document", NONE}, {"P", 0}, {"Reference", 1},
+                          {"Part", 2}, {"H1", 3}},
+      {2}));
+  EXPECT_FALSE(refused({{"Document", NONE}, {"Link", 0}, {"P", 1}}, {2}));
+  EXPECT_FALSE(
+      refused({{"Document", NONE}, {"Link", 0}, {"Span", 1}}, {1, 2}));
+  /* Through a Div, content is its parent's, which may hold it. */
+  EXPECT_FALSE(refused(
+      {{"Document", NONE}, {"Figure", 0}, {"Div", 1}}, {2}));
+}
+
+TEST(Write, PartTwoCountsAnAnnotationAsContent) {
+  /* A link whose only content is its annotation groups nothing either. */
+  const Tree tree = {{"Document", NONE}, {"Link", 0}, {"P", 1}};
+  Font font;
+  Scene s;
+  font.show(s, {1}, 10, "A", {0});
+  tagged(s.list, 3);
+  EXPECT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  GPDFSCENE_Writer * writer = part_two_writer();
+  EXPECT_EQ(gpdfscene_writer_set_structure(
+                writer, tree.e.data(), tree.e.size(), "en"),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDFSCENE_Link link = {};
+  link.width = link.height = 5;
+  link.element = 2;
+  link.uri = "https://example.org/";
+  link.description = "Elsewhere";
+  EXPECT_EQ(gpdfscene_writer_add_link(writer, &link), GPDFSCENE_OK);
+  GPDF_Metadata values = {};
+  values.values[GPDF_INFO_TITLE] = "t";
+  EXPECT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer), &values,
+                1u << GPDF_INFO_TITLE),
+      GPDF_OK);
+  string out;
+  EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  const char * why = gpdfscene_writer_refusal(writer);
+  EXPECT_TRUE(why && has(why, "grouping"));
+  gpdfscene_writer_destroy(writer);
+}
+
+TEST(Write, PartTwoHasNoPrivateUseTextOnAPageOrInTheTitle) {
+  const Tree tree = {{"Document", NONE}, {"P", 0}};
+  string out, why;
+  EXPECT_EQ(save_part_two(tree, {1}, &out, &why), GPDFSCENE_OK) << why;
+  EXPECT_EQ(save_part_two(tree, {1}, &out, &why, "\xee\x80\x80"),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(why, "private use"));
+  /* Two characters for a glyph are carried with the run, not the font. */
+  EXPECT_EQ(save_part_two(tree, {1}, &out, &why, "A\xee\x80\x80"),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(why, "private use"));
+  EXPECT_EQ(save_part_two(tree, {1}, &out, &why, "A", "T\xee\x80\x80"),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(why, "title"));
+  /* A glyph that says something else the second time says it on the run
+   * alone: the font keeps what it said first. */
+  Font font;
+  Scene s;
+  for (const char * text : {"A", "\xee\x80\x80"}) {
+    font.show(s, {1}, 10, text, {0});
+    tagged(s.list, 2);
+  }
+  EXPECT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  GPDFSCENE_Writer * writer = part_two_writer();
+  EXPECT_EQ(gpdfscene_writer_set_structure(
+                writer, tree.e.data(), tree.e.size(), "en"),
+      GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDF_Metadata values = {};
+  values.values[GPDF_INFO_TITLE] = "t";
+  EXPECT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer), &values,
+                1u << GPDF_INFO_TITLE),
+      GPDF_OK);
+  out.clear();
+  EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  const char * said = gpdfscene_writer_refusal(writer);
+  EXPECT_TRUE(said && has(said, "private use"));
+  gpdfscene_writer_destroy(writer);
+}
+
+TEST(Write, APartTwoDocumentIsOfPdf2) {
+  Tree tree = {{"Document", NONE}, {"H1", 0}, {"TOC", 0}, {"TOCI", 2},
+      {"Reference", 3}, {"P", 0}, {"Reference", 5}, {"FENote", 0}, {"L", 0},
+      {"LI", 8}, {"Lbl", 9}, {"LBody", 9}, {"FENote", 0}, {"Span", 5}};
+  tree.refer(3, 1).refer(6, 7).refer(12, 13).refer(7, 6).numbered(
+      8, GPDFSCENE_NUMBERING_DECIMAL);
+  for (uint32_t level : {GPDFSCENE_CONFORMANCE_NONE,
+           GPDFSCENE_CONFORMANCE_PDFA_4}) {
+    string out, why;
+    ASSERT_EQ(save_part_two(tree, {1, 4, 5, 6, 7, 10, 11, 12, 13}, &out, &why,
+                  "A", "A title", level),
+        GPDFSCENE_OK)
+        << why;
+    EXPECT_EQ(out.compare(0, 8, "%PDF-2.0"), 0);
+    EXPECT_TRUE(has(out, "/Version /2.0"));
+    EXPECT_TRUE(has(out, ">2</pdfuaid:part>"));
+    EXPECT_TRUE(has(out, "pdfuaid:rev"));
+    EXPECT_FALSE(has(out, "/Info "));
+    EXPECT_TRUE(has(out, "/Namespaces ["));
+    EXPECT_EQ(occurrences(out, "(http://iso.org/pdf2/ssn)"), 1u);
+    /* Every element but TOC, TOCI and the References names the namespace. */
+    EXPECT_EQ(occurrences(out, "/NS "), 1u + 14u - 4u);
+    EXPECT_TRUE(has(out, "/ListNumbering /Decimal"));
+    /* The TOCI's one way; a note's both ways, said once or twice. */
+    EXPECT_EQ(occurrences(out, "/Ref ["), 5u);
+    for (size_t at = out.find("/Ref ["); at != string::npos;
+         at = out.find("/Ref [", at + 1)) {
+      const string array = out.substr(at, out.find(']', at) - at);
+      EXPECT_EQ(occurrences(array, " 0 R"), 1u) << array;
+    }
+    GPDF_Source * source = nullptr;
+    GPDF_Doc * doc = nullptr;
+    GPDF_CheckReport * report = nullptr;
+    ASSERT_EQ(gpdf_source_create_memory(
+                  nullptr, out.data(), out.size(), &source),
+        GPDF_OK);
+    ASSERT_EQ(gpdf_doc_load(nullptr, source, nullptr, &doc), GPDF_OK);
+    ASSERT_EQ(gpdfscene_check(doc, GPDF_CHECK_PDFUA_2, nullptr, &report),
+        GPDFSCENE_OK);
+    EXPECT_EQ(gpdf_check_finding_count(report), 0u);
+    gpdf_check_report_destroy(report);
+    gpdf_doc_free(doc);
+    gpdf_source_destroy(source);
+  }
+}
+
+/* A writer of one tagged page: a Document, a heading, and a paragraph with two
+ * links, one of them with alternate text. */
+struct Linked {
+  Tree tree = {{"Document", NONE}, {"H1", 0}, {"P", 0}, {"Link", 2},
+      {"Link", 2}};
+  GPDFSCENE_Writer * writer = part_two_writer();
+  Linked() {
+    tree.e[4].alternate = "Said";
+    Scene s;
+    s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+    tagged(s.list, 2);
+    EXPECT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    EXPECT_EQ(gpdfscene_writer_set_structure(
+                  writer, tree.e.data(), tree.e.size(), "en"),
+        GPDFSCENE_OK);
+    EXPECT_EQ(
+        gpdfscene_writer_add_page(writer, s.list, 100, 100, 0, nullptr),
+        GPDFSCENE_OK);
+    GPDF_Metadata values = {};
+    values.values[GPDF_INFO_TITLE] = "t";
+    EXPECT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer),
+                  &values, 1u << GPDF_INFO_TITLE),
+        GPDF_OK);
+  }
+  ~Linked() {
+    gpdfscene_writer_destroy(writer);
+  }
+  string why() const {
+    const char * said = gpdfscene_writer_refusal(writer);
+    return said ? said : "";
+  }
+  string save() {
+    string out;
+    EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+        GPDFSCENE_OK)
+        << why();
+    return out;
+  }
+};
+
+TEST(Write, APartTwoLinkSaysWhichElementItGoesTo) {
+  Linked d;
+  GPDFSCENE_Link link = {};
+  link.width = link.height = 5;
+  link.element = 4;
+  link.description = "To the heading";
+  EXPECT_EQ(gpdfscene_writer_add_link(d.writer, &link),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(d.why(), "names no element"));
+  link.to_element = 6;
+  EXPECT_EQ(
+      gpdfscene_writer_add_link(d.writer, &link), GPDFSCENE_ERR_INVALID);
+  link.to_element = 2;
+  link.uri = "https://example.org/";
+  EXPECT_EQ(
+      gpdfscene_writer_add_link(d.writer, &link), GPDFSCENE_ERR_INVALID);
+  link.uri = nullptr;
+  link.to_name = "n";
+  EXPECT_EQ(
+      gpdfscene_writer_add_link(d.writer, &link), GPDFSCENE_ERR_INVALID);
+  link.to_name = nullptr;
+  link.element = 5;
+  EXPECT_EQ(gpdfscene_writer_add_link(d.writer, &link),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(d.why(), "alternate text"));
+  link.element = 4;
+  link.description = "\xee\x80\x80";
+  EXPECT_EQ(gpdfscene_writer_add_link(d.writer, &link),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(d.why(), "private use"));
+  link.description = "To the heading";
+  EXPECT_EQ(gpdfscene_writer_add_link(d.writer, &link), GPDFSCENE_OK);
+  EXPECT_EQ(d.why(), "");
+  link.element = 5;
+  link.to_element = 0;
+  link.uri = "https://example.org/";
+  link.description = "Said";
+  EXPECT_EQ(gpdfscene_writer_add_link(d.writer, &link), GPDFSCENE_OK);
+  const string out = d.save();
+  EXPECT_EQ(occurrences(out, "/SD ["), 1u);
+  EXPECT_TRUE(has(out, "/S /GoTo"));
+  EXPECT_FALSE(has(out, "about:blank"));
+  EXPECT_FALSE(has(out, "/Dest"));
+}
+
+TEST(Write, APartTwoOutlineAndNameSayWhichElement) {
+  {
+    Linked d;
+    GPDFSCENE_Outline_Item item = {"One", 0, 0, 0, 0};
+    EXPECT_EQ(gpdfscene_writer_set_outline(d.writer, &item, 1),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    EXPECT_TRUE(has(d.why(), "names no element"));
+    item.element = 6;
+    EXPECT_EQ(gpdfscene_writer_set_outline(d.writer, &item, 1),
+        GPDFSCENE_ERR_INVALID);
+    EXPECT_EQ(d.why(), "");
+    item.element = 2;
+    item.title = "\xee\x80\x80";
+    EXPECT_EQ(gpdfscene_writer_set_outline(d.writer, &item, 1),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    EXPECT_TRUE(has(d.why(), "private use"));
+    item.title = "One";
+    EXPECT_EQ(
+        gpdfscene_writer_set_outline(d.writer, &item, 1), GPDFSCENE_OK);
+    const string out = d.save();
+    EXPECT_EQ(occurrences(out, "/SD ["), 1u);
+    EXPECT_TRUE(has(out, "/S /GoTo"));
+    EXPECT_FALSE(has(out, "/Dest"));
+  }
+  Linked d;
+  GPDFSCENE_Destination_Name name = {"top", 0, 0, 0, 0};
+  EXPECT_EQ(gpdfscene_writer_set_destinations(d.writer, &name, 1),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  EXPECT_TRUE(has(d.why(), "names no element"));
+  name.element = 6;
+  EXPECT_EQ(gpdfscene_writer_set_destinations(d.writer, &name, 1),
+      GPDFSCENE_ERR_INVALID);
+  name.element = 2;
+  EXPECT_EQ(
+      gpdfscene_writer_set_destinations(d.writer, &name, 1), GPDFSCENE_OK);
+  GPDFSCENE_Link link = {};
+  link.width = link.height = 5;
+  link.element = 4;
+  link.description = "Up";
+  link.to_name = "top";
+  EXPECT_EQ(gpdfscene_writer_add_link(d.writer, &link), GPDFSCENE_OK);
+  const string out = d.save();
+  EXPECT_EQ(occurrences(out, "/SD ["), 1u);
+  EXPECT_TRUE(has(out, "/Dest (top)"));
+}
+
+TEST(Write, EveryAllocationFailureOfPartTwoIsReported) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  tagged(s.list, 7);
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  Tree tree = {{"Document", NONE}, {"H1", 0}, {"Table", 0}, {"TR", 2},
+      {"TD", 3}, {"FENote", 0}, {"P", 0}, {"Link", 6}};
+  tree.refer(6, 5);
+
+  struct Budget {
+    long left;
+    static void * take(void * ctx, size_t n) {
+      return static_cast<Budget *>(ctx)->left-- > 0 ? malloc(n ? n : 1)
+                                                    : nullptr;
+    }
+    static void * zero(void * ctx, size_t a, size_t b) {
+      return static_cast<Budget *>(ctx)->left-- > 0 ? calloc(a ? a : 1, b ? b : 1)
+                                                    : nullptr;
+    }
+    static void * again(void * ctx, void * p, size_t n) {
+      return static_cast<Budget *>(ctx)->left-- > 0 ? realloc(p, n ? n : 1)
+                                                    : nullptr;
+    }
+    static void give(void *, void * p) {
+      free(p);
+    }
+  };
+  bool done = false;
+  for (long limit = 0; !done && limit < 100000; limit++) {
+    Budget budget = {limit};
+    GPDF_Allocator a = {
+        &budget, Budget::take, Budget::zero, Budget::again, Budget::give};
+    GPDFSCENE_Write_Options options = {};
+    options.accessible = true;
+    options.pdfua_part = 2;
+    GPDFSCENE_Writer * writer = nullptr;
+    GPDFSCENE_Result result = gpdfscene_writer_create(&a, &options, &writer);
+    if (result == GPDFSCENE_OK) {
+      result = gpdfscene_writer_set_structure(
+          writer, tree.e.data(), tree.e.size(), "en");
+    }
+    if (result == GPDFSCENE_OK) {
+      result = gpdfscene_writer_add_page(
+          writer, s.list, WIDTH, HEIGHT, 0, nullptr);
+    }
+    if (result == GPDFSCENE_OK) {
+      GPDFSCENE_Link link = {};
+      link.width = link.height = 5;
+      link.element = 8;
+      link.description = "Up";
+      link.to_element = 2;
+      result = gpdfscene_writer_add_link(writer, &link);
+    }
+    if (result == GPDFSCENE_OK) {
+      GPDFSCENE_Outline_Item item = {"One", 0, 0, 0, 2};
+      result = gpdfscene_writer_set_outline(writer, &item, 1);
+    }
+    if (result == GPDFSCENE_OK) {
+      GPDFSCENE_Destination_Name name = {"top", 0, 0, 0, 2};
+      result = gpdfscene_writer_set_destinations(writer, &name, 1);
+    }
+    if (result == GPDFSCENE_OK) {
+      GPDF_Doc * doc = gpdfscene_writer_document(writer);
+      GPDF_Metadata values = {};
+      values.values[GPDF_INFO_TITLE] = "t";
+      if (!doc || gpdf_doc_set_metadata(
+                      doc, &values, 1u << GPDF_INFO_TITLE) != GPDF_OK) {
+        result = GPDFSCENE_ERR_OOM;
+      }
+    }
+    if (result == GPDFSCENE_OK) {
+      string out;
+      result = gpdfscene_writer_save(writer, nullptr, collect, &out);
+    }
+    if (result == GPDFSCENE_OK) {
+      done = true;
+    } else {
+      ASSERT_EQ(result, GPDFSCENE_ERR_OOM) << "at " << limit;
+    }
+    gpdfscene_writer_destroy(writer);
+  }
+  EXPECT_TRUE(done);
 }
 
 int main(int argc, char ** argv) {

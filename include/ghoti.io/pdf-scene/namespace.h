@@ -43,6 +43,7 @@
 #define GPDFSCENE_Function GHOTIIO_PDF_SCENE(GPDFSCENE_Function)
 #define GPDFSCENE_Page_Report GHOTIIO_PDF_SCENE(GPDFSCENE_Page_Report)
 #define GPDFSCENE_Result GHOTIIO_PDF_SCENE(GPDFSCENE_Result)
+#define GPDFSCENE_Numbering GHOTIIO_PDF_SCENE(GPDFSCENE_Numbering)
 
 /* Public functions. */
 #define GPDFSCENE_Write_Options GHOTIIO_PDF_SCENE(GPDFSCENE_Write_Options)
