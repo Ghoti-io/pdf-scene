@@ -113,6 +113,28 @@ size_t gpdfscene_font_characters(const gpdfscene_Font * font,
 void gpdfscene_font_reach(
     const gpdfscene_Font * font, double * ascent, double * descent);
 
+/** What a font's program and dictionary say of one code, for checking a file. */
+typedef struct gpdfscene_Facts {
+  const GPDF_Object * object; /**< The font dictionary. */
+  bool type3;
+  bool composite;
+  bool embedded; /**< Its glyphs are drawn from a program in the file. */
+  bool present;  /**< The program has the glyph the code asks for. */
+  bool notdef;   /**< The code draws the glyph named `.notdef`. */
+  double stated; /**< The dictionary's width, in thousandths, */
+  double own;    /**< and the program's, or -1 where it has none. */
+} gpdfscene_Facts;
+
+void gpdfscene_font_facts(const gpdfscene_Font * font,
+    const gpdfscene_Code * code, gpdfscene_Facts * out);
+
+/**
+ * Whether the descriptor's `/CharSet` and `/CIDSet`, where it has them, list
+ * every glyph the embedded program holds.
+ */
+GPDFSCENE_Result gpdfscene_font_subset(GPDF_Doc * doc,
+    const gpdfscene_Font * font, bool * charset, bool * cidset);
+
 void gpdfscene_font_destroy(
     const GPDF_Allocator * allocator, gpdfscene_Font * font);
 

@@ -3343,5 +3343,14 @@
   {"id": "write-pdfa-encrypted", "file": "write/document.c", "find": "if (conformance && options && options->encryption == GPDF_ENCRYPTION_SET) {", "replace": "if (0) {", "tests": ["testWrite"]},
   {"id": "write-pdfa-unmapped-saved", "file": "write/document.c", "find": "      gpdfw_fonts_unmapped(&writer->document)) {", "replace": "      0) {", "tests": ["testWrite"]},
   {"id": "write-pdfa-bom-mapped", "file": "write/font.c", "find": "!c || c == 0xFEFF || c == 0xFFFE", "replace": "!c || c == 0xFFFE", "tests": ["testWrite"]},
-  {"id": "write-pdfa-notdef", "file": "write/sink.c", "find": "(!glyphs.glyphs[i].id && run->document->conformance)", "replace": "0", "tests": ["testWrite"]}
+  {"id": "write-pdfa-notdef", "file": "write/sink.c", "find": "(!glyphs.glyphs[i].id && run->document->conformance)", "replace": "0", "tests": ["testWrite"]},
+  {"id": "pdfa-unembedded", "file": "check/pdfa.c", "find": "  if (shown && !facts.embedded) {", "replace": "  if (0) {", "tests": ["testCheck"]},
+  {"id": "pdfa-missing-glyph", "file": "check/pdfa.c", "find": "    if (shown && !facts.present) {", "replace": "    if (0) {", "tests": ["testCheck"]},
+  {"id": "pdfa-width-slack", "file": "check/pdfa.c", "find": "fabs(facts.own - facts.stated) > 1)", "replace": "fabs(facts.own - facts.stated) > 2)", "tests": ["testCheck"]},
+  {"id": "pdfa-notdef", "file": "check/pdfa.c", "find": "    if (facts.notdef) {", "replace": "    if (facts.notdef && shown) {", "tests": ["testCheck"]},
+  {"id": "pdfa-level-u", "file": "check/pdfa.c", "find": "  if (check->level == GPDF_PDFA_2U) {", "replace": "  if (0) {", "tests": ["testCheck"]},
+  {"id": "pdfa-unseen-embed", "file": "check/pdfa.c", "find": "  const bool shown = mode % 4 != 3;", "replace": "  const bool shown = true;", "tests": ["testCheck"]},
+  {"id": "pdfa-charset-prefix", "file": "text/font.c", "find": "(i + 1 + wanted == length || set[i + 1 + wanted] == '/' ||", "replace": "(1 ||", "tests": ["testCheck"]},
+  {"id": "pdfa-charset-subset", "file": "text/font.c", "find": "set[6] != '+') {", "replace": "set[0] == 0) {", "tests": ["testCheck"]},
+  {"id": "pdfa-notdef-name", "file": "text/font.c", "find": "strcmp(font->encoded[code->code], \".notdef\") == 0;", "replace": "false;", "tests": ["testCheck"]}
 ]

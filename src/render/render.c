@@ -57,6 +57,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "../check/seen.h"
 #include "../color/color.h"
 #include "../image/image.h"
 #include "../extract/extract.h"
@@ -309,6 +310,7 @@ struct gpdfscene_Interpreter {
    * the content in hand on the page; and each open sequence's content id and
    * replacement text. */
   GPDFSCENE_Text * collect;
+  const gpdfscene_Seen * seen; /* Told of every code, or NULL. */
   Matrix outer;
   int32_t mcids[MOST_MARKS];
   uint32_t streams[MOST_MARKS]; /* The `stream` each id was stated in. */
@@ -2858,6 +2860,9 @@ static GPDFSCENE_Result show(Interpreter * in, const GPDF_Object * string,
         result = GPDFSCENE_ERR_OOM;
         break;
       }
+      if (in->seen) {
+        in->seen->code(in->seen->user, font, &code, state->text_mode);
+      }
       if (code.missing && visible) {
         note(in, GPDFSCENE_SKIPPED_TEXT);
       }
@@ -4935,7 +4940,7 @@ static GPDFSCENE_Result draw(Interpreter * in, GPDF_Content * content,
 static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     GSHSCENE_Store * store, GSHSCENE_List * list,
     const GPDFSCENE_Render_Options * options, GPDFSCENE_Page_Report * report,
-    GPDFSCENE_Text * text) {
+    GPDFSCENE_Text * text, const gpdfscene_Seen * seen) {
   const GPDF_Allocator * allocator = options ? options->allocator : NULL;
   GPDF_Page found;
   GPDF_Decoded data;
@@ -4989,6 +4994,7 @@ static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     in->clip_rule = -1;
     initial_state(&in->states[0]);
     in->collect = text;
+    in->seen = seen;
     in->outer = (Matrix){1, 0, 0, 1, 0, 0};
     result = gpdfscene_colors_create(doc, allocator,
         options ? options->cmyk_profile : NULL,
@@ -5037,13 +5043,19 @@ GPDFSCENE_Result gpdfscene_render_page(GPDF_Doc * doc, size_t page,
     GSHSCENE_Store * store, GSHSCENE_List * list,
     const GPDFSCENE_Render_Options * options,
     GPDFSCENE_Page_Report * report) {
-  return render(doc, page, store, list, options, report, NULL);
+  return render(doc, page, store, list, options, report, NULL, NULL);
 }
 
 GPDFSCENE_Result gpdfscene_collect_page(GPDF_Doc * doc, size_t page,
     GSHSCENE_Store * store, GSHSCENE_List * list,
     const GPDFSCENE_Render_Options * options, GPDFSCENE_Text * text) {
-  return render(doc, page, store, list, options, NULL, text);
+  return render(doc, page, store, list, options, NULL, text, NULL);
+}
+
+GPDFSCENE_Result gpdfscene_seen_page(GPDF_Doc * doc, size_t page,
+    GSHSCENE_Store * store, GSHSCENE_List * list,
+    const GPDFSCENE_Render_Options * options, const gpdfscene_Seen * seen) {
+  return render(doc, page, store, list, options, NULL, NULL, seen);
 }
 
 const char * gpdfscene_feature_string(GPDFSCENE_Feature feature) {

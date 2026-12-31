@@ -24,10 +24,12 @@
 #include "cmap.h"
 
 #include <ghoti.io/font/blob.h>
+#include <ghoti.io/font/charstring.h>
 #include <ghoti.io/font/cmap.h>
 #include <ghoti.io/font/face.h>
 #include <ghoti.io/font/glyph.h>
 #include <ghoti.io/font/metrics.h>
+#include <ghoti.io/font/outline.h>
 #include <ghoti.io/font/pdf.h>
 #include <ghoti.io/font/scene.h>
 #include <ghoti.io/font/shape.h>
@@ -60,6 +62,8 @@ typedef struct Table {
 #define MOST_METRICS 200000
 
 struct gpdfscene_Font {
+  const GPDF_Object * object; /* The dictionary it was read from. */
+  bool has_encoding;          /* A simple font's states an `/Encoding`. */
   /* The face its glyphs are drawn from, or NULL where it cannot be drawn.
    * It keeps `program` alive. */
   const GSHSCENE_Resource * face;
@@ -1355,6 +1359,7 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
   if (font) {
     font->allocator = allocator;
     font->limits = font_limits;
+    font->object = object;
   }
   if (!font) {
     return GPDFSCENE_ERR_OOM;
@@ -1405,6 +1410,11 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
         result = keep_names(allocator, encoding, font);
       }
       if (result == GPDFSCENE_OK) {
+        const GPDF_Object * stated = NULL;
+        result = entry(doc, object, "Encoding", &stated);
+        font->has_encoding = gpdf_object_type(stated) != GPDF_OBJECT_NULL;
+      }
+      if (result == GPDFSCENE_OK) {
         const uint8_t * bytes = NULL;
         size_t length = 0;
         result = entry(doc, object, "BaseFont", &base_font);
@@ -1449,6 +1459,208 @@ GPDFSCENE_Result gpdfscene_font_load(GPDF_Doc * doc, GSHSCENE_Store * store,
   }
   *out = font;
   return GPDFSCENE_OK;
+}
+
+void gpdfscene_font_facts(const gpdfscene_Font * font,
+    const gpdfscene_Code * code, gpdfscene_Facts * out) {
+  GFNT_Error error;
+  char * name = NULL;
+  int32_t advance = 0;
+
+  memset(out, 0, sizeof *out);
+  out->object = font->object;
+  out->type3 = font->names != NULL;
+  out->composite = font->cmap != NULL;
+  out->own = -1;
+  out->stated = code->advance;
+  if (font->cmap && gpdfscene_cmap_vertical(font->cmap)) {
+    const Metrics * m = metrics_of(&font->widths, code->cid);
+    out->stated = m ? m->value[0] : font->missing;
+  }
+  if (out->type3) {
+    out->embedded = out->present = true;
+    return;
+  }
+  out->embedded = font->face && !font->substituted;
+  if (!out->embedded) {
+    return;
+  }
+  size_t glyphs = 0;
+  (void)gfnt_face_num_glyphs(font->program, &glyphs, &error);
+  out->present = code->glyph > 0 && code->glyph < glyphs;
+  if (font->cmap) {
+    /* CID 0 is the undefined character, whatever glyph stands for it. */
+    /* A CID no glyph of a CID-keyed program has draws `.notdef`. */
+    out->notdef = code->cid == 0 || (font->cid_keyed && !code->glyph);
+    out->present = out->present || code->cid == 0;
+  }
+  else if (font->has_encoding && !font->symbolic && code->code < 32 &&
+      !(font->encoded && font->encoded[code->code][0])) {
+    /* A control code an encoding does not name draws `.notdef`, whatever
+     * the program's character map offers for it. */
+    out->present = true;
+    out->notdef = true;
+    if (gfnt_face_glyph_advance(
+            font->program, 0, NULL, &advance, &error) == GFNT_OK &&
+        font->upem) {
+      out->own = (double)advance * 1000.0 / font->upem;
+      return;
+    }
+  }
+  else if (!code->glyph) {
+    /* Named `.notdef`, or a glyph the program does not have. */
+    out->notdef = out->present = font->encoded &&
+        strcmp(font->encoded[code->code], ".notdef") == 0;
+  }
+  else if (gfnt_face_glyph_name(
+               font->program, code->glyph, NULL, &name, NULL, &error) ==
+      GFNT_OK) {
+    out->notdef = strcmp(name, ".notdef") == 0;
+    gfnt_glyph_name_free(NULL, name);
+  }
+  if (!font->upem) {
+    return;
+  }
+  if (gfnt_face_glyph_advance(
+          font->program, code->glyph, NULL, &advance, &error) == GFNT_OK) {
+    out->own = (double)advance * 1000.0 / font->upem;
+  }
+  else {
+    /* A bare CFF or Type 1 program states advances in its charstrings. */
+    GFNT_CharstringMetrics metrics;
+    memset(&metrics, 0, sizeof metrics);
+    if (gfnt_face_glyph_charstring_metrics(
+            font->program, code->glyph, &metrics, &error) == GFNT_OK) {
+      out->own = (double)metrics.width / 65536.0 * 1000.0 / font->upem;
+    }
+  }
+}
+
+/* Whether the `/CharSet` string `set`, names each led by a solidus, has
+ * `name`. */
+static bool listed(const uint8_t * set, size_t length, const char * name) {
+  const size_t wanted = strlen(name);
+  for (size_t i = 0; i + wanted < length; i++) {
+    if (set[i] == '/' && memcmp(set + i + 1, name, wanted) == 0 &&
+        (i + 1 + wanted == length || set[i + 1 + wanted] == '/' ||
+            set[i + 1 + wanted] <= ' ')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Whether a `/CIDSet` has the bit of `cid`. */
+static bool marked(const GPDF_Decoded * set, uint32_t cid) {
+  return cid / 8 < set->length && (set->data[cid / 8] & (0x80 >> (cid % 8)));
+}
+
+/* Whether a glyph draws anything, by the box its program states. */
+static bool drawn(const GFNT_Face * face, uint32_t glyph) {
+  GFNT_Box box;
+  GFNT_Error error;
+  memset(&box, 0, sizeof box);
+  return gfnt_face_glyph_stated_box(face, glyph, &box, &error) == GFNT_OK &&
+      box.x_min < box.x_max && box.y_min < box.y_max;
+}
+
+GPDFSCENE_Result gpdfscene_font_subset(GPDF_Doc * doc,
+    const gpdfscene_Font * font, bool * charset, bool * cidset) {
+  const GPDF_Object * dictionary = font->object;
+  const GPDF_Object * descendants = NULL;
+  const GPDF_Object * descriptor = NULL;
+  const GPDF_Object * value = NULL;
+  const uint8_t * set = NULL;
+  size_t length = 0;
+  size_t glyphs = 0;
+  GFNT_Error error;
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+
+  *charset = *cidset = true;
+  if (font->names || !font->face || font->substituted) {
+    return GPDFSCENE_OK;
+  }
+  if (font->cmap) {
+    result = entry(doc, dictionary, "DescendantFonts", &descendants);
+    if (result == GPDFSCENE_OK) {
+      result = item(doc, descendants, 0, &dictionary);
+    }
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, dictionary, "FontDescriptor", &descriptor);
+  }
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  /* Only a subset is held to this: one whose name has six capitals and a
+   * plus before it. */
+  result = entry(doc, font->object, "BaseFont", &value);
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (gpdf_object_name(value, &set, &length) != GPDF_OK || length < 7 ||
+      set[6] != '+') {
+    return GPDFSCENE_OK;
+  }
+  for (size_t i = 0; i < 6; i++) {
+    if (set[i] < 'A' || set[i] > 'Z') {
+      return GPDFSCENE_OK;
+    }
+  }
+  set = NULL;
+  length = 0;
+  (void)gfnt_face_num_glyphs(font->program, &glyphs, &error);
+  result = entry(doc, descriptor, "CharSet", &value);
+  if (result == GPDFSCENE_OK && !font->cmap &&
+      gpdf_object_string(value, &set, &length) == GPDF_OK) {
+    for (uint32_t glyph = 0; *charset && glyph < glyphs; glyph++) {
+      char * name = NULL;
+      if (gfnt_face_glyph_name(
+              font->program, glyph, NULL, &name, NULL, &error) == GFNT_OK) {
+        *charset = strcmp(name, ".notdef") == 0 || listed(set, length, name);
+        gfnt_glyph_name_free(NULL, name);
+      }
+    }
+  }
+  if (result == GPDFSCENE_OK) {
+    result = entry(doc, descriptor, "CIDSet", &value);
+  }
+  if (result == GPDFSCENE_OK && font->cmap &&
+      gpdf_object_type(value) == GPDF_OBJECT_STREAM) {
+    GPDF_Decoded data;
+    const GPDF_Result read = gpdf_doc_stream_decode(doc, value, &data);
+    if (read != GPDF_OK) {
+      return read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+    }
+    if (font->cid_keyed) {
+      for (uint32_t cid = 1; *cidset && cid < 65536; cid++) {
+        uint32_t glyph = 0;
+        if (gfnt_face_glyph_for_cid(font->program, cid, &glyph, &error) ==
+                GFNT_OK &&
+            glyph) {
+          *cidset = marked(&data, cid);
+        }
+      }
+    }
+    else if (font->gid_count) {
+      for (uint32_t cid = 1; *cidset && cid < font->gid_count; cid++) {
+        const uint8_t * pair = font->gids + 2 * (size_t)cid;
+        const uint32_t glyph = (uint32_t)(pair[0] << 8 | pair[1]);
+        if (glyph && drawn(font->program, glyph)) {
+          *cidset = marked(&data, cid);
+        }
+      }
+    }
+    else {
+      for (uint32_t glyph = 1; *cidset && glyph < glyphs; glyph++) {
+        if (drawn(font->program, glyph)) {
+          *cidset = marked(&data, glyph);
+        }
+      }
+    }
+    gpdf_decoded_clear(&data, gpdf_doc_allocator(doc));
+  }
+  return result;
 }
 
 void gpdfscene_font_destroy(
