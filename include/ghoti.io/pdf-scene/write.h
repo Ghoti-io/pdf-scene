@@ -121,6 +121,10 @@ typedef struct GPDFSCENE_Write_Options {
   /** Pixels an inch; 0 for ::GPDFSCENE_FALLBACK_RESOLUTION, else 1 to 2400.
    * A page whose picture would pass 2^26 pixels stays refused. */
   double fallback_resolution;
+  /** The unit of the writer's lengths, as a ::GSHSCENE_Target's `unit`: of
+   * its lists, its page sizes, and where its links and outline entries lie.
+   * 0 is points.  A sink takes the unit from its target instead. */
+  uint32_t unit;
 } GPDFSCENE_Write_Options;
 
 /**
@@ -163,13 +167,13 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_create(
 GPDFSCENE_API void gpdfscene_writer_destroy(GPDFSCENE_Writer * writer);
 
 /**
- * Add a page that draws a list, in points.
+ * Add a page that draws a list.  Lengths are in the options' `unit`.
  *
  * On any result other than ::GPDFSCENE_OK no page is added.
  *
  * @param writer The writer.
  * @param list A closed list.
- * @param width The page's width in points.
+ * @param width The page's width.
  * @param height Its height.
  * @param flags `GSHSCENE_RENDER_STRICT`, or 0.
  * @param report Receives what was refused or approximated, or NULL.
@@ -220,7 +224,7 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_set_structure(
     size_t count, const char * language);
 
 /** An area of a page that leads somewhere (ISO 32000-1 12.5.6.5).  All in
- * points, from the page's top left, y down, as a list is. */
+ * the writer's unit, from the page's top left, y down, as a list is. */
 typedef struct GPDFSCENE_Link {
   size_t page;   ///< The page it is on, from 0; already added.
   double x;      ///< Its left edge.
@@ -256,7 +260,7 @@ typedef struct GPDFSCENE_Outline_Item {
   /** How deep: 0 at the top, and at most one more than the entry before. */
   size_t level;
   size_t page; ///< The page it shows, from 0; already added.
-  double y;    ///< How far down that page, in points.
+  double y;    ///< How far down that page, in the writer's unit.
 } GPDFSCENE_Outline_Item;
 
 /**

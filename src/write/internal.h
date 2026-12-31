@@ -109,6 +109,9 @@ typedef struct {
 } Gpdfw_Document;
 
 /* The most links a document is given. */
+/* Points to one of a target's units. */
+double gpdfw_points_per_unit(uint32_t unit_of_target);
+
 #define GPDFW_MOST_LINKS 65536
 
 GSHSCENE_Result gpdfw_add_link(

@@ -302,6 +302,7 @@ struct GPDFSCENE_Writer {
   Gpdfw_Document document;
   GSHSCENE_Sink * sink;
   Gpdfw_Config * config;
+  uint32_t unit; /* Of the caller's lengths. */
 };
 
 static GPDFSCENE_Result scene_result(GSHSCENE_Result result) {
@@ -330,7 +331,8 @@ static bool options_valid(const GPDFSCENE_Write_Options * options) {
            (options->tolerance >= 0x1p-14 && options->tolerance <= 16.0)) &&
           (options->fallback_resolution == 0.0 ||
               (options->fallback_resolution >= 1.0 &&
-                  options->fallback_resolution <= 2400.0)));
+                  options->fallback_resolution <= 2400.0)) &&
+          options->unit < GSHSCENE_UNIT_COUNT);
 }
 
 static void configure(
@@ -389,6 +391,8 @@ GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
     return GPDFSCENE_ERR_OOM;
   }
   writer->allocator = *allocator;
+  writer->unit = options && options->unit ? options->unit
+                                          : (uint32_t)GSHSCENE_UNIT_POINT;
   GSHSCENE_Result result =
       gpdfw_document_init(&writer->document, &writer->allocator);
   if (result == GSHSCENE_OK) {
@@ -447,7 +451,7 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
   memset(&target, 0, sizeof target);
   target.kind = GSHSCENE_TARGET_STREAM;
   target.surface = &stream;
-  target.unit = GSHSCENE_UNIT_POINT;
+  target.unit = writer->unit;
   GSHSCENE_Render_Request request;
   memset(&request, 0, sizeof request);
   request.list = list;
@@ -474,16 +478,43 @@ GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer) {
 
 GPDFSCENE_Result gpdfscene_writer_add_link(
     GPDFSCENE_Writer * writer, const GPDFSCENE_Link * link) {
-  return writer && link
-      ? scene_result(gpdfw_add_link(&writer->document, link))
-      : GPDFSCENE_ERR_INVALID;
+  if (!writer || !link) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  const double scale = gpdfw_points_per_unit(writer->unit);
+  GPDFSCENE_Link points = *link;
+  points.x *= scale;
+  points.y *= scale;
+  points.width *= scale;
+  points.height *= scale;
+  points.to_x *= scale;
+  points.to_y *= scale;
+  return scene_result(gpdfw_add_link(&writer->document, &points));
 }
 
 GPDFSCENE_Result gpdfscene_writer_set_outline(GPDFSCENE_Writer * writer,
     const GPDFSCENE_Outline_Item * items, size_t count) {
-  return writer
-      ? scene_result(gpdfw_set_outline(&writer->document, items, count))
-      : GPDFSCENE_ERR_INVALID;
+  if (!writer) {
+    return GPDFSCENE_ERR_INVALID;
+  }
+  const double scale = gpdfw_points_per_unit(writer->unit);
+  GPDFSCENE_Outline_Item * points = NULL;
+  /* A count that is refused anyway is not copied. */
+  if (scale != 1 && items && count && count <= (size_t)1 << 20) {
+    points = writer->allocator.malloc_fn(
+        writer->allocator.ctx, count * sizeof *points);
+    if (!points) {
+      return GPDFSCENE_ERR_OOM;
+    }
+    for (size_t i = 0; i < count; i++) {
+      points[i] = items[i];
+      points[i].y *= scale;
+    }
+  }
+  const GSHSCENE_Result result =
+      gpdfw_set_outline(&writer->document, points ? points : items, count);
+  writer->allocator.free_fn(writer->allocator.ctx, points);
+  return scene_result(result);
 }
 
 GPDFSCENE_Result gpdfscene_writer_set_structure(GPDFSCENE_Writer * writer,

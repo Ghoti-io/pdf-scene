@@ -3751,7 +3751,7 @@ static GSHSCENE_Result fall_back(Gpdfw_Run * run, const GSHSCENE_Item * item,
     return GSHSCENE_OK;
   }
   const double unit_size =
-      points_per_unit(gshscene_job_request(run->job)->target->unit);
+      gpdfw_points_per_unit(gshscene_job_request(run->job)->target->unit);
   const double scale = config->fallback_resolution / 72.0 * unit_size;
   const double wide = config->width * scale, high = config->height * scale;
   if (!(wide > 0 && high > 0 && wide < GPDFW_MOST_PIXELS &&
@@ -3983,7 +3983,7 @@ static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
   }
 }
 
-static double points_per_unit(uint32_t unit_of_target) {
+double gpdfw_points_per_unit(uint32_t unit_of_target) {
   switch (unit_of_target) {
   case GSHSCENE_UNIT_PIXEL:
     return 0.75;
@@ -4197,7 +4197,7 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
    * the page is the page's own: points, y up. */
   if (run->frame_count == 1 && !run->tile_depth) {
     const double unit_size =
-        points_per_unit(gshscene_job_request(run->job)->target->unit);
+        gpdfw_points_per_unit(gshscene_job_request(run->job)->target->unit);
     const double linear[4] = {unit_size, 0, 0, -unit_size};
     const double move[2] = {0, run->sink->config.height * unit_size};
     GSHGEOM_Map page;
@@ -4544,7 +4544,7 @@ static GSHSCENE_Result finish_page(Gpdfw_Run * run) {
     return page->content.failed;
   }
   double unit_size =
-      points_per_unit(gshscene_job_request(run->job)->target->unit);
+      gpdfw_points_per_unit(gshscene_job_request(run->job)->target->unit);
   double width = run->sink->config.width * unit_size;
   double height = run->sink->config.height * unit_size;
 

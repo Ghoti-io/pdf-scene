@@ -1447,6 +1447,51 @@ TEST(Write, ATaggedLinkIsContentOfItsElement) {
   }
 }
 
+TEST(Write, AWriterInPixelsTakesEveryLengthInThem) {
+  Scene s;
+  s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  GPDFSCENE_Write_Options options = {};
+  options.unit = GSHSCENE_UNIT_PIXEL;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, s.list, 800, 400, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDFSCENE_Link link = a_link();
+  link.page = 0;
+  link.x = 40;
+  link.y = 80;
+  link.uri = nullptr;
+  link.to_page = 0;
+  link.to_x = 4;
+  link.to_y = 8;
+  ASSERT_EQ(gpdfscene_writer_add_link(writer, &link), GPDFSCENE_OK);
+  const GPDFSCENE_Outline_Item item = {"Here", 0, 0, 100};
+  ASSERT_EQ(gpdfscene_writer_set_outline(writer, &item, 1), GPDFSCENE_OK);
+  GPDF_Doc * doc = gpdfscene_writer_document(writer);
+  GPDF_Page page = {};
+  ASSERT_EQ(gpdf_doc_page(doc, 0, &page), GPDF_OK);
+  EXPECT_DOUBLE_EQ(page.media.right, 600);
+  EXPECT_DOUBLE_EQ(page.media.top, 300);
+  GPDF_Annotation a;
+  ASSERT_EQ(gpdf_doc_annotation(doc, 0, 0, &a), GPDF_OK);
+  EXPECT_DOUBLE_EQ(a.rect.left, 30);
+  EXPECT_DOUBLE_EQ(a.rect.top, 240);
+  EXPECT_DOUBLE_EQ(a.rect.right - a.rect.left, link.width * 0.75);
+  EXPECT_DOUBLE_EQ(a.rect.top - a.rect.bottom, link.height * 0.75);
+  EXPECT_DOUBLE_EQ(a.destination.left, 3);
+  EXPECT_DOUBLE_EQ(a.destination.top, 294);
+  const GPDF_OutlineItem * entry = nullptr;
+  ASSERT_EQ(gpdf_doc_outline_item(doc, 0, &entry), GPDF_OK);
+  EXPECT_DOUBLE_EQ(entry->destination.top, 225);
+  gpdfscene_writer_destroy(writer);
+
+  options.unit = 99;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, &options, &writer),
+      GPDFSCENE_ERR_INVALID);
+}
+
 TEST(Write, TheOutlineIsATree) {
   Pages pages;
   const GPDFSCENE_Outline_Item items[] = {{"One", 0, 0, 0},

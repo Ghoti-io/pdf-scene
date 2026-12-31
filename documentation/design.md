@@ -238,6 +238,12 @@ outlines; where the run has text, it is written over them in invisible glyphs
 of a `Type3` font that draws nothing, standing where the run's glyphs stand. A
 rewritten page is then searchable, and stays so when it is rewritten again.
 
+### The writer's unit
+
+A writer's lengths are points unless its options name another unit of
+`GSHSCENE_Target`: a painter's lists are often in CSS pixels, and drawing them
+at a device-pixel ratio of 0.75 instead would snap borders to the wrong grid.
+
 ### Links and the outline
 
 The writer takes both beside the lists, in the lists' own coordinates (points,
