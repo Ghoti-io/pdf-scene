@@ -88,7 +88,8 @@ typedef struct GPDFSCENE_Text GPDFSCENE_Text;
  *
  * Text in forms is included where it is drawn, and that of annotations'
  * appearances where `options` asks for annotations.  Text of patterns, soft
- * masks and Type 3 glyph descriptions is not.
+ * masks and Type 3 glyph descriptions is not.  Images are not read, so neither
+ * a damaged one nor `max_image_pixels` has a bearing on the text.
  *
  * @param doc The document.
  * @param page The page, from 0.

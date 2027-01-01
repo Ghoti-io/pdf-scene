@@ -5014,3 +5014,39 @@ TEST(Fonts, FontsAreAllocatedFromTheCallersAllocator) {
   /* A face and its tables are dozens of allocations. */
   EXPECT_GT(with[1], with[0] + 12);
 }
+
+/* What an image costs is its reading, which text does not need. */
+TEST(Extract, AnImageIsNotReadForItsText) {
+  static size_t bytes;
+  GPDF_Allocator allocator = *gpdf_allocator_default();
+  allocator.malloc_fn = [](void *, size_t n) {
+    bytes += n;
+    return malloc(n ? n : 1);
+  };
+  allocator.calloc_fn = [](void *, size_t n, size_t m) {
+    bytes += n * m;
+    return calloc(n ? n : 1, m ? m : 1);
+  };
+  allocator.realloc_fn = [](void *, void * p, size_t n) {
+    bytes += n;
+    return realloc(p, n ? n : 1);
+  };
+  allocator.free_fn = [](void *, void * p) { free(p); };
+  GPDFSCENE_Render_Options options = {};
+  options.allocator = &allocator;
+  size_t with[2] = {0, 0};
+  for (int image = 0; image < 2; image++) {
+    Loaded page(file_with(image ? "q 20 0 0 10 0 0 cm /I Do Q" : "q Q",
+        "/XObject <</I 5 0 R>>",
+        {stream_of("/Type /XObject /Subtype /Image " + RGB2,
+            "ff0000 0000ff>")}));
+    GPDFSCENE_Text * text = nullptr;
+    bytes = 0;
+    ASSERT_EQ(gpdfscene_extract_text(page.doc, 0, &options, &text),
+        GPDFSCENE_OK);
+    with[image] = bytes;
+    gpdfscene_text_free(text);
+  }
+  /* Converting an image's colors alone takes a table past this. */
+  EXPECT_LT(with[1], with[0] + 32768);
+}

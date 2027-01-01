@@ -311,6 +311,7 @@ struct gpdfscene_Interpreter {
    * replacement text. */
   GPDFSCENE_Text * collect;
   const gpdfscene_Seen * seen; /* Told of every code, or NULL. */
+  bool unpainted; /* The drawing is thrown away, so no image is read. */
   Matrix outer;
   int32_t mcids[MOST_MARKS];
   uint32_t streams[MOST_MARKS]; /* The `stream` each id was stated in. */
@@ -4525,6 +4526,10 @@ static GPDFSCENE_Result image_at(Interpreter * in, GPDF_Ref ref,
   GPDF_Result read =
       gpdf_doc_dictionary_get(in->doc, dictionary, "Intent", &intent);
 
+  if (in->unpainted) {
+    *drawn = true;
+    return GPDFSCENE_OK;
+  }
   *drawn = false;
   if (read == GPDF_ERR_OOM) {
     return GPDFSCENE_ERR_OOM;
@@ -5005,6 +5010,7 @@ static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     initial_state(&in->states[0]);
     in->collect = text;
     in->seen = seen;
+    in->unpainted = text || seen;
     in->outer = (Matrix){1, 0, 0, 1, 0, 0};
     result = gpdfscene_colors_create(doc, allocator,
         options ? options->cmyk_profile : NULL,
