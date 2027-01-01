@@ -82,7 +82,10 @@ typedef struct GPDFSCENE_Fallback_Request {
   GSHGEOM_Map map;
   uint32_t width;         ///< The picture's, in pixels.
   uint32_t height;        ///< Its height.
-  GSHSCENE_Reason reason; ///< Why the writer cannot say it.
+  GSHSCENE_Reason reason; ///< Why the writer cannot say it; 0 for a page.
+  /** The picture is of a whole page being flattened
+   * (`flatten_transparency`): `list` is then the page's own list. */
+  bool whole_page;
 } GPDFSCENE_Fallback_Request;
 
 /**
@@ -238,6 +241,19 @@ typedef struct GPDFSCENE_Write_Options {
    * ::GPDFSCENE_CONFORMANCE_PDFA_4 is refused.
    */
   uint32_t pdfua_part;
+  /**
+   * PDF/A-1 only: write a page that uses transparency as a picture of itself
+   * in place of refusing the document.  `fallback`, which must be given,
+   * draws the picture at `fallback_resolution`, and it is laid over white.
+   * The page's text is written over it, unseen, so that it can still be found,
+   * copied and read aloud, and keeps its place in the structure.  Its shapes
+   * and letters are pixels: they blur when magnified, and the file is larger.
+   * gpdfscene_writer_flattened() names the pages.  A page the fallback
+   * declines is written as it was, and refused by the save.  A fallback is
+   * asked of a PDF/A-1 page twice when this is set.  PDF/A-2 allows
+   * transparency and needs none of this.
+   */
+  bool flatten_transparency;
 } GPDFSCENE_Write_Options;
 
 /**
@@ -484,6 +500,18 @@ GPDFSCENE_API GPDFSCENE_Result gpdfscene_writer_set_outline(
  * valid until the writer is destroyed.
  */
 GPDFSCENE_API GPDF_Doc * gpdfscene_writer_document(GPDFSCENE_Writer * writer);
+
+/**
+ * The pages written as pictures of themselves, counted from 0 in the order
+ * they were added.
+ *
+ * @param writer The writer.
+ * @param pages Set to the numbers, which last until a page is added or the
+ *   writer is destroyed; may be NULL.
+ * @return How many there are.
+ */
+GPDFSCENE_API size_t gpdfscene_writer_flattened(
+    const GPDFSCENE_Writer * writer, const size_t ** pages);
 
 /**
  * Why the writer last answered ::GPDFSCENE_ERR_UNSUPPORTED from

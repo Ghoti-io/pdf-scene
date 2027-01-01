@@ -403,6 +403,90 @@ static GSHSCENE_Result page_limits(Gpdfw_Document * document,
   return GSHSCENE_OK;
 }
 
+/* Whether `object`, or anything it leads to that `seen_before` does not mark,
+ * draws with anything seen through. */
+static GSHSCENE_Result leads_through(Gpdfw_Document * document,
+    const GPDF_Object * object, uint8_t * seen_before, uint32_t limit,
+    unsigned depth, bool * seen) {
+  if (*seen || depth > MOST_NESTED) {
+    return GSHSCENE_OK;
+  }
+  const GPDF_ObjectType type = gpdf_object_type(object);
+  if (type == GPDF_OBJECT_REFERENCE) {
+    GPDF_Ref ref = {0, 0};
+    const GPDF_Object * held = NULL;
+    if (gpdf_object_reference(object, &ref) != GPDF_OK || ref.number >= limit ||
+        seen_before[ref.number]) {
+      return GSHSCENE_OK;
+    }
+    seen_before[ref.number] = 1;
+    const GSHSCENE_Result result =
+        gpdfw_result(gpdf_doc_resolve(document->doc, ref, &held));
+    return result == GSHSCENE_OK
+        ? leads_through(
+              document, held, seen_before, limit, depth + 1, seen)
+        : result;
+  }
+  GSHSCENE_Result result = GSHSCENE_OK;
+  if (type == GPDF_OBJECT_ARRAY) {
+    for (size_t i = 0;
+        result == GSHSCENE_OK && i < gpdf_array_count(object); i++) {
+      result = leads_through(document, gpdf_array_get(object, i), seen_before,
+          limit, depth + 1, seen);
+    }
+    return result;
+  }
+  if (type == GPDF_OBJECT_STREAM) {
+    object = gpdf_stream_dictionary(object);
+  }
+  else if (type != GPDF_OBJECT_DICTIONARY) {
+    return GSHSCENE_OK;
+  }
+  const GPDF_Object * mask = gpdf_dictionary_find(object, "SMask");
+  const GPDF_Object * blend = gpdf_dictionary_find(object, "BM");
+  *seen = (mask && !is_name(mask, "None")) ||
+      (blend && !is_name(blend, "Normal"));
+  static const char * const alphas[2] = {"ca", "CA"};
+  for (int i = 0; i < 2; i++) {
+    double number = 1;
+    if (gpdf_object_number(gpdf_dictionary_find(object, alphas[i]), &number) ==
+            GPDF_OK &&
+        number != 1.0) {
+      *seen = true;
+    }
+  }
+  for (size_t i = 0;
+      result == GSHSCENE_OK && i < gpdf_dictionary_count(object); i++) {
+    result = leads_through(document, gpdf_dictionary_value(object, i),
+        seen_before, limit, depth + 1, seen);
+  }
+  return result;
+}
+
+GSHSCENE_Result gpdfw_page_seen_through(
+    Gpdfw_Document * document, bool * seen) {
+  *seen = false;
+  if (!document->page_count) {
+    return GSHSCENE_OK;
+  }
+  const GPDF_Object * page = NULL;
+  GSHSCENE_Result result = gpdfw_result(gpdf_doc_resolve(
+      document->doc, document->pages[document->page_count - 1], &page));
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  const uint32_t limit = gpdf_doc_object_limit(document->doc);
+  uint8_t * seen_before = document->allocator->calloc_fn(
+      document->allocator->ctx, limit ? limit : 1, 1);
+  if (!seen_before) {
+    return GSHSCENE_ERR_OOM;
+  }
+  result = leads_through(document,
+      gpdf_dictionary_find(page, "Resources"), seen_before, limit, 0, seen);
+  document->allocator->free_fn(document->allocator->ctx, seen_before);
+  return result;
+}
+
 GSHSCENE_Result gpdfw_pdfa_hold(
     Gpdfw_Document * document, const char ** why) {
   const bool one = gpdfw_part_one(document->conformance);

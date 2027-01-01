@@ -271,6 +271,9 @@ typedef struct {
   GPDFSCENE_Fallback fallback;
   void * fallback_context;
   double fallback_resolution;
+  /** Write the next page as a picture with its text unseen over it; cleared
+   * by the sink where the fallback declines. */
+  bool picture;
 } Gpdfw_Config;
 
 /* The most pixels a fallback's picture has. */
@@ -287,6 +290,16 @@ GSHSCENE_Result gpdfw_fallback_image(Gpdfw_Document * document,
     const GSHSCENE_Color * foreground, const GSHSCENE_Resource * palette,
     GPDFSCENE_Fallback_Request * request, GPDF_Ref * out, uint32_t window[4],
     bool * drawn);
+
+/* A picture of all of `list`, opaque, as an image XObject.  `*drawn` is false
+ * where the fallback declines. */
+GSHSCENE_Result gpdfw_fallback_page(Gpdfw_Document * document,
+    const GPDF_Allocator * allocator, const Gpdfw_Config * config,
+    const GSHSCENE_List * list, GPDFSCENE_Fallback_Request * request,
+    GPDF_Ref * out, bool * drawn);
+/* Whether the page added last draws with anything seen through. */
+GSHSCENE_Result gpdfw_page_seen_through(
+    Gpdfw_Document * document, bool * seen);
 
 GSHSCENE_Result gpdfw_sink_create(const GPDF_Allocator * allocator,
     const GSHSCENE_Limits * limits, const Gpdfw_Config * config,

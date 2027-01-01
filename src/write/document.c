@@ -26,6 +26,7 @@
 
 #include "internal.h"
 
+#include <stdio.h>
 #include <string.h>
 
 GSHSCENE_Result gpdfw_result(GPDF_Result result) {
@@ -306,6 +307,11 @@ struct GPDFSCENE_Writer {
   GSHSCENE_Sink * sink;
   Gpdfw_Config * config;
   uint32_t unit; /* Of the caller's lengths. */
+  bool flatten;
+  size_t * flattened; /* The pages written as pictures. */
+  size_t flattened_count;
+  size_t seen_through; /* The first page that uses transparency, from 1. */
+  char why[64];
 };
 
 static GPDFSCENE_Result scene_result(GSHSCENE_Result result) {
@@ -338,6 +344,8 @@ static bool options_valid(const GPDFSCENE_Write_Options * options) {
           options->unit < GSHSCENE_UNIT_COUNT &&
           options->conformance < GPDFSCENE_CONFORMANCE_COUNT &&
           options->pdfua_part <= 2 &&
+          (!options->flatten_transparency ||
+              !gpdfw_part_one(options->conformance) || options->fallback) &&
           (!options->pdfua_part || options->accessible));
 }
 
@@ -409,6 +417,7 @@ GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
     writer->document.accessible = options && options->accessible;
     writer->document.ua2 = options && options->pdfua_part == 2;
     writer->document.require_glyphs = options && options->require_glyphs;
+    writer->flatten = options && options->flatten_transparency;
     result = gpdfw_sink_create(
         &writer->allocator, NULL, &config, &writer->sink, &writer->config);
   }
@@ -429,6 +438,7 @@ void gpdfscene_writer_destroy(GPDFSCENE_Writer * writer) {
     gshscene_sink_destroy(writer->sink);
   }
   gpdfw_document_clear(&writer->document);
+  allocator.free_fn(allocator.ctx, writer->flattened);
   allocator.free_fn(allocator.ctx, writer);
 }
 
@@ -438,6 +448,53 @@ static GSHSCENE_Result discard(void * context, const void * bytes, size_t n) {
   (void)bytes;
   (void)n;
   return GSHSCENE_OK;
+}
+
+/* Whether the page of `request`, written as it is, would use transparency:
+ * it is written into a document that is then thrown away. */
+static GSHSCENE_Result probe(GPDFSCENE_Writer * writer,
+    GSHSCENE_Render_Request * request, bool * seen) {
+  Gpdfw_Document document;
+  GSHSCENE_Sink * sink = NULL;
+  Gpdfw_Config * config = NULL;
+  GSHSCENE_Report * report = NULL;
+  *seen = false;
+  GSHSCENE_Result result =
+      gpdfw_document_init(&document, &writer->allocator);
+  if (result != GSHSCENE_OK) {
+    return result;
+  }
+  document.conformance = writer->document.conformance;
+  Gpdfw_Config copy = *writer->config;
+  copy.document = &document;
+  copy.picture = false;
+  result = gpdfw_sink_create(&writer->allocator, NULL, &copy, &sink, &config);
+  if (result == GSHSCENE_OK) {
+    result = gshscene_report_create(&writer->allocator, NULL, &report);
+  }
+  if (result == GSHSCENE_OK) {
+    GSHSCENE_Render_Request trial = *request;
+    trial.report = report;
+    trial.flags &= ~(uint32_t)GSHSCENE_RENDER_STRICT;
+    result = gshscene_sink_render(sink, &trial);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_page_seen_through(&document, seen);
+  }
+  gshscene_report_destroy(report);
+  if (sink) {
+    gshscene_sink_destroy(sink);
+  }
+  gpdfw_document_clear(&document);
+  return result;
+}
+
+size_t gpdfscene_writer_flattened(
+    const GPDFSCENE_Writer * writer, const size_t ** pages) {
+  if (pages) {
+    *pages = writer ? writer->flattened : NULL;
+  }
+  return writer ? writer->flattened_count : 0;
 }
 
 GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
@@ -464,6 +521,7 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
     }
     report = own;
   }
+  const bool part_one = gpdfw_part_one(writer->document.conformance);
   GSHSCENE_Writer stream = {discard, NULL};
   GSHSCENE_Target target;
   memset(&target, 0, sizeof target);
@@ -481,7 +539,37 @@ GPDFSCENE_Result gpdfscene_writer_add_page(GPDFSCENE_Writer * writer,
   const size_t streams = gpdfw_structure_streams(&writer->document);
   const bool missing = writer->document.missing_glyph;
   const bool private_text = writer->document.private_text;
-  GSHSCENE_Result result = gshscene_sink_render(writer->sink, &request);
+  GSHSCENE_Result result = GSHSCENE_OK;
+  writer->config->picture = false;
+  if (part_one && writer->flatten) {
+    result = probe(writer, &request, &writer->config->picture);
+    /* A page is marked as flattened only with room to record it. */
+    if (result == GSHSCENE_OK && writer->config->picture) {
+      size_t * grown = writer->allocator.realloc_fn(writer->allocator.ctx,
+          writer->flattened,
+          (writer->flattened_count + 1) * sizeof *grown);
+      if (grown) {
+        writer->flattened = grown;
+      }
+      else {
+        result = GSHSCENE_ERR_OOM;
+      }
+    }
+  }
+  if (result == GSHSCENE_OK) {
+    result = gshscene_sink_render(writer->sink, &request);
+  }
+  if (result == GSHSCENE_OK && writer->config->picture) {
+    writer->flattened[writer->flattened_count++] =
+        writer->document.page_count - 1;
+  }
+  else if (result == GSHSCENE_OK && part_one && !writer->seen_through) {
+    bool seen = false;
+    result = gpdfw_page_seen_through(&writer->document, &seen);
+    if (seen) {
+      writer->seen_through = writer->document.page_count;
+    }
+  }
   if (result != GSHSCENE_OK) {
     writer->document.missing_glyph = missing;
     writer->document.private_text = private_text;
@@ -662,6 +750,12 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   }
   if (fonts != GSHSCENE_OK) {
     return scene_result(fonts);
+  }
+  /* Say which page, where it is transparency that stops the save. */
+  if (why && writer->seen_through && strstr(why, "transparency")) {
+    snprintf(writer->why, sizeof writer->why,
+        "PDF/A-1: page %zu uses transparency", writer->seen_through);
+    why = writer->why;
   }
   if ((writer->document.refusal = why)) {
     return GPDFSCENE_ERR_UNSUPPORTED;

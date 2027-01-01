@@ -310,6 +310,14 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
 
   GSHSCENE_Result result = GSHSCENE_OK;
   GPDF_Ref mask_ref = {0};
+  /* A mask that hides nothing is none: PDF/A-1 is then not given one. */
+  if (*masked && gpdfw_part_one(document->conformance)) {
+    size_t opaque = 0;
+    while (opaque < mask_row * shape.height && mask[opaque] == 255) {
+      opaque++;
+    }
+    *masked = opaque < mask_row * shape.height;
+  }
   if (*masked) {
     Shape soft = shape;
     soft.colors = 1;

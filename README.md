@@ -13,7 +13,8 @@ are refused, and reported, unless the caller gives a fallback that draws them
 as pictures. Given a tree of structure elements, and a list whose items say
 which they belong to, it writes a tagged PDF. Links and an outline (bookmarks)
 can be added to what it writes, and a document can be written as PDF/A-1, 2, 3 or
-4, or as PDF/UA-1 or 2.
+4, or as PDF/UA-1 or 2. PDF/A-1 has no transparency: a page that uses it is
+refused, or flattened to a picture with its text kept where the caller asks.
 
 It also extracts a page's text, searches it and maps it to places on the page,
 and adds the glyph rules to PDF's PDF/A and PDF/UA checks.

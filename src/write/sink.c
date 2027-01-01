@@ -174,6 +174,8 @@ typedef struct {
   GSHSCENE_Color foreground;
   const GSHSCENE_Resource * palette;
   int transparency;
+  /* The page is a picture, and only its text is written, unseen. */
+  bool unseen;
   size_t skip_level;
   size_t skip_depth;
   int skip_instance;
@@ -2916,7 +2918,8 @@ static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
     gpdfw_actual_text(content(run), &text);
   }
   char operand[24];
-  snprintf(operand, sizeof operand, "BT\n/F%u ", (unsigned)index);
+  snprintf(operand, sizeof operand, "BT\n%s/F%u ",
+      run->unseen ? "3 Tr\n" : "", (unsigned)index);
   gpdfw_text(content(run), operand);
   gpdfw_number(content(run), glyphs.size, 6);
   gpdfw_text(content(run), "Tf\n");
@@ -3912,6 +3915,113 @@ static GSHSCENE_Result report_lost(Gpdfw_Run * run, GSHSCENE_Result result,
   return result;
 }
 
+/* What a page written as a picture keeps of an item: its text, unseen, and for
+ * content of an element that has none, its place. */
+static GSHSCENE_Result unseen_unit(
+    Gpdfw_Run * run, const GSHSCENE_Item * item, size_t count) {
+  if (item->kind != GSHSCENE_ITEM_FILL && item->kind != GSHSCENE_ITEM_STROKE) {
+    return GSHSCENE_OK;
+  }
+  GSHSCENE_Result result = instance_maps(run, count);
+  const uint32_t tag = tag_of(run, item, count);
+  if (result == GSHSCENE_OK) {
+    result = mark_open(run, tag);
+  }
+  GSHGEOM_Map map;
+  if (result == GSHSCENE_OK) {
+    result = unit_map(run, item, count, &map);
+  }
+  bool written = false;
+  const double black[4] = {0, 0, 0, 1};
+  if (result == GSHSCENE_OK && item->kind == GSHSCENE_ITEM_FILL) {
+    result = fill_text(run, item, &map, black, &written);
+  }
+  if (result == GSHSCENE_OK && !written) {
+    result = text_over(run, item, &map, &written);
+  }
+  if (result == GSHSCENE_OK && !written && tag) {
+    const GSHGEOM_Path * path = NULL;
+    GSHGEOM_Path * owned = NULL;
+    GSHGEOM_Bounds bounds;
+    if (outline_of(run, item->resource, &path, &owned) == GSHSCENE_OK &&
+        gshgeom_path_bounds(path, &bounds) == GSHGEOM_OK) {
+      gpdfw_text(content(run), "q\n");
+      gpdfw_matrix(content(run), &map);
+      gpdfw_number(content(run), bounds.min.x, 6);
+      gpdfw_number(content(run), bounds.min.y, 6);
+      gpdfw_number(content(run), bounds.max.x - bounds.min.x, 6);
+      gpdfw_number(content(run), bounds.max.y - bounds.min.y, 6);
+      gpdfw_text(content(run), "re n\nQ\n");
+    }
+    gshgeom_path_destroy(owned);
+  }
+  return result;
+}
+
+/* Draw the page as one picture, an artifact; what follows is then unseen. */
+static GSHSCENE_Result picture_page(Gpdfw_Run * run) {
+  Gpdfw_Config * config = &run->sink->config;
+  const double scale = config->fallback_resolution / 72.0 *
+      gpdfw_points_per_unit(gshscene_job_request(run->job)->target->unit);
+  const double wide = config->width * scale, high = config->height * scale;
+  GPDFSCENE_Fallback_Request request;
+  memset(&request, 0, sizeof request);
+  request.whole_page = true;
+  GPDF_Ref image = {0, 0};
+  bool drawn = false;
+  GSHSCENE_Result result = GSHSCENE_OK;
+  if (wide > 0 && high > 0 && wide < GPDFW_MOST_PIXELS &&
+      high < GPDFW_MOST_PIXELS) {
+    request.width = (uint32_t)wide + ((double)(uint32_t)wide < wide);
+    request.height = (uint32_t)high + ((double)(uint32_t)high < high);
+  }
+  const double to_pixels[4] = {run->target_map.m[0][0] * scale,
+      run->target_map.m[0][1] * scale, run->target_map.m[1][0] * scale,
+      run->target_map.m[1][1] * scale};
+  const double offset[2] = {
+      run->target_map.t[0] * scale, run->target_map.t[1] * scale};
+  if (request.width &&
+      (uint64_t)request.width * request.height <= GPDFW_MOST_PIXELS) {
+    result = geometry(
+        gshgeom_map_from_matrix(2, to_pixels, offset, &request.map));
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_fallback_page(run->document, &run->sink->allocator,
+          config, gshscene_job_request(run->job)->list, &request, &image,
+          &drawn);
+    }
+  }
+  config->picture = drawn;
+  if (result != GSHSCENE_OK || !drawn) {
+    return result;
+  }
+  Gpdfw_Form * grown = grow(run, run->forms, run->form_count,
+      &run->form_capacity, sizeof *grown);
+  if (!grown) {
+    return GSHSCENE_ERR_OOM;
+  }
+  run->forms = grown;
+  memset(&run->forms[run->form_count], 0, sizeof *grown);
+  run->forms[run->form_count].ref = image;
+  /* The image's unit square, its first row at its top, over its pixels. */
+  const double w = request.width / scale, h = request.height / scale;
+  const double linear[4] = {w, 0, 0, -h};
+  const double move[2] = {0, h};
+  GSHGEOM_Map square;
+  result = geometry(gshgeom_map_from_matrix(2, linear, move, &square));
+  if (result == GSHSCENE_OK) {
+    result = mark_open(run, 0);
+  }
+  if (result == GSHSCENE_OK) {
+    gpdfw_text(content(run), "q\n");
+    gpdfw_matrix(content(run), &square);
+    result = draw_form(run, run->form_count++);
+    gpdfw_text(content(run), "Q\n");
+    mark_close(run);
+  }
+  run->unseen = true;
+  return result;
+}
+
 static GSHSCENE_Result unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     const size_t * chain, size_t count) {
   /* A picture ends where the walk comes back out of it. */
@@ -4796,9 +4906,14 @@ static GSHSCENE_Result op_begin(void * impl, GSHSCENE_Job * job) {
   const GSHSCENE_Item * item;
   const size_t * chain;
   size_t count;
-  while (gshscene_expansion_next(&run->walk, &item, &chain, &count)) {
+  if (sink->config.picture) {
+    result = picture_page(run);
+  }
+  while (result == GSHSCENE_OK &&
+      gshscene_expansion_next(&run->walk, &item, &chain, &count)) {
     gshscene_job_work(job, 1);
-    result = unit(run, item, chain, count);
+    result = run->unseen ? unseen_unit(run, item, count)
+                         : unit(run, item, chain, count);
     if (result == GSHSCENE_OK) {
       result = content(run)->failed;
     }

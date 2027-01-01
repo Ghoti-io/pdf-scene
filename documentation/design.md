@@ -270,8 +270,8 @@ give. Part 4 is written as PDF 2.0 without an information dictionary.
 
 Part 1 is written as PDF 1.4: a cross-reference table, a version 2 output
 profile, a set of CIDs for each embedded font, and CFF programs bare rather
-than in an OpenType wrapper. It has no transparency, and the writer flattens
-none: a save of pages that need it is refused. Two things are rewritten
+than in an OpenType wrapper. It has no transparency, and by default a save of
+pages that need it is refused, naming the first of them. Two things are rewritten
 instead of refused, since they draw the same: an image mask that only shows or
 hides becomes a stencil mask, and the transparency group of a page or form that
 holds nothing transparent is taken off. The finished document is then walked
@@ -279,6 +279,22 @@ for what else PDF 1.4 does not allow (8 bits a sample, and the limits of its
 Annex C) rather than each being checked where it is made, so that a new way of
 making objects is held to them too. The depth of saved states is held for
 parts 2 and 3 as well.
+
+With `flatten_transparency` the caller asks for such pages to be flattened
+instead, which loses something and so is never done unasked. The page is first
+written into a document that is thrown away, to learn whether what it would
+draw is seen through; that is one test, of the objects written, and not a
+second reading of the list. A page that is becomes one picture, drawn by the
+fallback and laid over white, as an artifact; the page is then walked again for
+its text alone, written unseen over the picture with the marks of its
+structure. Content of an element that has no text, a figure, marks a path that
+paints nothing, so that the element still has its place. Text that a clip hid
+is there to be found, as it is on a page not flattened. The whole page is
+pictured, not only what is seen through: cutting the transparent regions out
+of a page and keeping the rest as drawing is much more work, and seams between
+the two show. `gpdfscene_writer_flattened()` names the pages, since the report
+has no reason that says this. PDF/A-2 allows transparency, and is the better
+answer where the level may be chosen.
 
 What the writer draws is otherwise within the standard already: every font it
 names is embedded, and its annotations are links flagged to be printed. veraPDF

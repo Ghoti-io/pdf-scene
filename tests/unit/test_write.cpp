@@ -3592,7 +3592,7 @@ TEST(Write, PartOneHasNoTransparency) {
     build(s);
     ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
     EXPECT_EQ(refused_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_1B),
-        "PDF/A-1: the pages use transparency");
+        "PDF/A-1: page 1 uses transparency");
     EXPECT_EQ(refused_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_2B), "");
   }
 }
@@ -4936,4 +4936,149 @@ TEST(Write, EveryAllocationFailureOfPartTwoIsReported) {
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+/* A page with text and something half there, and one with nothing of it. */
+struct Flattening {
+  Font font;
+  Scene solid, through;
+  Asked asked;
+
+  Flattening() {
+    solid.fill(solid.box(1, 1, 5, 5), rgba(0, 0, 0));
+    font.show(through, {1, 2}, 10, "AB", {0, 1});
+    tagged(through.list, 1);
+    through.fill(through.box(1, 1, 5, 5), rgba(1, 0, 0, 0.5));
+    tagged(through.list, 2);
+    EXPECT_EQ(gshscene_list_close(solid.list), GSHSCENE_OK);
+    EXPECT_EQ(gshscene_list_close(through.list), GSHSCENE_OK);
+  }
+
+  GPDFSCENE_Write_Options options(uint32_t level) {
+    GPDFSCENE_Write_Options out = {};
+    out.uncompressed = true;
+    out.conformance = level;
+    out.flatten_transparency = true;
+    out.fallback = by_cpu;
+    out.fallback_context = &asked;
+    out.fallback_resolution = 72;
+    return out;
+  }
+};
+
+TEST(Write, PartOneFlattensAPageWhenAsked) {
+  Flattening f;
+  const GPDFSCENE_Write_Options options =
+      f.options(GPDFSCENE_CONFORMANCE_PDFA_1B);
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  for (GSHSCENE_List * list : {f.solid.list, f.through.list, f.solid.list}) {
+    ASSERT_EQ(gpdfscene_writer_add_page(
+                  writer, list, WIDTH, HEIGHT, 0, nullptr),
+        GPDFSCENE_OK);
+  }
+  const size_t * pages = nullptr;
+  ASSERT_EQ(gpdfscene_writer_flattened(writer, &pages), 1u);
+  EXPECT_EQ(pages[0], 1u);
+  EXPECT_EQ(gpdfscene_writer_flattened(writer, nullptr), 1u);
+  ASSERT_EQ(f.asked.calls, 1);
+  EXPECT_TRUE(f.asked.requests[0].whole_page);
+  EXPECT_EQ(f.asked.requests[0].width, 100u);
+  EXPECT_EQ(f.asked.requests[0].height, 80u);
+  string out;
+  ASSERT_EQ(
+      gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+  EXPECT_EQ(occurrences(out, "/Subtype /Image"), 1u);
+  EXPECT_FALSE(has(out, "/SMask"));
+  EXPECT_FALSE(has(out, "/Mask "));
+  EXPECT_EQ(occurrences(out, "3 Tr"), 1u);
+  /* Paper is white where nothing was drawn. */
+  const size_t data = out.find("stream\n", out.find("/Subtype /Image")) + 7;
+  EXPECT_EQ(static_cast<unsigned char>(out[data]), 255);
+  EXPECT_EQ(part_one_broken(out, GPDF_CHECK_PDFA_1B), std::set<string>());
+}
+
+TEST(Write, PartOneSaysWhichPageIsSeenThrough) {
+  Flattening f;
+  for (bool decline : {false, true}) {
+    f.asked.decline = true;
+    GPDFSCENE_Write_Options options =
+        f.options(GPDFSCENE_CONFORMANCE_PDFA_1B);
+    options.flatten_transparency = decline;
+    GPDFSCENE_Writer * writer = nullptr;
+    ASSERT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    for (GSHSCENE_List * list : {f.solid.list, f.through.list}) {
+      ASSERT_EQ(gpdfscene_writer_add_page(
+                    writer, list, WIDTH, HEIGHT, 0, nullptr),
+          GPDFSCENE_OK);
+    }
+    EXPECT_EQ(gpdfscene_writer_flattened(writer, nullptr), 0u);
+    string out;
+    EXPECT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+        GPDFSCENE_ERR_UNSUPPORTED);
+    EXPECT_STREQ(gpdfscene_writer_refusal(writer),
+        "PDF/A-1: page 2 uses transparency");
+    gpdfscene_writer_destroy(writer);
+  }
+}
+
+TEST(Write, FlatteningNeedsAFallbackAtPartOneAlone) {
+  GPDFSCENE_Write_Options options = {};
+  options.flatten_transparency = true;
+  options.conformance = GPDFSCENE_CONFORMANCE_PDFA_1B;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, &options, &writer),
+      GPDFSCENE_ERR_INVALID);
+  options.conformance = GPDFSCENE_CONFORMANCE_PDFA_2B;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+
+  /* Part 2 keeps its transparency, fallback or none. */
+  Flattening f;
+  const GPDFSCENE_Write_Options two = f.options(GPDFSCENE_CONFORMANCE_PDFA_2B);
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, &two, &writer), GPDFSCENE_OK);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, f.through.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  EXPECT_EQ(f.asked.calls, 0);
+  gpdfscene_writer_destroy(writer);
+}
+
+TEST(Write, AFlattenedPageKeepsItsStructure) {
+  Flattening f;
+  GPDFSCENE_Write_Options options = f.options(GPDFSCENE_CONFORMANCE_PDFA_1A);
+  options.accessible = true;
+  GPDFSCENE_Writer * writer = nullptr;
+  ASSERT_EQ(gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  GPDFSCENE_Element elements[2] = {};
+  elements[0].type = "P";
+  elements[0].parent = GPDFSCENE_NO_PARENT;
+  elements[1].type = "Figure";
+  elements[1].alternate = "A square";
+  elements[1].parent = GPDFSCENE_NO_PARENT;
+  ASSERT_EQ(gpdfscene_writer_set_structure(writer, elements, 2, "en"),
+      GPDFSCENE_OK);
+  GPDF_Metadata metadata = {};
+  metadata.values[GPDF_INFO_TITLE] = "A title";
+  ASSERT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer),
+                &metadata, 1u << GPDF_INFO_TITLE),
+      GPDF_OK);
+  ASSERT_EQ(gpdfscene_writer_add_page(
+                writer, f.through.list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  string out;
+  ASSERT_EQ(
+      gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+  gpdfscene_writer_destroy(writer);
+  /* The picture is an artifact, the text a paragraph, and the figure, which
+   * has no text, has its place. */
+  EXPECT_TRUE(has(out, "/Artifact BMC"));
+  EXPECT_TRUE(has(out, "/P <</MCID 0>> BDC"));
+  EXPECT_TRUE(has(out, "/Figure <</MCID 1>> BDC"));
+  EXPECT_TRUE(has(out, "re n"));
+  EXPECT_EQ(part_one_broken(out, GPDF_CHECK_PDFA_1A), std::set<string>());
+  EXPECT_EQ(part_one_broken(out, GPDF_CHECK_PDFUA_1), std::set<string>());
 }

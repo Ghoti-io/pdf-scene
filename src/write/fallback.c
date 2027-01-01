@@ -253,3 +253,40 @@ GSHSCENE_Result gpdfw_fallback_image(Gpdfw_Document * document,
   gshscene_store_destroy(alone.store);
   return result;
 }
+
+GSHSCENE_Result gpdfw_fallback_page(Gpdfw_Document * document,
+    const GPDF_Allocator * allocator, const Gpdfw_Config * config,
+    const GSHSCENE_List * list, GPDFSCENE_Fallback_Request * request,
+    GPDF_Ref * out, bool * drawn) {
+  *drawn = false;
+  const size_t stride = 4 * (size_t)request->width;
+  uint8_t * rgba =
+      allocator->calloc_fn(allocator->ctx, request->height, stride);
+  if (!rgba) {
+    return GSHSCENE_ERR_OOM;
+  }
+  request->list = list;
+  *drawn = config->fallback(config->fallback_context, request, rgba);
+  GSHSCENE_Result result = GSHSCENE_OK;
+  if (*drawn) {
+    /* A page is white where nothing is drawn on it. */
+    for (size_t i = 0; i < stride * request->height; i += 4) {
+      const unsigned alpha = rgba[i + 3];
+      for (size_t c = 0; c < 3; c++) {
+        rgba[i + c] = (uint8_t)(
+            (rgba[i + c] * alpha + 255u * (255u - alpha) + 127u) / 255u);
+      }
+      rgba[i + 3] = 255;
+    }
+    GSHSCENE_Store * store = NULL;
+    result = gshscene_store_create(NULL, NULL, &store);
+    if (result == GSHSCENE_OK) {
+      const uint32_t window[4] = {0, 0, request->width, request->height};
+      result = image_of_pixels(
+          document, allocator, store, rgba, stride, window, out);
+    }
+    gshscene_store_destroy(store);
+  }
+  allocator->free_fn(allocator->ctx, rgba);
+  return result;
+}

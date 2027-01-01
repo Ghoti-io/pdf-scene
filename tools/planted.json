@@ -3503,5 +3503,17 @@
   {"id": "write-pdfa1-no-cid-set", "file": "write/font.c", "find": "    all[10] = \"CIDSet\";", "replace": "    all[10] = \"CIDSetNot\";", "tests": ["testWrite"]},
   {"id": "write-pdfa1-streams-allowed", "file": "write/document.c", "find": "    why = \"PDF/A-1: object streams are not allowed\";\n", "replace": "    why = NULL;\n", "tests": ["testWrite"]},
   {"id": "write-pdfa1-version-17", "file": "write/pdfa.c", "find": "gpdf_doc_set_header_version(document->doc, 1, 4)", "replace": "gpdf_doc_set_header_version(document->doc, 1, 7)", "tests": ["testWrite"]},
-  {"id": "write-pdfa1-cff-wrapped", "file": "write/font.c", "find": "      kind = \"CIDFontType0C\";\n", "replace": "      kind = \"OpenType\";\n", "tests": ["testWrite"]}
+  {"id": "write-pdfa1-cff-wrapped", "file": "write/font.c", "find": "      kind = \"CIDFontType0C\";\n", "replace": "      kind = \"OpenType\";\n", "tests": ["testWrite"]},
+  {"id": "write-flatten-needs-no-fallback", "file": "write/document.c", "find": "!gpdfw_part_one(options->conformance) || options->fallback) &&", "replace": "!gpdfw_part_one(options->conformance) || 1) &&", "tests": ["testWrite"]},
+  {"id": "write-flatten-any-page", "file": "write/document.c", "find": "result = probe(writer, &request, &writer->config->picture);", "replace": "writer->config->picture = true;", "tests": ["testWrite"]},
+  {"id": "write-flatten-not-recorded", "file": "write/document.c", "find": "writer->flattened[writer->flattened_count++] =\n", "replace": "writer->flattened[writer->flattened_count] =\n", "tests": ["testWrite"]},
+  {"id": "write-flatten-page-not-named", "file": "write/document.c", "find": "why = writer->why;\n", "replace": "(void)writer->why;\n", "tests": ["testWrite"]},
+  {"id": "write-flatten-visible-text", "file": "write/sink.c", "find": "run->unseen ? \"3 Tr\\n\" : \"\", (unsigned)index);", "replace": "\"\", (unsigned)index);", "tests": ["testWrite"]},
+  {"id": "write-flatten-draws-over", "file": "write/sink.c", "find": "run->unseen = true;\n", "replace": "run->unseen = false;\n", "tests": ["testWrite"]},
+  {"id": "write-flatten-figure-placeless", "file": "write/sink.c", "find": "if (result == GSHSCENE_OK && !written && tag) {", "replace": "if (result == GSHSCENE_OK && !written && !tag) {", "tests": ["testWrite"]},
+  {"id": "write-flatten-picture-untagged", "file": "write/sink.c", "find": "result = mark_open(run, 0);\n  }\n  if (result == GSHSCENE_OK) {\n    gpdfw_text(content(run), \"q\\n\");\n    gpdfw_matrix", "replace": "result = GSHSCENE_OK;\n  }\n  if (result == GSHSCENE_OK) {\n    gpdfw_text(content(run), \"q\\n\");\n    gpdfw_matrix", "tests": ["testWrite"]},
+  {"id": "write-flatten-declined-kept", "file": "write/sink.c", "find": "config->picture = drawn;\n", "replace": "config->picture = true;\n", "tests": ["testWrite"]},
+  {"id": "write-flatten-opaque-masked", "file": "write/image.c", "find": "*masked = opaque < mask_row * shape.height;", "replace": "*masked = true;", "tests": ["testWrite"]},
+  {"id": "write-flatten-over-black", "file": "write/fallback.c", "find": "+ 255u * (255u - alpha)", "replace": "+ 0u * (255u - alpha)", "tests": ["testWrite"]},
+  {"id": "write-flatten-alpha-unseen", "file": "write/pdfa.c", "find": "        number != 1.0) {", "replace": "        number < 0) {", "tests": ["testWrite"]}
 ]
