@@ -18,7 +18,12 @@
 
 #include <string.h>
 
-enum { MOST_COMPONENTS = GPDFSCENE_MOST_COMPONENTS, CACHE_BITS = 12 };
+/* The conversion cache has 2^12 to 2^16 entries, by the size of the image. */
+enum {
+  MOST_COMPONENTS = GPDFSCENE_MOST_COMPONENTS,
+  LEAST_CACHE_BITS = 12,
+  MOST_CACHE_BITS = 16
+};
 
 /* The samples of one image, packed as the format packs them. */
 typedef struct {
@@ -726,13 +731,20 @@ static GPDFSCENE_Result paint_pixels(const gpdfscene_ImageContext * context,
   /* Samples that repeat are converted once. */
   const uint32_t key_bits = n * plane->bits + (mask->matted ? 8 : 0);
   Cached * cache = NULL;
+  /* A color converted costs far more than one looked up, and a photograph has
+   * many: the cache grows until it holds about a color for four pixels. */
+  uint32_t cache_bits = LEAST_CACHE_BITS;
+  while (cache_bits < MOST_CACHE_BITS &&
+      (uint64_t)1 << (cache_bits + 2) < (uint64_t)width * height) {
+    cache_bits++;
+  }
   uint8_t * pixels = gimg_raster_pixels(raster);
   GPDFSCENE_Result result = GPDFSCENE_OK;
   uint32_t x, y, i;
 
   if (key_bits <= 64) {
     cache = context->allocator->calloc_fn(
-        context->allocator->ctx, (size_t)1 << CACHE_BITS, sizeof *cache);
+        context->allocator->ctx, (size_t)1 << cache_bits, sizeof *cache);
     if (!cache) {
       return GPDFSCENE_ERR_OOM;
     }
@@ -769,7 +781,7 @@ static GPDFSCENE_Result paint_pixels(const gpdfscene_ImageContext * context,
         if (mask->matted) {
           key = key << 8 | alpha;
         }
-        slot = &cache[(key * 0x9E3779B97F4A7C15u) >> (64 - CACHE_BITS)];
+        slot = &cache[(key * 0x9E3779B97F4A7C15u) >> (64 - cache_bits)];
       }
       if (!slot->used || slot->key != key) {
         double values[MOST_COMPONENTS];
