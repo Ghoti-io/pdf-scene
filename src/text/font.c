@@ -1057,6 +1057,22 @@ static size_t from_program(const gpdfscene_Font * font, uint32_t glyph,
   return 1;
 }
 
+/* A lone Latin ligature, U+FB00 to U+FB06, as the letters it joins.  A glyph
+ * name or a `cmap` read backwards names the shape drawn; the text is the
+ * letters. */
+static size_t spelled(uint32_t * out, size_t count) {
+  static const char * const letters[7] = {
+      "ff", "fi", "fl", "ffi", "ffl", "st", "st"};
+  if (count != 1 || out[0] < 0xFB00 || out[0] > 0xFB06) {
+    return count;
+  }
+  const char * s = letters[out[0] - 0xFB00];
+  for (count = 0; s[count]; count++) {
+    out[count] = (uint8_t)s[count];
+  }
+  return count;
+}
+
 size_t gpdfscene_font_characters(const gpdfscene_Font * font,
     const gpdfscene_Code * code, uint32_t * out,
     GPDFSCENE_Text_Source * source) {
@@ -1082,7 +1098,7 @@ size_t gpdfscene_font_characters(const gpdfscene_Font * font,
     }
   }
   if (font->cmap || code->code > 255) {
-    return from_program(font, code->glyph, out, source);
+    return spelled(out, from_program(font, code->glyph, out, source));
   }
   if (font->names) {
     name = font->names[code->code];
@@ -1114,9 +1130,9 @@ size_t gpdfscene_font_characters(const gpdfscene_Font * font,
   gfnt_glyph_name_free(NULL, made);
   if (count) {
     *source = GPDFSCENE_TEXT_GLYPH_NAME;
-    return count;
+    return spelled(out, count);
   }
-  return from_program(font, code->glyph, out, source);
+  return spelled(out, from_program(font, code->glyph, out, source));
 }
 
 void gpdfscene_font_reach(

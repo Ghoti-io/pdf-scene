@@ -630,6 +630,24 @@
     ]
   },
   {
+    "id": "font-ligature-name-joined",
+    "file": "text/font.c",
+    "find": "    return spelled(out, count);\n  }",
+    "replace": "    return count;\n  }",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
+    "id": "font-ligature-cmap-joined",
+    "file": "text/font.c",
+    "find": "  if (count != 1 || out[0] < 0xFB00 || out[0] > 0xFB06) {",
+    "replace": "  if (count != 1 || out[0] < 0xFB03 || out[0] > 0xFB06) {",
+    "tests": [
+      "testRender"
+    ]
+  },
+  {
     "id": "font-differences-ignored",
     "file": "text/font.c",
     "find": "  if (encoding->differences[code][0]) {\n    return encoding->differences[code];\n  }",

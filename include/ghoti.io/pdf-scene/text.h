@@ -39,7 +39,11 @@
 extern "C" {
 #endif
 
-/** Where a glyph's characters came from, the most trusted first. */
+/**
+ * Where a glyph's characters came from, the most trusted first.  A Latin
+ * ligature (U+FB00 to U+FB06) that a glyph name or a `cmap` gives is given as
+ * its letters; one that `/ActualText` or a `/ToUnicode` map states is kept.
+ */
 typedef enum {
   GPDFSCENE_TEXT_UNKNOWN = 0, ///< Nothing says: the character is U+FFFD.
   GPDFSCENE_TEXT_ACTUAL_TEXT, ///< The `/ActualText` of a marked sequence.

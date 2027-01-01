@@ -4242,6 +4242,32 @@ TEST(Text, AGlyphHasItsCharacterAndItsBox) {
   EXPECT_NEAR(q[4], 13, 1e-9);
 }
 
+TEST(Text, ALigatureKnownByItsGlyphNameIsItsLetters) {
+  Extracted e(text_page("BT /F 10 Tf (ABCD) Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding"
+      " <</Differences [65 /fi /fl /ff /uniFB05]>>>>",
+      {}));
+  EXPECT_EQ(e.said(), "fiflffst");
+  EXPECT_EQ(e.glyphs[0].source, GPDFSCENE_TEXT_GLYPH_NAME);
+}
+
+TEST(Text, ALigatureKnownByTheCmapIsItsLetters) {
+  const string file = text_file("BT /F 10 Tf (AB) Tj ET",
+      "/Subtype /TrueType /BaseFont /T "
+      "/Encoding <</Differences [65 /uniFB03 /uniFB04]>>",
+      fonts::truetype({{3, 1, {{0xFB03, 1}, {0xFB04, 2}}}}), "FontFile2");
+  EXPECT_EQ(Extracted(file).said(), "ffiffl");
+  EXPECT_EQ(Extracted(rewritten(file)).said(), "ffiffl");
+}
+
+TEST(Text, ALigatureTheMapStatesIsKept) {
+  Extracted e(text_page("BT /F 10 Tf (A) Tj ET",
+      "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+      " /Encoding /WinAnsiEncoding /ToUnicode 6 0 R>>",
+      {stream_of("", "beginbfchar <41> <FB01> endbfchar")}));
+  EXPECT_EQ(e.said(), "<64257>");
+}
+
 TEST(Text, TheFontsOwnMapComesFirst) {
   const string map =
       "beginbfchar <41> <005A> endbfchar\n"
@@ -4597,7 +4623,7 @@ TEST(Text, AGlyphIsNamedByTheProgramsCmapReadBackwards) {
   size_t count = 0;
   const GPDFSCENE_Text_Glyph * glyphs = gpdfscene_text_glyphs(e.text, &count);
   ASSERT_EQ(count, 3u);
-  EXPECT_EQ(e.said(), "A<57346><64257>");
+  EXPECT_EQ(e.said(), "A<57346>fi");
   EXPECT_EQ(glyphs[0].source, GPDFSCENE_TEXT_FONT_CMAP);
   EXPECT_EQ(glyphs[2].source, GPDFSCENE_TEXT_FONT_CMAP);
 }
