@@ -2150,6 +2150,12 @@ string image_page(const string & entries, const string & data,
       "/XObject <</I 5 0 R>> /ExtGState <</A <</ca 0.5 /CA 1>>>>", objects);
 }
 
+/* 8 by 8 of red, as a baseline JPEG in hexadecimal. */
+const string RED_JPEG = "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803011100021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00fc5faff29cff00bf83ffd9>";
+
+/* 8 by 8 of a dark gray, as a baseline JPEG in hexadecimal. */
+const string GRAY_JPEG = "ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffc0000b080008000801011100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00f952bfffd9>";
+
 const string RGB2 = "/Width 2 /Height 1 /BitsPerComponent 8 "
                     "/ColorSpace /DeviceRGB /Filter /ASCIIHexDecode ";
 
@@ -2898,7 +2904,7 @@ TEST(Images, ColorTransformOverridesTheJpegsOwnMarkers) {
   const string entries = "/Width 8 /Height 8 /BitsPerComponent 8 "
                          "/ColorSpace /DeviceRGB "
                          "/Filter [/ASCIIHexDecode /DCTDecode]";
-  const string jpeg = "ffd8ffe000104a46494600010100000100010000ffdb00430001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffdb00430101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080008000803011100021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00fc5faff29cff00bf83ffd9>";
+  const string jpeg = RED_JPEG;
   Loaded plain(image_page(entries, jpeg));
   plain.draw();
   Loaded stored(image_page(
@@ -2909,6 +2915,210 @@ TEST(Images, ColorTransformOverridesTheJpegsOwnMarkers) {
   EXPECT_EQ(plain.at(4, 5).substr(0, 2), "fe");
   EXPECT_EQ(stored.at(4, 5).substr(0, 2), "4c");
 }
+
+namespace {
+
+const string RED_ENTRIES = "/Width 8 /Height 8 /BitsPerComponent 8 "
+                           "/ColorSpace /DeviceRGB "
+                           "/Filter [/ASCIIHexDecode /DCTDecode]";
+
+/* The bytes of RED_JPEG. */
+string red_bytes() {
+  string out;
+  for (size_t i = 0; i + 1 < RED_JPEG.size() && RED_JPEG[i] != '>'; i += 2) {
+    out.push_back((char)std::stoi(RED_JPEG.substr(i, 2), nullptr, 16));
+  }
+  return out;
+}
+
+/* `file` drawn and written again, keeping its JPEGs unless `keeping` is
+ * false. */
+string carried(const string & file, bool keeping = true) {
+  GPDFSCENE_Originals * originals = nullptr;
+  EXPECT_EQ(gpdfscene_originals_create(nullptr, &originals), GPDFSCENE_OK);
+  string saved;
+  {
+    Loaded page(file);
+    page.options.originals = keeping ? originals : nullptr;
+    page.draw();
+    double w = 0, h = 0;
+    EXPECT_EQ(gpdfscene_page_size(page.doc, 0, &w, &h), GPDFSCENE_OK);
+    GPDFSCENE_Write_Options options = {};
+    options.uncompressed = true;
+    options.originals = originals;
+    GPDFSCENE_Writer * writer = nullptr;
+    EXPECT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    EXPECT_EQ(gpdfscene_writer_add_page(writer, page.list, w, h, 0, nullptr),
+        GPDFSCENE_OK);
+    const GPDF_Write keep = [](void * to, const void * bytes, size_t size) {
+      static_cast<string *>(to)->append(static_cast<const char *>(bytes), size);
+      return GPDF_OK;
+    };
+    EXPECT_EQ(
+        gpdfscene_writer_save(writer, nullptr, keep, &saved), GPDFSCENE_OK);
+    gpdfscene_writer_destroy(writer);
+  }
+  gpdfscene_originals_destroy(originals);
+  return saved;
+}
+
+bool holds(const string & bytes, const string & part) {
+  return bytes.find(part) != string::npos;
+}
+
+} // namespace
+
+TEST(Originals, AJpegIsWrittenAsItWasRead) {
+  const string file = image_page(RED_ENTRIES, RED_JPEG);
+  const string kept = carried(file);
+  EXPECT_TRUE(holds(kept, "/Filter /DCTDecode"));
+  EXPECT_TRUE(holds(kept, red_bytes()));
+  EXPECT_FALSE(holds(kept, "/ColorTransform"));
+  Loaded again(kept);
+  again.draw();
+  EXPECT_EQ(again.count(GPDFSCENE_SKIPPED_IMAGE), 0u);
+  EXPECT_EQ(again.at(4, 5).substr(0, 2), "fe");
+  EXPECT_FALSE(holds(carried(file, false), "DCTDecode"));
+}
+
+TEST(Originals, TheStatedColorTransformGoesWithIt) {
+  const string kept = carried(image_page(
+      RED_ENTRIES + " /DecodeParms [null <</ColorTransform 0>>]", RED_JPEG));
+  EXPECT_TRUE(holds(kept, "/ColorTransform 0"));
+  Loaded again(kept);
+  again.draw();
+  EXPECT_EQ(again.at(4, 5).substr(0, 2), "4c");
+}
+
+TEST(Originals, AMaskGoesOverTheJpeg) {
+  const string mask = stream_of("/Type /XObject /Subtype /Image /Width 8 "
+                                "/Height 8 /BitsPerComponent 8 /ColorSpace "
+                                "/DeviceGray /Filter /ASCIIHexDecode",
+      string(128, '8') + ">");
+  const string kept = carried(
+      image_page(RED_ENTRIES + " /SMask 6 0 R", RED_JPEG, "", {mask}));
+  EXPECT_TRUE(holds(kept, red_bytes()));
+  EXPECT_TRUE(holds(kept, "/SMask "));
+}
+
+TEST(Originals, AGrayJpegStaysOneChannel) {
+  const string entries = "/Width 8 /Height 8 /BitsPerComponent 8 "
+                         "/Filter [/ASCIIHexDecode /DCTDecode] ";
+  const string kept =
+      carried(image_page(entries + "/ColorSpace /DeviceGray", GRAY_JPEG));
+  EXPECT_TRUE(holds(kept, "/Filter /DCTDecode"));
+  /* Of the image itself, not of the mask written beside it. */
+  const size_t at = kept.find("/DCTDecode");
+  ASSERT_NE(at, string::npos);
+  EXPECT_TRUE(holds(kept.substr(kept.rfind("<<", at), at - kept.rfind("<<", at)),
+      "/ColorSpace /DeviceGray"));
+  /* The samples of an indexed image say which colors, not what they are. */
+  string table;
+  for (int i = 0; i < 256; i++) {
+    table += "FF0000";
+  }
+  EXPECT_FALSE(holds(carried(image_page(entries +
+                                 "/ColorSpace [/Indexed /DeviceRGB 255 <" +
+                                 table + ">]",
+                         GRAY_JPEG)),
+      "DCTDecode"));
+}
+
+/* Where the samples are not the JPEG's, they are what is written. */
+TEST(Originals, AChangedImageIsWrittenFromItsSamples) {
+  for (const char * change : {" /Decode [1 0 1 0 1 0]",
+           " /Decode [0 1 0 1 0 0.5]"}) {
+    EXPECT_FALSE(holds(
+        carried(image_page(RED_ENTRIES + change, RED_JPEG)), "DCTDecode"))
+        << change;
+  }
+  /* The colors under a matte are taken back out of the background. */
+  const string matted = stream_of(
+      "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 "
+      "/ColorSpace /DeviceGray /Matte [0 0 0] /Filter /ASCIIHexDecode",
+      string(128, '8') + ">");
+  EXPECT_FALSE(holds(carried(image_page(RED_ENTRIES + " /SMask 6 0 R",
+                         RED_JPEG, "", {matted})),
+      "DCTDecode"));
+  /* A mask of another size resamples the image. */
+  const string mask = stream_of("/Type /XObject /Subtype /Image /Width 16 "
+                                "/Height 16 /BitsPerComponent 8 /ColorSpace "
+                                "/DeviceGray /Filter /ASCIIHexDecode",
+      string(512, '8') + ">");
+  EXPECT_FALSE(holds(carried(image_page(RED_ENTRIES + " /SMask 6 0 R",
+                         RED_JPEG, "", {mask})),
+      "DCTDecode"));
+  /* What follows the JPEG's end is not part of it. */
+  string trailed = RED_JPEG;
+  trailed.insert(trailed.size() - 1, "0a0a");
+  EXPECT_TRUE(holds(carried(image_page(RED_ENTRIES, trailed)),
+      red_bytes() + "\nendstream"));
+  /* Without its end, a reader may refuse it. */
+  string cut = RED_JPEG;
+  cut.replace(cut.size() - 5, 4, "0000");
+  EXPECT_FALSE(
+      holds(carried(image_page(RED_ENTRIES, cut)), "DCTDecode"));
+}
+
+TEST(Originals, EveryAllocationToKeepOneMayFail) {
+  struct Failing {
+    size_t left = 0;
+    size_t live = 0;
+    bool failed = false;
+    bool may() {
+      if (!left) {
+        failed = true;
+        return false;
+      }
+      left--;
+      return true;
+    }
+  };
+  for (size_t n = 0;; n++) {
+    Failing f;
+    f.left = n;
+    GPDF_Allocator a = {};
+    a.ctx = &f;
+    a.malloc_fn = [](void * c, size_t size) -> void * {
+      Failing * f = static_cast<Failing *>(c);
+      return f->may() ? (f->live++, malloc(size ? size : 1)) : nullptr;
+    };
+    a.calloc_fn = [](void * c, size_t count, size_t size) -> void * {
+      Failing * f = static_cast<Failing *>(c);
+      return f->may() ? (f->live++, calloc(count ? count : 1, size ? size : 1))
+                      : nullptr;
+    };
+    a.realloc_fn = [](void * c, void * p, size_t size) -> void * {
+      Failing * f = static_cast<Failing *>(c);
+      if (!f->may()) {
+        return nullptr;
+      }
+      f->live += !p;
+      return realloc(p, size ? size : 1);
+    };
+    a.free_fn = [](void * c, void * p) {
+      static_cast<Failing *>(c)->live -= p != nullptr;
+      free(p);
+    };
+    GPDFSCENE_Originals * originals = nullptr;
+    GPDFSCENE_Result result = gpdfscene_originals_create(&a, &originals);
+    if (result == GPDFSCENE_OK) {
+      Loaded l(image_page(RED_ENTRIES, RED_JPEG));
+      l.options.originals = originals;
+      result = l.render();
+    }
+    gpdfscene_originals_destroy(originals);
+    EXPECT_EQ(f.live, 0u) << n;
+    if (!f.failed) {
+      EXPECT_EQ(result, GPDFSCENE_OK);
+      EXPECT_EQ(n, 3u);
+      break;
+    }
+    EXPECT_EQ(result, GPDFSCENE_ERR_OOM) << n;
+  }
+}
+
 
 namespace {
 

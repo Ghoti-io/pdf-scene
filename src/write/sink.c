@@ -4810,6 +4810,7 @@ static GSHSCENE_Result run_init(Gpdfw_Run * run) {
       return made;
     }
     run->document = &run->own;
+    run->own.originals = run->sink->config.originals;
   }
   size_t bytes = gshscene_expansion_bytes(request->list);
   run->walk_memory = a->malloc_fn(a->ctx, bytes ? bytes : 1);

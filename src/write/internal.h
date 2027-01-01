@@ -112,6 +112,7 @@ typedef struct {
   size_t link_count;
   bool outlined;
   uint32_t conformance;  /* A GPDFSCENE_Conformance. */
+  const GPDFSCENE_Originals * originals; /* Or NULL. */
   const char * refusal;  /* Why the last refusal was, or NULL. */
   bool missing_glyph;    /* A run has a glyph its font lacks. */
   bool require_glyphs;   /* And that refuses the save. */
@@ -277,6 +278,7 @@ typedef struct {
   GPDFSCENE_Fallback fallback;
   void * fallback_context;
   double fallback_resolution;
+  const GPDFSCENE_Originals * originals;
   /** Write the next page as a picture with its text unseen over it; cleared
    * by the sink where the fallback declines. */
   bool picture;

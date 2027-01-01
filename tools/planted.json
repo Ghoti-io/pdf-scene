@@ -3540,5 +3540,11 @@
   {"id": "write-type1-unseen", "file": "write/font.c", "find": "const bool type1 = gfnt_face_flavour(font->face) == GFNT_FLAVOUR_TYPE1;", "replace": "const bool type1 = false;", "tests": ["testWrite"]},
   {"id": "write-type1-one-font", "file": "write/font.c", "find": "return font->type1 ? (font->codes[glyph] - 1) / SIMPLE_CODES : 0;", "replace": "return 0;", "tests": ["testWrite"]},
   {"id": "write-type1-segments", "file": "write/font.c", "find": "part = binary ? 1 : part ? 2 : 0;", "replace": "part = 0;", "tests": ["testWrite"]},
-  {"id": "write-type1-charset", "file": "write/font.c", "find": "all[10] = \"CharSet\";", "replace": "all[10] = \"CharSett\";", "tests": ["testWrite"]}
+  {"id": "write-type1-charset", "file": "write/font.c", "find": "all[10] = \"CharSet\";", "replace": "all[10] = \"CharSett\";", "tests": ["testWrite"]},
+  {"id": "originals-not-kept", "file": "image/image.c", "find": "result = gpdfscene_originals_add(context->originals, out->image,", "replace": "result = 0 ? GPDFSCENE_OK : gpdfscene_originals_add(NULL, out->image,", "tests": ["testRender"]},
+  {"id": "originals-any-decode", "file": "image/image.c", "find": "if (decode[2 * i] != 0 || decode[2 * i + 1] != 1) {", "replace": "if (decode[2 * i] < 0) {", "tests": ["testRender"]},
+  {"id": "originals-matted-kept", "file": "image/image.c", "find": "!mask.matted &&\n      (space.space", "replace": "(space.space", "tests": ["testRender"]},
+  {"id": "originals-transform-lost", "file": "write/image.c", "find": "shape->jpeg->transform >= 0", "replace": "shape->jpeg->transform > 1", "tests": ["testRender"]},
+  {"id": "originals-unended-kept", "file": "image/originals.c", "find": "if (data[end - 2] == 0xFF && data[end - 1] == 0xD9) {", "replace": "if (data[end - 2] || data[end - 1] || !data[end - 1]) {", "tests": ["testRender"]},
+  {"id": "originals-gray-as-rgb", "file": "write/image.c", "find": "    shape.colors = jpeg->components;\n", "replace": "", "tests": ["testRender"]}
 ]

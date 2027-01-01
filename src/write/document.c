@@ -362,6 +362,7 @@ static void configure(
   if (options) {
     config->fallback = options->fallback;
     config->fallback_context = options->fallback_context;
+    config->originals = options->originals;
   }
   config->fallback_resolution =
       options && options->fallback_resolution != 0.0
@@ -418,6 +419,7 @@ GPDFSCENE_Result gpdfscene_writer_create(const GPDF_Allocator * allocator,
     writer->document.ua2 = options && options->pdfua_part == 2;
     writer->document.require_glyphs = options && options->require_glyphs;
     writer->flatten = options && options->flatten_transparency;
+    writer->document.originals = config.originals;
     result = gpdfw_sink_create(
         &writer->allocator, NULL, &config, &writer->sink, &writer->config);
   }

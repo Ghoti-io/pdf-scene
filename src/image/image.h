@@ -12,6 +12,7 @@
 #define GHOTI_IO_GPDFSCENE_IMAGE_INTERNAL_H
 
 #include "../color/color.h"
+#include "originals.h"
 #include <ghoti.io/pdf-scene/macros.h>
 #include <ghoti.io/pdf/doc.h>
 #include <ghoti.io/pdf/object.h>
@@ -32,6 +33,7 @@ typedef struct gpdfscene_ImageContext {
   const GPDF_Object * resources; /* Of the content drawing it. */
   int intent;                    /* A GCOL_Rendering_Intent. */
   uint64_t most_pixels;
+  GPDFSCENE_Originals * originals; /* Or NULL. */
 } gpdfscene_ImageContext;
 
 typedef struct gpdfscene_Image {

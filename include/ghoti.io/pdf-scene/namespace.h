@@ -49,6 +49,13 @@
 #define GPDFSCENE_Write_Options GHOTIIO_PDF_SCENE(GPDFSCENE_Write_Options)
 #define GPDFSCENE_Writer GHOTIIO_PDF_SCENE(GPDFSCENE_Writer)
 #define gpdfscene_sink_create GHOTIIO_PDF_SCENE(gpdfscene_sink_create)
+#define GPDFSCENE_Originals GHOTIIO_PDF_SCENE(GPDFSCENE_Originals)
+#define gpdfscene_originals_create                                             \
+  GHOTIIO_PDF_SCENE(gpdfscene_originals_create)
+#define gpdfscene_originals_destroy                                            \
+  GHOTIIO_PDF_SCENE(gpdfscene_originals_destroy)
+#define gpdfscene_originals_add GHOTIIO_PDF_SCENE(gpdfscene_originals_add)
+#define gpdfscene_originals_find GHOTIIO_PDF_SCENE(gpdfscene_originals_find)
 #define gpdfscene_writer_create GHOTIIO_PDF_SCENE(gpdfscene_writer_create)
 #define gpdfscene_writer_destroy GHOTIIO_PDF_SCENE(gpdfscene_writer_destroy)
 #define gpdfscene_writer_add_page GHOTIIO_PDF_SCENE(gpdfscene_writer_add_page)

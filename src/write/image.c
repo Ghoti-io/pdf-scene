@@ -25,6 +25,7 @@
  * stencil.
  */
 
+#include "../image/originals.h"
 #include "internal.h"
 #include <ghoti.io/shape-scene/image.h>
 #include <string.h>
@@ -91,15 +92,16 @@ typedef struct {
   bool interpolate;
   const GPDF_Ref * mask;
   bool hard; /* The mask is a stencil, not a soft one. */
+  const gpdfscene_Original * jpeg; /* The data is this, or NULL. */
 } Shape;
 
 static GSHSCENE_Result add_image(Gpdfw_Document * document,
     const Shape * shape, const unsigned char * data, size_t length,
     GPDF_Ref * out) {
-  static const char * const names[8] = {"Type", "Subtype", "Width", "Height",
+  static const char * const names[10] = {"Type", "Subtype", "Width", "Height",
       "Interpolate", "BitsPerComponent", "ColorSpace", "SMask"};
-  const char * keys[8];
-  const GPDF_Object * values[8] = {0};
+  const char * keys[10];
+  const GPDF_Object * values[10] = {0};
   size_t count = 5;
   memcpy(keys, names, sizeof names);
   GSHSCENE_Result result = gpdfw_name(document, "XObject", &values[0]);
@@ -144,6 +146,22 @@ static GSHSCENE_Result add_image(Gpdfw_Document * document,
   }
   const GPDF_Object * dictionary = NULL;
   const GPDF_Object * stream = NULL;
+  if (result == GSHSCENE_OK && shape->jpeg) {
+    keys[count] = "Filter";
+    result = gpdfw_name(document, "DCTDecode", &values[count]);
+    count++;
+    if (result == GSHSCENE_OK && shape->jpeg->transform >= 0) {
+      const char * key = "ColorTransform";
+      const GPDF_Object * value = NULL;
+      result = gpdfw_result(gpdf_object_new_integer(
+          document->arena, shape->jpeg->transform, &value));
+      if (result == GSHSCENE_OK) {
+        keys[count] = "DecodeParms";
+        result = gpdfw_dictionary(document, &key, &value, 1, &values[count]);
+        count++;
+      }
+    }
+  }
   if (result == GSHSCENE_OK) {
     result = gpdfw_dictionary(document, keys, values, count, &dictionary);
   }
@@ -348,7 +366,18 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   if (*stencil) {
     shape.colors = 0;
   }
-  if (result == GSHSCENE_OK) {
+  /* The JPEG the samples came from, where all of the image is wanted. */
+  const gpdfscene_Original * jpeg =
+      source.info.alpha_only || window[0] || window[1] ||
+          window[2] != source.info.width || window[3] != source.info.height
+      ? NULL
+      : gpdfscene_originals_find(document->originals, image);
+  if (result == GSHSCENE_OK && jpeg) {
+    shape.jpeg = jpeg;
+    shape.colors = jpeg->components;
+    result = add_image(document, &shape, jpeg->data, jpeg->length, out);
+  }
+  else if (result == GSHSCENE_OK) {
     result =
         add_image(document, &shape, data, row_bytes * shape.height, out);
   }

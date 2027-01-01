@@ -31,6 +31,7 @@
 
 #include <ghoti.io/font/core.h>
 #include <ghoti.io/pdf-scene/core.h>
+#include <ghoti.io/pdf-scene/originals.h>
 #include <ghoti.io/pdf/doc.h>
 #include <ghoti.io/shape-scene/types.h>
 
@@ -164,6 +165,9 @@ typedef struct GPDFSCENE_Render_Options {
    * out and reported.  The list's store has limits of its own, which a larger
    * figure may need raised. */
   uint64_t max_image_pixels;
+  /** Receives the bytes of the JPEG images read, for a writer given the same;
+   * NULL for none. */
+  GPDFSCENE_Originals * originals;
 } GPDFSCENE_Render_Options;
 
 /**

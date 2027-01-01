@@ -818,6 +818,16 @@ static GPDFSCENE_Result intern(const gpdfscene_ImageContext * context,
                                      : GPDFSCENE_OK;
 }
 
+/* Whether `decode` leaves each sample what it is. */
+static bool plain_decode(const double * decode, uint32_t components) {
+  for (uint32_t i = 0; i < components; i++) {
+    if (decode[2 * i] != 0 || decode[2 * i + 1] != 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
 GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
     const GPDF_Object * object, const GPDF_Object * dictionary,
     const uint8_t * bytes, size_t length, gpdfscene_Image * out) {
@@ -994,12 +1004,32 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
           context, &plane, &mask, &space, decode, raster, out, &ok);
     }
   }
+  /* Whether the samples are the JPEG's own, so that it can stand for them. */
+  const bool kept = result == GPDFSCENE_OK && ok && context->originals &&
+      plane.decoded.stopped == GPDF_FILTER_DCT && !mask.matted &&
+      (space.space == gpdfscene_device_space(1) ||
+          space.space == gpdfscene_device_space(3)) &&
+      plain_decode(decode, components);
+  double transform = -1;
+  if (kept) {
+    result = parameter(context, &plane, "ColorTransform", -1, &transform);
+  }
+  if (result == GPDFSCENE_OK && ok) {
+    result = intern(context, raster, out);
+    raster = NULL; /* The store's now, or gone. */
+    if (result == GPDFSCENE_OK && out->image && kept) {
+      result = gpdfscene_originals_add(context->originals, out->image,
+          plane.decoded.data, plane.decoded.length, components,
+          transform == 0 ? 0 : transform == 1 ? 1 : -1);
+      if (result != GPDFSCENE_OK) {
+        gshscene_resource_release(out->image);
+        out->image = NULL;
+      }
+    }
+  }
+  gimg_raster_destroy(raster);
   plane_clear(context, &plane);
   plane_clear(context, &mask.plane);
   gpdfscene_jpx_clear(context, &jpx);
-  if (result != GPDFSCENE_OK || !ok) {
-    gimg_raster_destroy(raster);
-    return result;
-  }
-  return intern(context, raster, out);
+  return result;
 }

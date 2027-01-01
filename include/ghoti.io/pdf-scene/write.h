@@ -52,6 +52,7 @@
 #include <ghoti.io/pdf-scene/macros.h>
 
 #include <ghoti.io/pdf-scene/core.h>
+#include <ghoti.io/pdf-scene/originals.h>
 #include <ghoti.io/pdf/doc.h>
 #include <ghoti.io/pdf/save.h>
 #include <ghoti.io/shape-scene/report.h>
@@ -255,6 +256,10 @@ typedef struct GPDFSCENE_Write_Options {
    * transparency and needs none of this.
    */
   bool flatten_transparency;
+  /** The JPEG data kept by the render that made the lists: an image it holds is
+   * written as it was read.  NULL writes every image from its samples.  It
+   * must stand as long as the writer or sink does. */
+  const GPDFSCENE_Originals * originals;
 } GPDFSCENE_Write_Options;
 
 /**

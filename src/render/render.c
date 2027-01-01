@@ -266,6 +266,7 @@ struct gpdfscene_Interpreter {
   size_t cmap_data_size;
   const GFNT_Limits * font_limits;
   uint64_t most_pixels; /* An image's. */
+  GPDFSCENE_Originals * originals;
   Matrix text;      /* Tm. */
   Matrix line;      /* Tlm. */
 
@@ -4518,7 +4519,7 @@ static GPDFSCENE_Result image_at(Interpreter * in, GPDF_Ref ref,
     const uint8_t * bytes, size_t length, bool * drawn) {
   const int outer_intent = in->states[in->depth].intent;
   gpdfscene_ImageContext context = {in->doc, in->store, in->colors,
-      in->allocator, in->resources, 0, in->most_pixels};
+      in->allocator, in->resources, 0, in->most_pixels, in->originals};
   const GPDF_Object * intent = NULL;
   Loaded_Image * loaded = NULL;
   gpdfscene_Image image;
@@ -4999,6 +5000,7 @@ static GPDFSCENE_Result render(GPDF_Doc * doc, size_t page,
     in->cmap_data = options ? options->cmap_data : NULL;
     in->cmap_data_size = options ? options->cmap_data_size : 0;
     in->font_limits = options ? options->font_limits : NULL;
+    in->originals = options ? options->originals : NULL;
     in->most_pixels = options && options->max_image_pixels
         ? options->max_image_pixels
         : GPDFSCENE_MOST_PIXELS;
