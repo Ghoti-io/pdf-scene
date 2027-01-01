@@ -2288,6 +2288,82 @@ TEST(Write, AnImageInAnotherSpaceIsWrittenInSrgb) {
   EXPECT_TRUE(has(pdf, string(red, sizeof red - 1)));
 }
 
+/* The file a sink with `options` makes of `list`. */
+string draw_stream(
+    const GSHSCENE_List * list, const GPDFSCENE_Write_Options * options) {
+  GSHSCENE_Sink * sink = nullptr;
+  EXPECT_EQ(gpdfscene_sink_create(
+                nullptr, nullptr, WIDTH, HEIGHT, options, &sink),
+      GPDFSCENE_OK);
+  string out;
+  GSHSCENE_Writer stream = {[](void * ctx, const void * b, size_t n) {
+                              static_cast<string *>(ctx)->append(
+                                  static_cast<const char *>(b), n);
+                              return GSHSCENE_OK;
+                            },
+      &out};
+  GSHSCENE_Report * report = nullptr;
+  EXPECT_EQ(gshscene_report_create(nullptr, nullptr, &report), GSHSCENE_OK);
+  GSHSCENE_Target target = {};
+  target.kind = GSHSCENE_TARGET_STREAM;
+  target.surface = &stream;
+  target.unit = GSHSCENE_UNIT_POINT;
+  GSHSCENE_Render_Request request = {};
+  request.list = list;
+  request.target = &target;
+  request.report = report;
+  EXPECT_EQ(gshscene_sink_render(sink, &request), GSHSCENE_OK);
+  gshscene_report_destroy(report);
+  gshscene_sink_destroy(sink);
+  return out;
+}
+
+TEST(Write, TheCompressionLevelReachesTheFile) {
+  Scene s;
+  uint32_t x = 1;
+  /* Bytes of six values in no order, which more searching packs tighter. */
+  std::vector<uint32_t> values(128 * 128);
+  for (uint32_t & value : values) {
+    x = x * 1103515245u + 12345u;
+    value = (x >> 16) % 6 * 40;
+  }
+  const GSHSCENE_Resource * image = image_of(s, 128, 128, rgb_format(), 3, 8,
+      [&](uint32_t c, uint32_t y, uint32_t k) {
+        return values[(y * 128 + c + k * 7) % values.size()];
+      });
+  s.fill(s.box(2, 2, 64, 64), pictured(s, image, 2, 2, 0.5));
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  /* A writer's file, and a sink's, which the target takes. */
+  const auto size = [&](uint32_t level, bool sink) {
+    GPDFSCENE_Write_Options options = {};
+    options.compression_level = level;
+    if (sink) {
+      return draw_stream(s.list, &options).size();
+    }
+    GPDFSCENE_Writer * writer = nullptr;
+    EXPECT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    EXPECT_EQ(gpdfscene_writer_add_page(
+                  writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+        GPDFSCENE_OK);
+    string out;
+    EXPECT_EQ(
+        gpdfscene_writer_save(writer, nullptr, collect, &out), GPDFSCENE_OK);
+    gpdfscene_writer_destroy(writer);
+    return out.size();
+  };
+  for (bool sink : {false, true}) {
+    EXPECT_EQ(size(6, sink), size(0, sink)) << sink;
+    EXPECT_GT(size(1, sink), size(0, sink) + 50) << sink;
+  }
+  GPDFSCENE_Write_Options bad = {};
+  bad.compression_level = 10;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(gpdfscene_writer_create(nullptr, &bad, &writer),
+      GPDFSCENE_ERR_INVALID);
+}
+
 TEST(Write, AnImageOfGraysIsWrittenInGray) {
   const auto written = [](std::function<uint32_t(uint32_t, uint32_t)> at) {
     Scene s;

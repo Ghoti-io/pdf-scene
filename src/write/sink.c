@@ -4766,6 +4766,7 @@ static GSHSCENE_Result finish_page(Gpdfw_Run * run) {
   memset(&options, 0, sizeof options);
   options.mode = GPDF_SAVE_REWRITE;
   options.compress_streams = !run->sink->config.uncompressed;
+  options.compression_level = run->sink->config.compression_level;
   options.structure = run->sink->config.uncompressed ? GPDF_STRUCTURE_TABLE
                                                      : GPDF_STRUCTURE_AUTO;
   Gpdfw_Stream stream = {

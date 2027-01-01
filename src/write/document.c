@@ -347,7 +347,7 @@ static bool options_valid(const GPDFSCENE_Write_Options * options) {
                   options->fallback_resolution <= 2400.0)) &&
           options->unit < GSHSCENE_UNIT_COUNT &&
           options->conformance < GPDFSCENE_CONFORMANCE_COUNT &&
-          options->pdfua_part <= 2 &&
+          options->pdfua_part <= 2 && options->compression_level <= 9 &&
           (!options->flatten_transparency ||
               !gpdfw_part_one(options->conformance) || options->fallback) &&
           (!options->pdfua_part || options->accessible));
@@ -367,6 +367,7 @@ static void configure(
     config->fallback = options->fallback;
     config->fallback_context = options->fallback_context;
     config->originals = options->originals;
+    config->compression_level = (int)options->compression_level;
   }
   config->fallback_resolution =
       options && options->fallback_resolution != 0.0
@@ -685,6 +686,7 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   memset(&defaults, 0, sizeof defaults);
   defaults.mode = GPDF_SAVE_REWRITE;
   defaults.compress_streams = !writer->config->uncompressed;
+  defaults.compression_level = writer->config->compression_level;
   defaults.structure = writer->config->uncompressed ? GPDF_STRUCTURE_TABLE
                                                     : GPDF_STRUCTURE_AUTO;
   const uint32_t conformance = writer->document.conformance;

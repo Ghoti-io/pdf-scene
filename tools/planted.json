@@ -3559,5 +3559,8 @@
   {"id": "write-color-as-gray", "file": "write/image.c", "find": "neutral = from[0] == from[1] && from[0] == from[2];", "replace": "neutral = from[0] == from[1];", "tests": ["testWrite"]},
   {"id": "write-gray-as-color", "file": "write/image.c", "find": "if (neutral) {", "replace": "if (neutral && !neutral) {", "tests": ["testWrite"]},
   {"id": "write-two-tone-eight-bits", "file": "write/image.c", "find": "color_bits = two ? 1 : bits;", "replace": "color_bits = two ? bits : bits;", "tests": ["testWrite"]},
-  {"id": "image-transfer-ignored", "file": "render/render.c", "find": "put ? put : image->image", "replace": "image->image", "tests": ["testRender"]}
+  {"id": "image-transfer-ignored", "file": "render/render.c", "find": "put ? put : image->image", "replace": "image->image", "tests": ["testRender"]},
+  {"id": "write-level-ignored-writer", "file": "write/document.c", "find": "defaults.compression_level = writer->config->compression_level;", "replace": "defaults.compression_level = 0;", "tests": ["testWrite"]},
+  {"id": "write-level-ignored-sink", "file": "write/sink.c", "find": "options.compression_level = run->sink->config.compression_level;", "replace": "options.compression_level = 0;", "tests": ["testWrite"]},
+  {"id": "write-level-unchecked", "file": "write/document.c", "find": "options->compression_level <= 9 &&", "replace": "options->compression_level <= 99 &&", "tests": ["testWrite"]}
 ]

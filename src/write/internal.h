@@ -279,6 +279,7 @@ typedef struct {
   double height;
   double tolerance;
   bool uncompressed;
+  int compression_level; /* As GPDF_SaveOptions has it. */
   size_t max_content_bytes;
   Gpdfw_Document * document; ///< The builder's, or NULL for a file a render.
   GPDFSCENE_Fallback fallback;

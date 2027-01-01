@@ -260,6 +260,12 @@ typedef struct GPDFSCENE_Write_Options {
    * written as it was read.  NULL writes every image from its samples.  It
    * must stand as long as the writer or sink does. */
   const GPDFSCENE_Originals * originals;
+  /** The Deflate level of the file's streams: 0 for the default, which is 6,
+   * or 1, the quickest, to 9, the smallest.  Level 3 saves large pictures and
+   * drawings noticeably sooner for a file a few percent larger.
+   * gpdfscene_writer_save() given save options takes theirs
+   * (GPDF_SaveOptions `compression_level`) instead. */
+  uint32_t compression_level;
 } GPDFSCENE_Write_Options;
 
 /**
