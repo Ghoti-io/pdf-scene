@@ -113,6 +113,12 @@ typedef struct {
   bool outlined;
   uint32_t conformance;  /* A GPDFSCENE_Conformance. */
   const GPDFSCENE_Originals * originals; /* Or NULL. */
+  /* The profile streams written for them, each once. */
+  struct Gpdfw_Profile {
+    const uint8_t * data;
+    GPDF_Ref ref;
+  } * profiles;
+  size_t profile_count;
   const char * refusal;  /* Why the last refusal was, or NULL. */
   bool missing_glyph;    /* A run has a glyph its font lacks. */
   bool require_glyphs;   /* And that refuses the save. */

@@ -63,6 +63,10 @@ void gpdfw_document_clear(Gpdfw_Document * document) {
   gpdfw_structure_clear(document);
   gpdf_arena_destroy(document->arena);
   gpdf_doc_free(document->doc);
+  if (document->profiles) {
+    document->allocator->free_fn(
+        document->allocator->ctx, document->profiles);
+  }
   if (document->pages) {
     document->allocator->free_fn(document->allocator->ctx, document->pages);
   }

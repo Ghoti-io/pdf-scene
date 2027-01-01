@@ -2156,6 +2156,12 @@ const string RED_JPEG = "ffd8ffe000104a46494600010100000100010000ffdb00430001010
 /* 8 by 8 of a dark gray, as a baseline JPEG in hexadecimal. */
 const string GRAY_JPEG = "ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffc0000b080008000801011100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00f952bfffd9>";
 
+/* 8 by 8 of a CMYK red, as Adobe writes CMYK JPEG. */
+const string CMYK_JPEG = "ffd8ffee000e41646f626500640000000000ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffc000140800080008044311004d11005911004b1100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda000e0443004d0059004b00003f00fd53af8f2be3cafd1dafffd9>";
+
+/* 8 by 8 of red, as JPEG 2000 in a JP2 file. */
+const string RED_JPX = "0000000c6a5020200d0a870a00000014667479706a703220000000006a7032200000002d6a703268000000166968647200000008000000080003070700000000000f636f6c7201000000000010000000a76a703263ff4fff51002f000000000008000000080000000000000000000000080000000800000000000000000003070101070101070101ff52000c00000001000304040001ff5c000d4040484850484850484850ff640025000143726561746564206279204f70656e4a5045472076657273696f6e20322e352e33ff90000a0000000000260001ff93cfb408044fcfb408081fcfb408081f808080808080808080ffd9>";
+
 const string RGB2 = "/Width 2 /Height 1 /BitsPerComponent 8 "
                     "/ColorSpace /DeviceRGB /Filter /ASCIIHexDecode ";
 
@@ -2922,18 +2928,23 @@ const string RED_ENTRIES = "/Width 8 /Height 8 /BitsPerComponent 8 "
                            "/ColorSpace /DeviceRGB "
                            "/Filter [/ASCIIHexDecode /DCTDecode]";
 
-/* The bytes of RED_JPEG. */
-string red_bytes() {
+/* The bytes written in hexadecimal. */
+string unhexed(const string & hex) {
   string out;
-  for (size_t i = 0; i + 1 < RED_JPEG.size() && RED_JPEG[i] != '>'; i += 2) {
-    out.push_back((char)std::stoi(RED_JPEG.substr(i, 2), nullptr, 16));
+  for (size_t i = 0; i + 1 < hex.size() && hex[i] != '>'; i += 2) {
+    out.push_back((char)std::stoi(hex.substr(i, 2), nullptr, 16));
   }
   return out;
 }
 
+string red_bytes() {
+  return unhexed(RED_JPEG);
+}
+
 /* `file` drawn and written again, keeping its JPEGs unless `keeping` is
  * false. */
-string carried(const string & file, bool keeping = true) {
+string carried(
+    const string & file, bool keeping = true, uint32_t conformance = 0) {
   GPDFSCENE_Originals * originals = nullptr;
   EXPECT_EQ(gpdfscene_originals_create(nullptr, &originals), GPDFSCENE_OK);
   string saved;
@@ -2946,6 +2957,7 @@ string carried(const string & file, bool keeping = true) {
     GPDFSCENE_Write_Options options = {};
     options.uncompressed = true;
     options.originals = originals;
+    options.conformance = conformance;
     GPDFSCENE_Writer * writer = nullptr;
     EXPECT_EQ(
         gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
@@ -2965,6 +2977,34 @@ string carried(const string & file, bool keeping = true) {
 
 bool holds(const string & bytes, const string & part) {
   return bytes.find(part) != string::npos;
+}
+
+size_t times(const string & bytes, const string & part) {
+  size_t n = 0;
+  for (size_t at = 0; (at = bytes.find(part, at)) != string::npos; at++) {
+    n++;
+  }
+  return n;
+}
+
+/* The dictionary of the image written with `filter`. */
+string written_with(const string & bytes, const string & filter) {
+  const size_t at = bytes.find("/Filter /" + filter);
+  if (at == string::npos) {
+    return "";
+  }
+  const size_t from = bytes.rfind(" obj", at);
+  return bytes.substr(from, bytes.find("stream\n", at) - from);
+}
+
+/* The middle of the page's picture, of `file` and of what is written of it. */
+void shows_the_same(const string & file, const string & written) {
+  Loaded before(file);
+  before.draw();
+  Loaded after(written);
+  after.draw();
+  EXPECT_EQ(after.count(GPDFSCENE_SKIPPED_IMAGE), 0u);
+  EXPECT_EQ(after.at(4, 5), before.at(4, 5));
 }
 
 } // namespace
@@ -3008,11 +3048,8 @@ TEST(Originals, AGrayJpegStaysOneChannel) {
   const string kept =
       carried(image_page(entries + "/ColorSpace /DeviceGray", GRAY_JPEG));
   EXPECT_TRUE(holds(kept, "/Filter /DCTDecode"));
-  /* Of the image itself, not of the mask written beside it. */
-  const size_t at = kept.find("/DCTDecode");
-  ASSERT_NE(at, string::npos);
-  EXPECT_TRUE(holds(kept.substr(kept.rfind("<<", at), at - kept.rfind("<<", at)),
-      "/ColorSpace /DeviceGray"));
+  EXPECT_TRUE(holds(
+      written_with(kept, "DCTDecode"), "/ColorSpace /DeviceGray"));
   /* The samples of an indexed image say which colors, not what they are. */
   string table;
   for (int i = 0; i < 256; i++) {
@@ -3025,14 +3062,111 @@ TEST(Originals, AGrayJpegStaysOneChannel) {
       "DCTDecode"));
 }
 
-/* Where the samples are not the JPEG's, they are what is written. */
+TEST(Originals, AJpeg2000IsWrittenAsItWasRead) {
+  const string entries = "/Width 8 /Height 8 "
+                         "/Filter [/ASCIIHexDecode /JPXDecode]";
+  const string stated = image_page(entries, RED_JPX);
+  const string kept = carried(stated);
+  EXPECT_TRUE(holds(kept, unhexed(RED_JPX)));
+  const string dictionary = written_with(kept, "JPXDecode");
+  EXPECT_FALSE(holds(dictionary, "/ColorSpace"));
+  EXPECT_FALSE(holds(dictionary, "/BitsPerComponent"));
+  shows_the_same(stated, kept);
+  const string named =
+      image_page(entries + " /ColorSpace /DeviceRGB", RED_JPX);
+  EXPECT_TRUE(holds(written_with(carried(named), "JPXDecode"),
+      "/ColorSpace /DeviceRGB"));
+  /* Data whose alpha the image takes is not kept, nor any under PDF/A. */
+  EXPECT_FALSE(holds(
+      carried(image_page(entries + " /SMaskInData 1", RED_JPX)), "JPXDecode"));
+  EXPECT_FALSE(holds(
+      carried(stated, true, GPDFSCENE_CONFORMANCE_PDFA_2B), "JPXDecode"));
+  EXPECT_FALSE(holds(
+      carried(named, true, GPDFSCENE_CONFORMANCE_PDFA_2B), "JPXDecode"));
+}
+
+TEST(Originals, ACmykJpegKeepsItsDecode) {
+  const string file = image_page(
+      "/Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace /DeviceCMYK "
+      "/Decode [1 0 1 0 1 0 1 0] /Filter [/ASCIIHexDecode /DCTDecode]",
+      CMYK_JPEG);
+  const string kept = carried(file);
+  EXPECT_TRUE(holds(kept, unhexed(CMYK_JPEG)));
+  const string dictionary = written_with(kept, "DCTDecode");
+  EXPECT_TRUE(holds(dictionary, "/ColorSpace /DeviceCMYK"));
+  EXPECT_TRUE(holds(dictionary, "/Decode [1.0 0.0 1.0 0.0 1.0 0.0 1.0 0.0]"));
+  shows_the_same(file, kept);
+  EXPECT_FALSE(holds(
+      carried(file, true, GPDFSCENE_CONFORMANCE_PDFA_2B), "DCTDecode"));
+}
+
+/* A page of two JPEGs in spaces the resources name. */
+string two_in(const string & space, const std::vector<string> & more,
+    const string & entries = "") {
+  const string image = "/Type /XObject /Subtype /Image /Width 8 /Height 8 "
+                       "/BitsPerComponent 8 /ColorSpace /S "
+                       "/Filter [/ASCIIHexDecode /DCTDecode] " +
+      entries;
+  std::vector<string> objects = {stream_of(image, RED_JPEG),
+      stream_of(image + " /Decode [0 0.5 0 1 0 1]", RED_JPEG)};
+  objects.insert(objects.end(), more.begin(), more.end());
+  return file_with("q 10 0 0 10 0 0 cm /I Do Q q 10 0 0 10 10 0 cm /J Do Q",
+      "/XObject <</I 5 0 R /J 6 0 R>> /ColorSpace <</S " + space + ">>",
+      objects);
+}
+
+TEST(Originals, AProfiledJpegKeepsItsProfile) {
+  const string profile = profile_object(GCOL_PRIMARIES_SRGB, "/N 3");
+  const string file = two_in("[/ICCBased 7 0 R]", {profile});
+  const string kept = carried(file);
+  EXPECT_EQ(times(kept, "/Filter /DCTDecode"), 2u);
+  EXPECT_EQ(times(kept, "/ColorSpace [/ICCBased "), 2u);
+  /* One profile for the two. */
+  EXPECT_EQ(times(kept, "acsp"), 1u);
+  EXPECT_FALSE(holds(kept, "/Intent"));
+  shows_the_same(file, kept);
+  EXPECT_TRUE(holds(carried(two_in("[/ICCBased 7 0 R]", {profile},
+                        "/Intent /Perceptual")),
+      "/Intent /Perceptual"));
+  EXPECT_FALSE(holds(
+      carried(file, true, GPDFSCENE_CONFORMANCE_PDFA_2B), "DCTDecode"));
+}
+
+TEST(Originals, ACalibratedJpegKeepsItsSpace) {
+  const string rgb = two_in("[/CalRGB <</WhitePoint [0.9505 1 1.089] "
+                            "/Gamma [2 2 2] /Matrix [0.41 0.21 0.02 0.36 "
+                            "0.72 0.12 0.18 0.07 0.95]>>]",
+      {});
+  const string kept = carried(rgb);
+  EXPECT_EQ(times(kept, "/ColorSpace [/CalRGB <<"), 2u);
+  EXPECT_TRUE(holds(kept, "/Gamma [2.0 2.0 2.0]"));
+  EXPECT_TRUE(holds(kept, "/Matrix [0.41 0.21 0.02 0.36"));
+  shows_the_same(rgb, kept);
+  const string gray = image_page(
+      "/Width 8 /Height 8 /BitsPerComponent 8 /Filter [/ASCIIHexDecode "
+      "/DCTDecode] /ColorSpace [/CalGray <</WhitePoint [0.9505 1 1.089] "
+      "/Gamma 2>>]",
+      GRAY_JPEG);
+  const string also = carried(gray);
+  EXPECT_TRUE(holds(also, "/ColorSpace [/CalGray <<"));
+  EXPECT_TRUE(holds(also, "/Gamma 2"));
+  shows_the_same(gray, also);
+}
+
+TEST(Originals, AnOpaqueImageIsGivenNoMask) {
+  const string file = image_page(RED_ENTRIES, RED_JPEG);
+  EXPECT_FALSE(holds(carried(file), "/SMask"));
+  EXPECT_FALSE(holds(carried(file, false), "/SMask"));
+}
+
+/* Where the data cannot stand for the samples, they are what is written. */
 TEST(Originals, AChangedImageIsWrittenFromItsSamples) {
-  for (const char * change : {" /Decode [1 0 1 0 1 0]",
-           " /Decode [0 1 0 1 0 0.5]"}) {
-    EXPECT_FALSE(holds(
-        carried(image_page(RED_ENTRIES + change, RED_JPEG)), "DCTDecode"))
-        << change;
-  }
+  const string changed =
+      image_page(RED_ENTRIES + " /Decode [1 0 1 0 1 0]", RED_JPEG);
+  const string kept = carried(changed);
+  EXPECT_TRUE(
+      holds(written_with(kept, "DCTDecode"), "/Decode [1.0 0.0 1.0 0.0 1.0 0.0]"));
+  shows_the_same(changed, kept);
   /* The colors under a matte are taken back out of the background. */
   const string matted = stream_of(
       "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 "

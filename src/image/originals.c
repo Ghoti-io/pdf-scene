@@ -22,6 +22,12 @@ struct GPDFSCENE_Originals {
   gpdfscene_Original * items;
   size_t count;
   size_t capacity;
+  /* The profiles kept, each once: pointers into `allocator`'s memory. */
+  struct {
+    uint8_t * data;
+    size_t length;
+  } * profiles;
+  size_t profile_count;
 };
 
 GPDFSCENE_Result gpdfscene_originals_create(
@@ -53,6 +59,12 @@ void gpdfscene_originals_destroy(GPDFSCENE_Originals * originals) {
   }
   if (originals->items) {
     a.free_fn(a.ctx, originals->items);
+  }
+  for (size_t i = 0; i < originals->profile_count; i++) {
+    a.free_fn(a.ctx, originals->profiles[i].data);
+  }
+  if (originals->profiles) {
+    a.free_fn(a.ctx, originals->profiles);
   }
   a.free_fn(a.ctx, originals);
 }
@@ -105,15 +117,46 @@ static size_t whole_jpeg(const uint8_t * data, size_t length, uint32_t width,
   return 0;
 }
 
+/* The kept copy of a profile, made if there is none; NULL without memory. */
+static const uint8_t * profile_kept(
+    GPDFSCENE_Originals * originals, const uint8_t * data, size_t length) {
+  const GPDF_Allocator * a = &originals->allocator;
+  for (size_t i = 0; i < originals->profile_count; i++) {
+    if (originals->profiles[i].length == length &&
+        !memcmp(originals->profiles[i].data, data, length)) {
+      return originals->profiles[i].data;
+    }
+  }
+  void * grown = a->realloc_fn(a->ctx, originals->profiles,
+      (originals->profile_count + 1) * sizeof *originals->profiles);
+  if (!grown) {
+    return NULL;
+  }
+  originals->profiles = grown;
+  uint8_t * copy = a->malloc_fn(a->ctx, length);
+  if (!copy) {
+    return NULL;
+  }
+  memcpy(copy, data, length);
+  originals->profiles[originals->profile_count].data = copy;
+  originals->profiles[originals->profile_count].length = length;
+  originals->profile_count++;
+  return copy;
+}
+
 GPDFSCENE_Result gpdfscene_originals_add(GPDFSCENE_Originals * originals,
-    const GSHSCENE_Resource * image, const uint8_t * data, size_t length,
-    uint32_t components, int transform) {
+    const GSHSCENE_Resource * image, const gpdfscene_Original * described,
+    const uint8_t * data, size_t length, const uint8_t * profile,
+    size_t profile_length) {
   GSHSCENE_Image_Info info;
   if (gpdfscene_originals_find(originals, image) ||
       gshscene_resource_image(image, &info) != GSHSCENE_OK) {
     return GPDFSCENE_OK;
   }
-  length = whole_jpeg(data, length, info.width, info.height, components);
+  if (!described->jpx) {
+    length = whole_jpeg(
+        data, length, info.width, info.height, described->components);
+  }
   if (!length) {
     return GPDFSCENE_OK;
   }
@@ -129,14 +172,22 @@ GPDFSCENE_Result gpdfscene_originals_add(GPDFSCENE_Originals * originals,
     originals->capacity = capacity;
   }
   gpdfscene_Original * item = &originals->items[originals->count];
+  *item = *described;
+  item->profile = NULL;
+  item->profile_length = 0;
+  if (profile_length) {
+    item->profile = profile_kept(originals, profile, profile_length);
+    item->profile_length = profile_length;
+    if (!item->profile) {
+      return GPDFSCENE_ERR_OOM;
+    }
+  }
   item->data = a->malloc_fn(a->ctx, length);
   if (!item->data) {
     return GPDFSCENE_ERR_OOM;
   }
   memcpy(item->data, data, length);
   item->length = length;
-  item->components = components;
-  item->transform = transform;
   item->image = gshscene_resource_retain(image);
   originals->count++;
   return GPDFSCENE_OK;

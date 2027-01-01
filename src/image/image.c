@@ -830,14 +830,185 @@ static GPDFSCENE_Result intern(const gpdfscene_ImageContext * context,
                                      : GPDFSCENE_OK;
 }
 
-/* Whether `decode` leaves each sample what it is. */
-static bool plain_decode(const double * decode, uint32_t components) {
-  for (uint32_t i = 0; i < components; i++) {
-    if (decode[2 * i] != 0 || decode[2 * i + 1] != 1) {
-      return false;
+/* `count` numbers of the array `key` of `dictionary`, where it has them. */
+static GPDFSCENE_Result array_of(const gpdfscene_ImageContext * context,
+    const GPDF_Object * dictionary, const char * key, size_t count,
+    double * out) {
+  const GPDF_Object * array = NULL;
+  const GPDF_Object * one = NULL;
+  GPDFSCENE_Result result = entry(context, dictionary, key, NULL, &array);
+  if (gpdf_array_count(array) != count) {
+    return result;
+  }
+  for (size_t i = 0; i < count && result == GPDFSCENE_OK; i++) {
+    result = item(context, array, i, &one);
+    out[i] = number_or(one, out[i]);
+  }
+  return result;
+}
+
+/* Which space `space` is of those the data can be written in with, from the
+ * image's `ColorSpace`.  `*ok` is false for any other, and `profile` is the
+ * caller's to clear. */
+static GPDFSCENE_Result original_space(const gpdfscene_ImageContext * context,
+    const GPDF_Object * dictionary, const Space * space,
+    gpdfscene_Original * out, GPDF_Decoded * profile, bool * ok) {
+  *ok = true;
+  if (space->table || !space->space) {
+    *ok = false;
+    return GPDFSCENE_OK;
+  }
+  if (space->space == gpdfscene_device_space(1)) {
+    out->space = GPDFSCENE_ORIGINAL_GRAY;
+    return GPDFSCENE_OK;
+  }
+  if (space->space == gpdfscene_device_space(3)) {
+    out->space = GPDFSCENE_ORIGINAL_RGB;
+    return GPDFSCENE_OK;
+  }
+  if (space->space == gpdfscene_device_space(4)) {
+    out->space = GPDFSCENE_ORIGINAL_CMYK;
+    return GPDFSCENE_OK;
+  }
+  /* A space named by the resources, or written in place. */
+  const GPDF_Object * value = NULL;
+  const GPDF_Object * part = NULL;
+  GPDFSCENE_Result result =
+      entry(context, dictionary, "ColorSpace", "CS", &value);
+  if (result == GPDFSCENE_OK &&
+      gpdf_object_type(value) == GPDF_OBJECT_NAME && context->resources) {
+    const uint8_t * name = NULL;
+    size_t length = 0;
+    const GPDF_Object * spaces = NULL;
+    result = entry(context, context->resources, "ColorSpace", NULL, &spaces);
+    if (result == GPDFSCENE_OK && spaces &&
+        gpdf_object_name(value, &name, &length) == GPDF_OK) {
+      result = entry(context, spaces, (const char *)name, NULL, &value);
     }
   }
-  return true;
+  *ok = false;
+  if (result != GPDFSCENE_OK || gpdf_array_count(value) != 2) {
+    return result;
+  }
+  const GPDF_Object * family = NULL;
+  result = item(context, value, 0, &family);
+  if (result == GPDFSCENE_OK) {
+    result = item(context, value, 1, &part);
+  }
+  if (result != GPDFSCENE_OK) {
+    return result;
+  }
+  if (is_name(family, "ICCBased")) {
+    double range[8] = {0, 1, 0, 1, 0, 1, 0, 1};
+    result = array_of(
+        context, part, "Range", 2 * (size_t)out->components, range);
+    for (uint32_t i = 0; i < 2 * out->components && i < 8; i++) {
+      if (range[i] != (double)(i % 2)) {
+        return result;
+      }
+    }
+    if (result == GPDFSCENE_OK &&
+        gpdf_object_type(part) == GPDF_OBJECT_STREAM) {
+      const GPDF_Result read =
+          gpdf_doc_stream_decode(context->doc, part, profile);
+      if (read == GPDF_ERR_OOM) {
+        return GPDFSCENE_ERR_OOM;
+      }
+      out->space = GPDFSCENE_ORIGINAL_ICC;
+      *ok = read == GPDF_OK && profile->stopped == GPDF_FILTER_NONE &&
+          profile->length;
+    }
+    return result;
+  }
+  const bool gray = is_name(family, "CalGray");
+  if (!gray && !is_name(family, "CalRGB")) {
+    return GPDFSCENE_OK;
+  }
+  out->space =
+      gray ? GPDFSCENE_ORIGINAL_CAL_GRAY : GPDFSCENE_ORIGINAL_CAL_RGB;
+  for (int i = 0; i < 3; i++) {
+    out->white[i] = 1;
+    out->gamma[i] = 1;
+  }
+  out->matrix[0] = out->matrix[4] = out->matrix[8] = 1;
+  result = array_of(context, part, "WhitePoint", 3, out->white);
+  if (result == GPDFSCENE_OK) {
+    result = array_of(context, part, "BlackPoint", 3, out->black);
+  }
+  if (result == GPDFSCENE_OK && gray) {
+    const GPDF_Object * gamma = NULL;
+    result = entry(context, part, "Gamma", NULL, &gamma);
+    out->gamma[0] = number_or(gamma, 1);
+  }
+  else if (result == GPDFSCENE_OK) {
+    result = array_of(context, part, "Gamma", 3, out->gamma);
+    if (result == GPDFSCENE_OK) {
+      result = array_of(context, part, "Matrix", 9, out->matrix);
+    }
+  }
+  *ok = result == GPDFSCENE_OK;
+  return result;
+}
+
+/* Keep the data `image`'s samples came from, where a writer can put it in
+ * another document and mean the same by it. */
+static GPDFSCENE_Result keep_original(const gpdfscene_ImageContext * context,
+    const GPDF_Object * object, const GPDF_Object * dictionary,
+    const GPDF_Decoded * decoded, const Space * space, bool stated,
+    const double * decode, uint32_t components,
+    const GSHSCENE_Resource * image) {
+  gpdfscene_Original original;
+  memset(&original, 0, sizeof original);
+  original.components = components;
+  original.transform = -1;
+  original.intent = (uint32_t)context->intent;
+  GPDF_Decoded own;
+  GPDF_Decoded profile;
+  memset(&own, 0, sizeof own);
+  memset(&profile, 0, sizeof profile);
+  GPDFSCENE_Result result = GPDFSCENE_OK;
+  bool ok = true;
+
+  if (!decoded) { /* JPEG 2000, whose reader did not keep the bytes. */
+    original.jpx = true;
+    const GPDF_Result read =
+        gpdf_doc_stream_decode(context->doc, object, &own);
+    result = read == GPDF_ERR_OOM ? GPDFSCENE_ERR_OOM : GPDFSCENE_OK;
+    ok = read == GPDF_OK && own.stopped == GPDF_FILTER_JPX;
+    decoded = &own;
+  }
+  else {
+    ok = decoded->stopped == GPDF_FILTER_DCT;
+    if (ok && decoded->parameters) {
+      const GPDF_Object * value = NULL;
+      result = entry(
+          context, decoded->parameters, "ColorTransform", NULL, &value);
+      const double transform = number_or(value, -1);
+      original.transform = transform == 0 ? 0 : transform == 1 ? 1 : -1;
+    }
+  }
+  if (result == GPDFSCENE_OK && ok) {
+    if (original.jpx && !stated) {
+      original.space = GPDFSCENE_ORIGINAL_STATED_BY_DATA;
+      original.components = 0;
+    }
+    else {
+      result = original_space(
+          context, dictionary, space, &original, &profile, &ok);
+    }
+  }
+  /* `Decode` is ignored for JPEG 2000 (7.4.9). */
+  for (uint32_t i = 0; !original.jpx && i < 2 * components && i < 8; i++) {
+    original.decode[i] = decode[i];
+    original.decoded |= decode[i] != (double)(i % 2);
+  }
+  if (result == GPDFSCENE_OK && ok) {
+    result = gpdfscene_originals_add(context->originals, image, &original,
+        decoded->data, decoded->length, profile.data, profile.length);
+  }
+  gpdf_decoded_clear(&own, gpdf_doc_allocator(context->doc));
+  gpdf_decoded_clear(&profile, gpdf_doc_allocator(context->doc));
+  return result;
 }
 
 GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
@@ -857,6 +1028,7 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
   GPDFSCENE_Result result;
   bool stencil = false;
   bool ok = false;
+  bool space_stated = false;
   uint32_t bits;
   uint32_t components = 1;
   uint32_t width, height, x, y;
@@ -887,6 +1059,7 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
   if (result == GPDFSCENE_OK && !stencil) {
     result = space_of(context, object, dictionary, &space);
     /* JPEG 2000 data says its own colors where the image names none. */
+    space_stated = space.space != NULL;
     if (!space.space && !jpx_data) {
       return result;
     }
@@ -1016,23 +1189,18 @@ GPDFSCENE_Result gpdfscene_image_load(const gpdfscene_ImageContext * context,
           context, &plane, &mask, &space, decode, raster, out, &ok);
     }
   }
-  /* Whether the samples are the JPEG's own, so that it can stand for them. */
-  const bool kept = result == GPDFSCENE_OK && ok && context->originals &&
-      plane.decoded.stopped == GPDF_FILTER_DCT && !mask.matted &&
-      (space.space == gpdfscene_device_space(1) ||
-          space.space == gpdfscene_device_space(3)) &&
-      plain_decode(decode, components);
-  double transform = -1;
-  if (kept) {
-    result = parameter(context, &plane, "ColorTransform", -1, &transform);
-  }
+  /* Whether the samples are the data's own, so that it can stand for them. */
+  const bool kept = context->originals && !mask.matted &&
+      !out->profile_bad && plane.width == width && plane.height == height &&
+      (jpx_data ? object && !in_data && !stencil && !jpx.mismatched
+                : plane.decoded.stopped == GPDF_FILTER_DCT);
   if (result == GPDFSCENE_OK && ok) {
     result = intern(context, raster, out);
     raster = NULL; /* The store's now, or gone. */
     if (result == GPDFSCENE_OK && out->image && kept) {
-      result = gpdfscene_originals_add(context->originals, out->image,
-          plane.decoded.data, plane.decoded.length, components,
-          transform == 0 ? 0 : transform == 1 ? 1 : -1);
+      result = keep_original(context, object, dictionary,
+          jpx_data ? NULL : &plane.decoded, &space, space_stated, decode,
+          components, out->image);
       if (result != GPDFSCENE_OK) {
         gshscene_resource_release(out->image);
         out->image = NULL;

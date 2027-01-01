@@ -92,16 +92,174 @@ typedef struct {
   bool interpolate;
   const GPDF_Ref * mask;
   bool hard; /* The mask is a stencil, not a soft one. */
-  const gpdfscene_Original * jpeg; /* The data is this, or NULL. */
+  const gpdfscene_Original * original; /* The data is this, or NULL. */
 } Shape;
+
+/* An array of `count` numbers. */
+static GSHSCENE_Result numbers_of(Gpdfw_Document * document,
+    const double * values, size_t count, const GPDF_Object ** out) {
+  const GPDF_Object * items[9];
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (size_t i = 0; i < count && result == GSHSCENE_OK; i++) {
+    result = gpdfw_result(
+        gpdf_object_new_real(document->arena, values[i], &items[i]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, items, count, out));
+  }
+  return result;
+}
+
+/* The stream of an image's profile, written the first time it is named. */
+static GSHSCENE_Result profile_ref(Gpdfw_Document * document,
+    const gpdfscene_Original * original, GPDF_Ref * out) {
+  for (size_t i = 0; i < document->profile_count; i++) {
+    if (document->profiles[i].data == original->profile) {
+      *out = document->profiles[i].ref;
+      return GSHSCENE_OK;
+    }
+  }
+  const GPDF_Allocator * a = document->allocator;
+  void * grown = a->realloc_fn(a->ctx, document->profiles,
+      (document->profile_count + 1) * sizeof *document->profiles);
+  if (!grown) {
+    return GSHSCENE_ERR_OOM;
+  }
+  document->profiles = grown;
+  const char * key = "N";
+  const GPDF_Object * value = NULL;
+  const GPDF_Object * dictionary = NULL;
+  const GPDF_Object * stream = NULL;
+  GSHSCENE_Result result = gpdfw_result(gpdf_object_new_integer(
+      document->arena, original->components, &value));
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(document, &key, &value, 1, &dictionary);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_stream(document->arena, dictionary,
+        original->profile, original->profile_length, &stream));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(document->doc, stream, out));
+  }
+  if (result == GSHSCENE_OK) {
+    document->profiles[document->profile_count].data = original->profile;
+    document->profiles[document->profile_count].ref = *out;
+    document->profile_count++;
+  }
+  return result;
+}
+
+/* The `ColorSpace` an image's own data is in. */
+static GSHSCENE_Result space_of_original(Gpdfw_Document * document,
+    const gpdfscene_Original * original, const GPDF_Object ** out) {
+  const GPDF_Object * items[2];
+  GSHSCENE_Result result = GSHSCENE_OK;
+  switch (original->space) {
+  case GPDFSCENE_ORIGINAL_GRAY:
+    return gpdfw_name(document, "DeviceGray", out);
+  case GPDFSCENE_ORIGINAL_RGB:
+    return gpdfw_name(document, "DeviceRGB", out);
+  case GPDFSCENE_ORIGINAL_CMYK:
+    return gpdfw_name(document, "DeviceCMYK", out);
+  case GPDFSCENE_ORIGINAL_ICC: {
+    GPDF_Ref profile = {0};
+    result = gpdfw_name(document, "ICCBased", &items[0]);
+    if (result == GSHSCENE_OK) {
+      result = profile_ref(document, original, &profile);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_result(gpdf_object_new_reference(
+          document->arena, profile, &items[1]));
+    }
+    break;
+  }
+  default: {
+    const bool gray = original->space == GPDFSCENE_ORIGINAL_CAL_GRAY;
+    const char * keys[4] = {"WhitePoint", "BlackPoint", "Gamma", "Matrix"};
+    const GPDF_Object * values[4] = {0};
+    result = gpdfw_name(document, gray ? "CalGray" : "CalRGB", &items[0]);
+    if (result == GSHSCENE_OK) {
+      result = numbers_of(document, original->white, 3, &values[0]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = numbers_of(document, original->black, 3, &values[1]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gray ? gpdfw_result(gpdf_object_new_real(document->arena,
+                          original->gamma[0], &values[2]))
+                    : numbers_of(document, original->gamma, 3, &values[2]);
+    }
+    if (result == GSHSCENE_OK && !gray) {
+      result = numbers_of(document, original->matrix, 9, &values[3]);
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_dictionary(
+          document, keys, values, gray ? 3 : 4, &items[1]);
+    }
+    break;
+  }
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(
+        gpdf_object_new_array(document->arena, items, 2, out));
+  }
+  return result;
+}
+
+/* What an image's dictionary says of data that is an original's. */
+static GSHSCENE_Result original_entries(Gpdfw_Document * document,
+    const gpdfscene_Original * original, const char ** keys,
+    const GPDF_Object ** values, size_t * count) {
+  static const char * const intents[] = {
+      "Perceptual", "RelativeColorimetric", "Saturation",
+      "AbsoluteColorimetric"};
+  GSHSCENE_Result result = gpdfw_name(document,
+      original->jpx ? "JPXDecode" : "DCTDecode", &values[*count]);
+  keys[(*count)++] = "Filter";
+  if (result == GSHSCENE_OK && !original->jpx) {
+    result = gpdfw_result(
+        gpdf_object_new_integer(document->arena, 8, &values[*count]));
+    keys[(*count)++] = "BitsPerComponent";
+  }
+  if (result == GSHSCENE_OK &&
+      original->space != GPDFSCENE_ORIGINAL_STATED_BY_DATA) {
+    result = space_of_original(document, original, &values[*count]);
+    keys[(*count)++] = "ColorSpace";
+  }
+  if (result == GSHSCENE_OK && original->transform >= 0) {
+    const char * key = "ColorTransform";
+    const GPDF_Object * value = NULL;
+    result = gpdfw_result(gpdf_object_new_integer(
+        document->arena, original->transform, &value));
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_dictionary(document, &key, &value, 1, &values[*count]);
+      keys[(*count)++] = "DecodeParms";
+    }
+  }
+  if (result == GSHSCENE_OK && original->decoded) {
+    result = numbers_of(
+        document, original->decode, 2 * original->components, &values[*count]);
+    keys[(*count)++] = "Decode";
+  }
+  if (result == GSHSCENE_OK &&
+      original->intent != GCOL_INTENT_RELATIVE_COLORIMETRIC &&
+      original->intent < 4) {
+    result =
+        gpdfw_name(document, intents[original->intent], &values[*count]);
+    keys[(*count)++] = "Intent";
+  }
+  return result;
+}
 
 static GSHSCENE_Result add_image(Gpdfw_Document * document,
     const Shape * shape, const unsigned char * data, size_t length,
     GPDF_Ref * out) {
-  static const char * const names[10] = {"Type", "Subtype", "Width", "Height",
-      "Interpolate", "BitsPerComponent", "ColorSpace", "SMask"};
-  const char * keys[10];
-  const GPDF_Object * values[10] = {0};
+  static const char * const names[5] = {
+      "Type", "Subtype", "Width", "Height", "Interpolate"};
+  const char * keys[12];
+  const GPDF_Object * values[12] = {0};
   size_t count = 5;
   memcpy(keys, names, sizeof names);
   GSHSCENE_Result result = gpdfw_name(document, "XObject", &values[0]);
@@ -121,47 +279,32 @@ static GSHSCENE_Result add_image(Gpdfw_Document * document,
         document->arena,
         shape->interpolate && !document->conformance, &values[4]));
   }
-  if (result == GSHSCENE_OK && shape->colors) {
+  if (result == GSHSCENE_OK && shape->original) {
+    result =
+        original_entries(document, shape->original, keys, values, &count);
+  }
+  else if (result == GSHSCENE_OK && shape->colors) {
+    keys[count] = "BitsPerComponent";
     result = gpdfw_result(gpdf_object_new_integer(
-        document->arena, shape->bits, &values[5]));
+        document->arena, shape->bits, &values[count++]));
     if (result == GSHSCENE_OK) {
+      keys[count] = "ColorSpace";
       result = gpdfw_name(document,
-          shape->colors == 1 ? "DeviceGray" : "DeviceRGB", &values[6]);
-    }
-    count = 7;
-    if (result == GSHSCENE_OK && shape->mask) {
-      if (shape->hard) {
-        keys[7] = "Mask";
-      }
-      result = gpdfw_result(gpdf_object_new_reference(
-          document->arena, *shape->mask, &values[7]));
-      count = 8;
+          shape->colors == 1 ? "DeviceGray" : "DeviceRGB", &values[count++]);
     }
   }
   else if (result == GSHSCENE_OK) {
-    keys[5] = "ImageMask";
+    keys[count] = "ImageMask";
     result = gpdfw_result(
-        gpdf_object_new_boolean(document->arena, true, &values[5]));
-    count = 6;
+        gpdf_object_new_boolean(document->arena, true, &values[count++]));
+  }
+  if (result == GSHSCENE_OK && shape->colors && shape->mask) {
+    keys[count] = shape->hard ? "Mask" : "SMask";
+    result = gpdfw_result(gpdf_object_new_reference(
+        document->arena, *shape->mask, &values[count++]));
   }
   const GPDF_Object * dictionary = NULL;
   const GPDF_Object * stream = NULL;
-  if (result == GSHSCENE_OK && shape->jpeg) {
-    keys[count] = "Filter";
-    result = gpdfw_name(document, "DCTDecode", &values[count]);
-    count++;
-    if (result == GSHSCENE_OK && shape->jpeg->transform >= 0) {
-      const char * key = "ColorTransform";
-      const GPDF_Object * value = NULL;
-      result = gpdfw_result(gpdf_object_new_integer(
-          document->arena, shape->jpeg->transform, &value));
-      if (result == GSHSCENE_OK) {
-        keys[count] = "DecodeParms";
-        result = gpdfw_dictionary(document, &key, &value, 1, &values[count]);
-        count++;
-      }
-    }
-  }
   if (result == GSHSCENE_OK) {
     result = gpdfw_dictionary(document, keys, values, count, &dictionary);
   }
@@ -250,6 +393,21 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
     return GSHSCENE_ERR_OOM;
   }
 
+  /* The data the samples came from, where all of the image is wanted.  A
+   * standard's rules for spaces and filters are met only by a gray or RGB
+   * JPEG. */
+  const gpdfscene_Original * original =
+      source.info.alpha_only || window[0] || window[1] ||
+          window[2] != source.info.width || window[3] != source.info.height
+      ? NULL
+      : gpdfscene_originals_find(document->originals, image);
+  if (original && document->conformance &&
+      (original->jpx ||
+          (original->space != GPDFSCENE_ORIGINAL_GRAY &&
+              original->space != GPDFSCENE_ORIGINAL_RGB))) {
+    original = NULL;
+  }
+
   GCOL_Transform * transform = NULL;
   if (elsewhere) {
     const GSHSCENE_Result made =
@@ -271,8 +429,28 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   Packer through = {mask, bits, 0, 0};
   const bool premultiplied =
       source.info.alpha_form == GSHSCENE_IMAGE_ALPHA_PREMULTIPLIED;
+  /* Bytes that are written as they are held. */
+  const bool copied = !*stencil && !source.info.alpha_only && !transform &&
+      !premultiplied && !floats && source.info.bits == 8;
   for (uint32_t y = window[1]; y < window[3]; y++) {
     const void * row = gshscene_image_row(image, y);
+    if (copied) {
+      const unsigned char * from =
+          (const unsigned char *)row + (size_t)window[0] * source.channels;
+      unsigned char * to = color.at;
+      unsigned char * alpha_to = through.at;
+      for (uint32_t x = 0; x < shape.width; x++, from += source.channels) {
+        for (uint32_t c = 0; !original && c < shape.colors; c++) {
+          *to++ = from[c];
+        }
+        if (*masked) {
+          *alpha_to++ = from[3];
+        }
+      }
+      color.at += original ? 0 : row_bytes;
+      through.at = alpha_to;
+      continue;
+    }
     for (uint32_t x = window[0]; x < window[2]; x++) {
       if (*stencil) {
         /* A stencil marks the page where its bit is 0. */
@@ -328,8 +506,8 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
 
   GSHSCENE_Result result = GSHSCENE_OK;
   GPDF_Ref mask_ref = {0};
-  /* A mask that hides nothing is none: PDF/A-1 is then not given one. */
-  if (*masked && gpdfw_part_one(document->conformance)) {
+  /* A mask that hides nothing is none. */
+  if (*masked) {
     size_t opaque = 0;
     while (opaque < mask_row * shape.height && mask[opaque] == 255) {
       opaque++;
@@ -366,16 +544,10 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   if (*stencil) {
     shape.colors = 0;
   }
-  /* The JPEG the samples came from, where all of the image is wanted. */
-  const gpdfscene_Original * jpeg =
-      source.info.alpha_only || window[0] || window[1] ||
-          window[2] != source.info.width || window[3] != source.info.height
-      ? NULL
-      : gpdfscene_originals_find(document->originals, image);
-  if (result == GSHSCENE_OK && jpeg) {
-    shape.jpeg = jpeg;
-    shape.colors = jpeg->components;
-    result = add_image(document, &shape, jpeg->data, jpeg->length, out);
+  if (result == GSHSCENE_OK && original) {
+    shape.original = original;
+    result = add_image(
+        document, &shape, original->data, original->length, out);
   }
   else if (result == GSHSCENE_OK) {
     result =

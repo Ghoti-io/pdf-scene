@@ -23,10 +23,13 @@
  * gives the same ::GPDFSCENE_Originals to gpdfscene_render_page() and to a
  * writer has each such JPEG written as it was read.
  *
- * One is kept for an image whose samples are exactly the JPEG's: gray or RGB of
- * eight bits in the device's own color space, with no `Decode` that changes
- * them and no `Matte`.  A soft or stencil mask does not prevent it.  Every
- * other image is written from its samples, as it is without this.
+ * One is kept for a JPEG or JPEG 2000 image whose own colors are in a space a
+ * writer can name again: gray, RGB or CMYK of the device, `ICCBased`,
+ * `CalGray` or `CalRGB`.  A soft or stencil mask does not prevent it; a
+ * `Matte` does, as does a mask of another size, an indexed or tint space, and
+ * `SMaskInData`.  Every other image is written from its samples, as it is
+ * without this.  A writer asked for a conformance level uses only a gray or
+ * RGB JPEG of the device.
  *
  * An object is not thread safe.  It holds a reference to each image it has
  * bytes for, and a copy of the bytes, until it is destroyed.
