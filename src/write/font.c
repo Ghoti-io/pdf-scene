@@ -31,6 +31,7 @@
 #include "internal.h"
 
 #include <ghoti.io/font/blob.h>
+#include <ghoti.io/font/charstring.h>
 #include <ghoti.io/font/cmap.h>
 #include <ghoti.io/font/face.h>
 #include <ghoti.io/font/glyph.h>
@@ -60,6 +61,7 @@ struct Gpdfw_Font {
   GFNT_Blob * blob;
   GFNT_Face * face; /* NULL: this program cannot be embedded. */
   bool truetype;    /* `glyf`, else `CFF `. */
+  bool bare;        /* A `CFF ` program by itself, with no sfnt around it. */
   uint16_t units;
   uint32_t glyph_count;
   uint32_t * cids; /* A CID-keyed CFF's CID of each glyph; else NULL. */
@@ -360,18 +362,24 @@ static GSHSCENE_Result examine(Gpdfw_Document * document, Gpdfw_Font * font) {
   }
   font->glyph_count = glyphs > 0x10000 ? 0x10000u : (uint32_t)glyphs;
 
-  /* A subset of nothing but `.notdef` says whether this can be subset. */
-  GFNT_SubsetOptions options;
-  GFNT_Blob * trial = NULL;
-  gfnt_subset_options_init(&options);
-  options.retain_gids = true;
-  options.no_gsub_closure = true;
-  options.drop_layout = true;
-  result = font_result(
-      gfnt_subset(font->face, &options, NULL, a, &trial, &error));
-  gfnt_blob_destroy(trial);
-  if (result != GSHSCENE_OK) {
-    return result;
+  /* A bare CFF has no tables to cut a subset from, and goes in whole: one met
+   * in a PDF has been cut down already. */
+  font->bare = gfnt_face_flavour(font->face) == GFNT_FLAVOUR_BARE_CFF;
+  font->whole = font->bare;
+  if (!font->bare) {
+    /* A subset of nothing but `.notdef` says whether this can be subset. */
+    GFNT_SubsetOptions options;
+    GFNT_Blob * trial = NULL;
+    gfnt_subset_options_init(&options);
+    options.retain_gids = true;
+    options.no_gsub_closure = true;
+    options.drop_layout = true;
+    result = font_result(
+        gfnt_subset(font->face, &options, NULL, a, &trial, &error));
+    gfnt_blob_destroy(trial);
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
   }
 
   bool keyed = false;
@@ -680,6 +688,24 @@ static void subset_name(
   name[at] = 0;
 }
 
+/* A glyph's advance in the program's units, 0 where it states none. */
+static double own_advance(const Gpdfw_Font * font, uint32_t glyph) {
+  int32_t advance = 0;
+  GFNT_CharstringMetrics metrics;
+  GFNT_Error error;
+  if (gfnt_face_glyph_advance(font->face, glyph, NULL, &advance, &error) ==
+      GFNT_OK) {
+    return advance;
+  }
+  /* A bare CFF states advances in its charstrings. */
+  memset(&metrics, 0, sizeof metrics);
+  if (gfnt_face_glyph_charstring_metrics(
+          font->face, glyph, &metrics, &error) != GFNT_OK) {
+    return 0;
+  }
+  return metrics.width / 65536.0;
+}
+
 /* `W`: each used glyph's code and advance, in the codes' order. */
 static GSHSCENE_Result widths(Gpdfw_Document * document,
     const Gpdfw_Font * font, const uint32_t * glyph_of_code, uint32_t codes,
@@ -694,15 +720,10 @@ static GSHSCENE_Result widths(Gpdfw_Document * document,
   size_t n = 0;
   for (uint32_t code = 0; result == GSHSCENE_OK && code < codes; code++) {
     const uint32_t glyph = glyph_of_code[code];
-    int32_t advance = 0;
-    GFNT_Error error;
     if (glyph == UINT32_MAX) {
       continue;
     }
-    if (gfnt_face_glyph_advance(font->face, glyph, NULL, &advance, &error) !=
-        GFNT_OK) {
-      advance = 0;
-    }
+    const double advance = own_advance(font, glyph);
     const GPDF_Object * width = NULL;
     result = integer(document, code, &items[n]);
     if (result == GSHSCENE_OK) {
@@ -878,8 +899,9 @@ static GSHSCENE_Result program(Gpdfw_Document * document,
   options.retain_gids = true;
   options.no_gsub_closure = true;
   options.drop_layout = true;
-  GSHSCENE_Result result = font_result(gfnt_subset(
-      font->face, &options, NULL, document->allocator, &subset, &error));
+  GSHSCENE_Result result = font->bare ? GSHSCENE_ERR_REFUSED
+      : font_result(gfnt_subset(font->face, &options, NULL,
+            document->allocator, &subset, &error));
   const uint8_t * bytes = gfnt_blob_data(font->blob);
   size_t length = gfnt_blob_size(font->blob);
   /* A damaged program may refuse for some glyph that is wanted.  The whole of
@@ -895,7 +917,7 @@ static GSHSCENE_Result program(Gpdfw_Document * document,
   }
   const GPDF_Object * value = NULL;
   const char * key = font->truetype ? "Length1" : "Subtype";
-  const char * kind = "OpenType";
+  const char * kind = font->bare ? "CIDFontType0C" : "OpenType";
   result = gpdfw_part_one(document->conformance)
       ? cid_set(document, font, bytes, length)
       : GSHSCENE_OK;

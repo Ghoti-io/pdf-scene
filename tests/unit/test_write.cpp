@@ -3670,21 +3670,33 @@ TEST(Write, PdfaWithPdfUaPassesPdfa) {
   }
 }
 
-/* A CFF program of four glyphs that draw nothing, in the tables of the test
- * TrueType in place of its outlines. */
-string cff_flavored() {
+/* A bare CFF program of four glyphs, each `glyph`'s charstring, 500 wide. */
+string bare_cff(const string & glyph) {
   const auto offset = [](uint32_t v) {
     return string{29, char(v >> 24), char(v >> 16), char(v >> 8), char(v)};
   };
+  string strings{0, 4, 1, 1};
+  for (int i = 1; i <= 4; i++) {
+    strings.push_back(static_cast<char>(1 + i * glyph.size()));
+  }
+  for (int i = 0; i < 4; i++) {
+    strings += glyph;
+  }
   string cff{1, 0, 4, 1};
   cff += string{0, 1, 1, 1, 2, 'A'};
-  const string top = offset(36) + char(17) + offset(4) + offset(48) + char(18);
+  const string top = offset(36) + char(17) + offset(4) +
+      offset(36 + strings.size()) + char(18);
   cff += string{0, 1, 1, 1, char(1 + top.size())} + top;
   cff += string{0, 0, 0, 0};
-  cff += string{0, 4, 1, 1, 2, 3, 4, 5, 14, 14, 14, 14};
-  /* The private dictionary: every glyph as wide as `hmtx` says, 500. */
-  cff += string{28, 1, char(244), 20};
+  cff += strings;
+  /* The private dictionary: the width of a glyph that states none, 500. */
+  return cff + string{28, 1, char(244), 20};
+}
 
+/* That program, its glyphs drawing nothing, in the tables of the test TrueType
+ * in place of its outlines. */
+string cff_flavored() {
+  const string cff = bare_cff("\x0e");
   const string whole = fonts::truetype({{3, 1, {{'A', 1}, {'B', 2}}}});
   const auto at = [&](size_t i, int bytes) {
     size_t v = 0;
@@ -3736,6 +3748,30 @@ TEST(Write, PartOneEmbedsCffBare) {
   EXPECT_FALSE(has(one, "/Subtype /OpenType"));
   EXPECT_TRUE(has(one, "/CIDSet "));
   EXPECT_EQ(part_one_broken(one, GPDF_CHECK_PDFA_1B), std::set<string>());
+}
+
+TEST(Write, ABareCffIsEmbeddedWholeAsText) {
+  /* A box: 100 100 rmoveto, 300 across, 300 up, 300 back, endchar. */
+  Font font;
+  font.bytes = bare_cff(fonts::number(100) + fonts::number(100) + "\x15" +
+      fonts::number(300) + "\x06" + fonts::number(300) + "\x07" +
+      fonts::number(-300) + "\x06\x0e");
+  font.load();
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1});
+  const string pdf = check("bare cff", s, true);
+  EXPECT_TRUE(has(pdf, "/CIDFontType0C"));
+  EXPECT_TRUE(has(pdf, "/FontFile3"));
+  EXPECT_TRUE(has(pdf, "<0001> Tj"));
+  EXPECT_TRUE(has(pdf, "[500]"));
+  EXPECT_FALSE(has(pdf, "\nf\n"));
+  EXPECT_EQ(said(pdf), U"AB");
+  for (const auto level : {std::pair(GPDFSCENE_CONFORMANCE_PDFA_1B,
+                               GPDF_CHECK_PDFA_1B),
+           std::pair(GPDFSCENE_CONFORMANCE_PDFA_2B, GPDF_CHECK_PDFA_2B)}) {
+    EXPECT_EQ(part_one_broken(write_as(s.list, level.first), level.second),
+        std::set<string>());
+  }
 }
 
 /* ---- PDF/UA ------------------------------------------------------------ */

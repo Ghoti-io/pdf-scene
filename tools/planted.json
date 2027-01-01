@@ -3534,5 +3534,7 @@
   {"id": "write-flatten-opaque-masked", "file": "write/image.c", "find": "*masked = opaque < mask_row * shape.height;", "replace": "*masked = true;", "tests": ["testWrite"]},
   {"id": "write-flatten-over-black", "file": "write/fallback.c", "find": "+ 255u * (255u - alpha)", "replace": "+ 0u * (255u - alpha)", "tests": ["testWrite"]},
   {"id": "write-flatten-alpha-unseen", "file": "write/pdfa.c", "find": "        number != 1.0) {", "replace": "        number < 0) {", "tests": ["testWrite"]},
-  {"id": "extract-reads-images", "file": "render/render.c", "find": "in->unpainted = text || seen;", "replace": "in->unpainted = false;", "tests": ["testRender"]}
+  {"id": "extract-reads-images", "file": "render/render.c", "find": "in->unpainted = text || seen;", "replace": "in->unpainted = false;", "tests": ["testRender"]},
+  {"id": "write-bare-cff-unseen", "file": "write/font.c", "find": "font->bare = gfnt_face_flavour(font->face) == GFNT_FLAVOUR_BARE_CFF;", "replace": "font->bare = false;", "tests": ["testWrite"]},
+  {"id": "write-bare-cff-widthless", "file": "write/font.c", "find": "return metrics.width / 65536.0;", "replace": "return 0;", "tests": ["testWrite"]}
 ]
