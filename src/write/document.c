@@ -596,7 +596,8 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   const uint32_t conformance = writer->document.conformance;
   const bool accessible = writer->document.accessible;
   const bool tagged = conformance == GPDFSCENE_CONFORMANCE_PDFA_2A ||
-      conformance == GPDFSCENE_CONFORMANCE_PDFA_3A;
+      conformance == GPDFSCENE_CONFORMANCE_PDFA_3A ||
+      conformance == GPDFSCENE_CONFORMANCE_PDFA_1A;
   const bool text = tagged || conformance == GPDFSCENE_CONFORMANCE_PDFA_2U ||
       conformance == GPDFSCENE_CONFORMANCE_PDFA_3U;
   const bool encrypting =
@@ -604,6 +605,10 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   const char * why = NULL;
   if (conformance && encrypting) {
     why = "PDF/A: the document is encrypted";
+  }
+  else if (gpdfw_part_one(conformance) && options &&
+      options->structure == GPDF_STRUCTURE_STREAMS) {
+    why = "PDF/A-1: object streams are not allowed";
   }
   else if (accessible && encrypting &&
       !(options->encrypt &&
@@ -652,8 +657,14 @@ GPDFSCENE_Result gpdfscene_writer_save(GPDFSCENE_Writer * writer,
   if (fonts == GSHSCENE_OK && accessible) {
     fonts = gpdfw_ua_finish(&writer->document);
   }
+  if (fonts == GSHSCENE_OK && conformance) {
+    fonts = gpdfw_pdfa_hold(&writer->document, &why);
+  }
   if (fonts != GSHSCENE_OK) {
     return scene_result(fonts);
+  }
+  if ((writer->document.refusal = why)) {
+    return GPDFSCENE_ERR_UNSUPPORTED;
   }
   GPDF_Result result = gpdf_doc_save(
       writer->document.doc, options ? options : &defaults, write, context);

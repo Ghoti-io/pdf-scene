@@ -42,7 +42,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { TYPE0, DESCENDANT, DESCRIPTOR, PROGRAM, TOUNICODE, PARTS };
+enum { TYPE0, DESCENDANT, DESCRIPTOR, PROGRAM, TOUNICODE, CIDSET, PARTS };
 
 /* The characters a glyph stands for, in the pool; `count` 0 for unknown. */
 typedef struct {
@@ -803,19 +803,68 @@ static GSHSCENE_Result descriptor(Gpdfw_Document * document,
     result = integer(document, 80, &values[8]);
   }
   /* The program's key follows its kind. */
-  const char * all[10];
-  const GPDF_Object * with[10];
+  const char * all[11];
+  const GPDF_Object * with[11];
   memcpy(all, keys, sizeof keys);
   memcpy(with, values, sizeof values);
   all[9] = font->truetype ? "FontFile2" : "FontFile3";
   if (result == GSHSCENE_OK) {
     result = reference(document, font->refs[PROGRAM], &with[9]);
   }
+  size_t entries = 10;
+  if (result == GSHSCENE_OK && gpdfw_part_one(document->conformance)) {
+    all[10] = "CIDSet";
+    result = reference(document, font->refs[CIDSET], &with[10]);
+    entries = 11;
+  }
   if (result == GSHSCENE_OK) {
-    result =
-        set_dictionary(document, font->refs[DESCRIPTOR], all, with, 10);
+    result = set_dictionary(
+        document, font->refs[DESCRIPTOR], all, with, entries);
   }
   return result;
+}
+
+static uint32_t be32(const uint8_t * p) {
+  return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 |
+      p[3];
+}
+
+/* The table `tag` of an sfnt, or NULL. */
+static const uint8_t * sfnt_table(
+    const uint8_t * bytes, size_t length, const char * tag, size_t * size) {
+  const size_t count =
+      length < 12 ? 0 : (size_t)bytes[4] << 8 | bytes[5];
+  for (size_t i = 0; i < count && 12 + 16 * (i + 1) <= length; i++) {
+    const uint8_t * record = bytes + 12 + 16 * i;
+    const size_t offset = be32(record + 8);
+    *size = be32(record + 12);
+    if (!memcmp(record, tag, 4) && offset <= length &&
+        *size <= length - offset) {
+      return bytes + offset;
+    }
+  }
+  return NULL;
+}
+
+/* PDF/A-1 asks a subset for the set of its CIDs: that of every glyph the
+ * program has, an empty one too. */
+static GSHSCENE_Result cid_set(Gpdfw_Document * document,
+    const Gpdfw_Font * font, const uint8_t * bytes, size_t length) {
+  size_t size = 0;
+  const uint8_t * maxp = sfnt_table(bytes, length, "maxp", &size);
+  uint32_t glyphs = maxp && size >= 6 ? (uint32_t)maxp[4] << 8 | maxp[5]
+                                      : font->glyph_count;
+  /* A damaged program's own count may pass what the face said. */
+  glyphs = glyphs < font->glyph_count ? glyphs : font->glyph_count;
+  uint8_t set[8192] = {0};
+  uint32_t end = 0;
+  for (uint32_t glyph = 0; glyph < glyphs; glyph++) {
+    const uint32_t cid = gpdfw_font_code(font, glyph);
+    set[cid / 8] |= (uint8_t)(0x80 >> cid % 8);
+    end = cid >= end ? cid + 1 : end;
+  }
+  return set_stream(
+      document, font->refs[CIDSET], NULL, NULL, 0, set, (end + 7) / 8);
 }
 
 static GSHSCENE_Result program(Gpdfw_Document * document,
@@ -846,9 +895,24 @@ static GSHSCENE_Result program(Gpdfw_Document * document,
   }
   const GPDF_Object * value = NULL;
   const char * key = font->truetype ? "Length1" : "Subtype";
-  result = font->truetype
-      ? integer(document, (int64_t)length, &value)
-      : gpdfw_name(document, "OpenType", &value);
+  const char * kind = "OpenType";
+  result = gpdfw_part_one(document->conformance)
+      ? cid_set(document, font, bytes, length)
+      : GSHSCENE_OK;
+  /* PDF 1.4, part 1's, has CFF bare and not in an OpenType wrapper. */
+  if (!font->truetype && gpdfw_part_one(document->conformance)) {
+    size_t size = 0;
+    const uint8_t * table = sfnt_table(bytes, length, "CFF ", &size);
+    if (table) {
+      bytes = table;
+      length = size;
+      kind = "CIDFontType0C";
+    }
+  }
+  if (result == GSHSCENE_OK) {
+    result = font->truetype ? integer(document, (int64_t)length, &value)
+                            : gpdfw_name(document, kind, &value);
+  }
   if (result == GSHSCENE_OK) {
     result = set_stream(document, font->refs[PROGRAM], &key, &value, 1,
         bytes, length);

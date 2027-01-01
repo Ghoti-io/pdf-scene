@@ -258,20 +258,32 @@ opening the file may be sent to one.
 
 ### PDF/A
 
-`GPDFSCENE_Write_Options.conformance` makes the writer's file a PDF/A-2 (A, B
-or U), PDF/A-3 (A, B or U) or PDF/A-4 one. It adds what the standard asks of
+`GPDFSCENE_Write_Options.conformance` makes the writer's file a PDF/A-1 (A or
+B), PDF/A-2 (A, B or U), PDF/A-3 (A, B or U) or PDF/A-4 one. It adds what the standard asks of
 the document as a whole, an sRGB output intent and the identification in the
 XMP, and keeps to what it forbids: no encryption, no image smoothing, and no
 text that names a font's `.notdef` (such a run is filled as outlines, with its
 text invisible over it). Under levels U and A a save with a glyph that maps to
 no text is refused; under level A also one with no structure and language, or
 with private use characters, for which the writer has no replacement text to
-give. Part 4 is written as PDF 2.0 without an information dictionary. PDF/A-1
-is not written: it has no transparency and no object streams. What the writer
-draws is otherwise within the standard already: every font it names is
-embedded, and its annotations are links flagged to be printed. veraPDF accepts,
-at every level, what this writes of the pages of the pdf.js test files. A sink
-takes no conformance: it writes one page stream into another's document.
+give. Part 4 is written as PDF 2.0 without an information dictionary.
+
+Part 1 is written as PDF 1.4: a cross-reference table, a version 2 output
+profile, a set of CIDs for each embedded font, and CFF programs bare rather
+than in an OpenType wrapper. It has no transparency, and the writer flattens
+none: a save of pages that need it is refused. Two things are rewritten
+instead of refused, since they draw the same: an image mask that only shows or
+hides becomes a stencil mask, and the transparency group of a page or form that
+holds nothing transparent is taken off. The finished document is then walked
+for what else PDF 1.4 does not allow (8 bits a sample, and the limits of its
+Annex C) rather than each being checked where it is made, so that a new way of
+making objects is held to them too. The depth of saved states is held for
+parts 2 and 3 as well.
+
+What the writer draws is otherwise within the standard already: every font it
+names is embedded, and its annotations are links flagged to be printed. veraPDF
+accepts what this writes of the pages of the pdf.js test files. A sink takes no
+conformance: it writes one page stream into another's document.
 
 `gpdfscene_check()` checks a document against any level `gpdf_check()` knows,
 PDF/A-1 to PDF/A-4, PDF/UA-1 and PDF/UA-2: its rules, and those that need the text of

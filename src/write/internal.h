@@ -92,6 +92,11 @@ typedef struct Gpdfw_Structure Gpdfw_Structure;
 /* The most structure elements a document is given. */
 #define GPDFW_MOST_ELEMENTS (UINT32_C(1) << 20)
 
+static inline bool gpdfw_part_one(uint32_t conformance) {
+  return conformance == GPDFSCENE_CONFORMANCE_PDFA_1A ||
+      conformance == GPDFSCENE_CONFORMANCE_PDFA_1B;
+}
+
 /** The growing document and what its pages share. */
 typedef struct {
   const GPDF_Allocator * allocator;
@@ -238,6 +243,10 @@ bool gpdfw_fonts_private(const Gpdfw_Document * document);
 bool gpdfw_structure_has_language(const Gpdfw_Document * document);
 /* The identification and the output intent of PDF/A. */
 GSHSCENE_Result gpdfw_pdfa_finish(Gpdfw_Document * document);
+/* What of the finished document its PDF/A part does not allow, or NULL; for
+ * part 1 the transparency groups that change nothing are taken off. */
+GSHSCENE_Result gpdfw_pdfa_hold(
+    Gpdfw_Document * document, const char ** why);
 /* Catalog version 2.0 and no information dictionary. */
 GSHSCENE_Result gpdfw_pdf_2(Gpdfw_Document * document);
 /* Whether the structure is one PDF/UA-1, or with `ua2` PDF/UA-2, allows. */

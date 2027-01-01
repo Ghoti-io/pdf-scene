@@ -90,6 +90,7 @@ typedef struct {
   uint32_t colors; /* 3, 1, or 0 for a stencil. */
   bool interpolate;
   const GPDF_Ref * mask;
+  bool hard; /* The mask is a stencil, not a soft one. */
 } Shape;
 
 static GSHSCENE_Result add_image(Gpdfw_Document * document,
@@ -127,6 +128,9 @@ static GSHSCENE_Result add_image(Gpdfw_Document * document,
     }
     count = 7;
     if (result == GSHSCENE_OK && shape->mask) {
+      if (shape->hard) {
+        keys[7] = "Mask";
+      }
       result = gpdfw_result(gpdf_object_new_reference(
           document->arena, *shape->mask, &values[7]));
       count = 8;
@@ -151,6 +155,15 @@ static GSHSCENE_Result add_image(Gpdfw_Document * document,
     result = gpdfw_result(gpdf_doc_add(document->doc, stream, out));
   }
   return result;
+}
+
+static bool all_or_nothing(const unsigned char * bytes, size_t length) {
+  for (size_t i = 0; i < length; i++) {
+    if (bytes[i] != 0 && bytes[i] != 255) {
+      return false;
+    }
+  }
+  return true;
 }
 
 static bool two_valued(const Source * source, const uint32_t window[4]) {
@@ -300,8 +313,28 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   if (*masked) {
     Shape soft = shape;
     soft.colors = 1;
-    result = add_image(
-        document, &soft, mask, mask_row * shape.height, &mask_ref);
+    size_t length = mask_row * shape.height;
+    /* PDF/A-1 has no soft masks: one of 8 bits that only shows or hides is
+     * written as a stencil, which shows where its bit is 0. */
+    if (gpdfw_part_one(document->conformance) && bits == 8 &&
+        all_or_nothing(mask, length)) {
+      const size_t narrow = ((size_t)shape.width + 7) / 8;
+      for (uint32_t y = 0; y < shape.height; y++) {
+        for (size_t x = 0; x < narrow; x++) {
+          uint8_t byte = 0;
+          for (size_t i = 0; i < 8; i++) {
+            const size_t column = 8 * x + i;
+            byte = (uint8_t)(byte << 1 |
+                (column < shape.width && !mask[y * mask_row + column]));
+          }
+          mask[y * narrow + x] = byte;
+        }
+      }
+      length = narrow * shape.height;
+      soft.colors = 0;
+      shape.hard = true;
+    }
+    result = add_image(document, &soft, mask, length, &mask_ref);
     shape.mask = &mask_ref;
   }
   if (*stencil) {

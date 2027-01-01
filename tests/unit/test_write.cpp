@@ -57,9 +57,11 @@
 
 #include "test_fonts.h"
 #include <ghoti.io/pdf/metadata.h>
+#include <ghoti.io/pdf/check.h>
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -3468,6 +3470,274 @@ TEST(Write, LevelURefusesAGlyphThatMapsToNothing) {
         s.list, GPDFSCENE_CONFORMANCE_PDFA_2U, GPDFSCENE_ERR_UNSUPPORTED);
   }
 }
+/* ---- PDF/A-1 ----------------------------------------------------------- */
+
+/* The rules of `level` that either checker finds broken. */
+std::set<string> part_one_broken(const string & bytes, GPDF_CheckLevel level) {
+  GPDF_Source * source = nullptr;
+  GPDF_Doc * doc = nullptr;
+  std::set<string> out;
+  EXPECT_EQ(gpdf_source_create_memory(
+                nullptr, bytes.data(), bytes.size(), &source),
+      GPDF_OK);
+  EXPECT_EQ(gpdf_doc_load(nullptr, source, nullptr, &doc), GPDF_OK);
+  for (int fonts = 0; fonts < 2; fonts++) {
+    GPDF_CheckReport * report = nullptr;
+    if (fonts) {
+      EXPECT_EQ(
+          gpdfscene_check(doc, level, nullptr, &report), GPDFSCENE_OK);
+    }
+    else {
+      EXPECT_EQ(gpdf_check(doc, level, &report), GPDF_OK);
+    }
+    for (size_t i = 0; i < gpdf_check_finding_count(report); i++) {
+      GPDF_CheckFinding f = {};
+      EXPECT_EQ(gpdf_check_finding(report, i, &f), GPDF_OK);
+      out.insert(string(f.rule->clause) + "-" + std::to_string(f.rule->test));
+    }
+    gpdf_check_report_destroy(report);
+  }
+  gpdf_doc_free(doc);
+  gpdf_source_destroy(source);
+  return out;
+}
+
+/* What the writer says in refusing a list at a level; empty if it wrote. */
+string refused_at(const GSHSCENE_List * list, uint32_t level,
+    string * out = nullptr,
+    GPDF_Structure structure = GPDF_STRUCTURE_AUTO) {
+  GPDFSCENE_Write_Options options = {};
+  options.conformance = level;
+  GPDFSCENE_Writer * writer = nullptr;
+  EXPECT_EQ(
+      gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+  EXPECT_EQ(gpdfscene_writer_add_page(
+                writer, list, WIDTH, HEIGHT, 0, nullptr),
+      GPDFSCENE_OK);
+  GPDF_SaveOptions save = {};
+  save.structure = structure;
+  string bytes;
+  const GPDFSCENE_Result result =
+      gpdfscene_writer_save(writer, &save, collect, &bytes);
+  const char * why = gpdfscene_writer_refusal(writer);
+  EXPECT_EQ(result == GPDFSCENE_OK, why == nullptr);
+  const string said = why ? why : "";
+  if (out) {
+    *out = bytes;
+  }
+  gpdfscene_writer_destroy(writer);
+  return said;
+}
+
+TEST(Write, PartOneIsPdf14AndBothCheckersAcceptIt) {
+  Font font;
+  Scene s;
+  const GSHSCENE_Resource * cut = image_of(s, 9, 2, GIMG_PIXEL_RGBA8, 4, 8,
+      [](uint32_t x, uint32_t y, uint32_t c) {
+        return c == 3 ? (x == 8 || y) * 255u : x * 20;
+      });
+  s.fill(s.box(2, 2, 18, 4), pictured(s, cut, 2, 2, 2));
+  s.fill(s.box(2, 20, 10, 10), rgba(1, 0, 0));
+  s.group(1);
+  s.fill(s.box(20, 20, 10, 10), rgba(0, 1, 0));
+  s.ungroup();
+  font.show(s, {1, 2}, 10, "AB", {0, 1});
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+
+  string out;
+  ASSERT_EQ(refused_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_1B, &out), "");
+  EXPECT_EQ(out.substr(0, 8), "%PDF-1.4");
+  EXPECT_FALSE(has(out, "/ObjStm"));
+  EXPECT_FALSE(has(out, "/XRef"));
+  EXPECT_FALSE(has(out, "/Group"));
+  EXPECT_FALSE(has(out, "/SMask /"));
+  EXPECT_EQ(occurrences(out, "/Mask "), 1u);
+  EXPECT_TRUE(has(out, "/ImageMask true"));
+  EXPECT_TRUE(has(out, "/CIDSet "));
+  EXPECT_EQ(part_one_broken(out, GPDF_CHECK_PDFA_1B), std::set<string>());
+
+  /* The same page under part 2 has a soft mask and no set of CIDs. */
+  ASSERT_EQ(refused_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_2B, &out), "");
+  EXPECT_TRUE(has(out, "/SMask "));
+  EXPECT_FALSE(has(out, "/CIDSet "));
+
+  EXPECT_EQ(save_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_1A, false, &out),
+      GPDFSCENE_ERR_UNSUPPORTED);
+  ASSERT_EQ(save_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_1A, true, &out),
+      GPDFSCENE_OK);
+  EXPECT_TRUE(has(out, ">A</pdfaid:conformance>"));
+  EXPECT_EQ(part_one_broken(out, GPDF_CHECK_PDFA_1A), std::set<string>());
+}
+
+TEST(Write, PartOneHasNoTransparency) {
+  const std::vector<std::function<void(Scene &)>> pages = {
+      [](Scene & s) { s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0, 0.5)); },
+      [](Scene & s) {
+        s.group(0.5);
+        s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+        s.ungroup();
+      },
+      [](Scene & s) {
+        s.group(1, GSHSCENE_COMPOSITE_MULTIPLY);
+        s.fill(s.box(1, 1, 5, 5), rgba(0, 0, 0));
+        s.ungroup();
+      },
+      [](Scene & s) {
+        const GSHSCENE_Resource * half = image_of(s, 2, 1, GIMG_PIXEL_RGBA8,
+            4, 8, [](uint32_t, uint32_t, uint32_t) { return 128u; });
+        s.fill(s.box(1, 1, 8, 4), pictured(s, half, 1, 1, 4));
+      }};
+  for (const auto & build : pages) {
+    Scene s;
+    build(s);
+    ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    EXPECT_EQ(refused_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_1B),
+        "PDF/A-1: the pages use transparency");
+    EXPECT_EQ(refused_at(s.list, GPDFSCENE_CONFORMANCE_PDFA_2B), "");
+  }
+}
+
+TEST(Write, PartOneKeepsTheLimitsOfPdf14) {
+  Scene deep;
+  for (int i = 0; i < 30; i++) {
+    deep.clip(deep.box(1, 1, 50 - i, 50 - i));
+  }
+  deep.fill(deep.box(1, 1, 5, 5), rgba(0, 0, 0));
+  for (int i = 0; i < 30; i++) {
+    deep.unclip();
+  }
+  ASSERT_EQ(gshscene_list_close(deep.list), GSHSCENE_OK);
+  for (uint32_t level : {GPDFSCENE_CONFORMANCE_PDFA_1B,
+           GPDFSCENE_CONFORMANCE_PDFA_2B}) {
+    EXPECT_EQ(refused_at(deep.list, level),
+        "PDF/A: the graphics state is saved more than 28 deep");
+  }
+  EXPECT_EQ(refused_at(deep.list, GPDFSCENE_CONFORMANCE_PDFA_4), "");
+
+  Scene far;
+  far.fill(far.box(1, 1, 40000, 5), rgba(0, 0, 0));
+  ASSERT_EQ(gshscene_list_close(far.list), GSHSCENE_OK);
+  EXPECT_EQ(refused_at(far.list, GPDFSCENE_CONFORMANCE_PDFA_1B),
+      "PDF/A-1: a number beyond 32767");
+  EXPECT_EQ(refused_at(far.list, GPDFSCENE_CONFORMANCE_PDFA_2B), "");
+
+  Scene fine;
+  const GSHSCENE_Resource * gray = image_of(fine, 2, 1, GIMG_PIXEL_GRAY16, 1,
+      16, [](uint32_t x, uint32_t, uint32_t) { return x * 1000; });
+  fine.fill(fine.box(1, 1, 8, 4), pictured(fine, gray, 1, 1, 4));
+  ASSERT_EQ(gshscene_list_close(fine.list), GSHSCENE_OK);
+  EXPECT_EQ(refused_at(fine.list, GPDFSCENE_CONFORMANCE_PDFA_1B),
+      "PDF/A-1: an image of more than 8 bits a sample");
+  EXPECT_EQ(refused_at(fine.list, GPDFSCENE_CONFORMANCE_PDFA_1B, nullptr,
+                GPDF_STRUCTURE_STREAMS),
+      "PDF/A-1: object streams are not allowed");
+}
+
+TEST(Write, PdfaWithPdfUaPassesPdfa) {
+  Font font;
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1});
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  const std::pair<uint32_t, GPDF_CheckLevel> levels[] = {
+      {GPDFSCENE_CONFORMANCE_PDFA_1A, GPDF_CHECK_PDFA_1A},
+      {GPDFSCENE_CONFORMANCE_PDFA_2A, GPDF_CHECK_PDFA_2A}};
+  for (const auto & level : levels) {
+    GPDFSCENE_Write_Options options = {};
+    options.conformance = level.first;
+    options.accessible = true;
+    GPDFSCENE_Writer * writer = nullptr;
+    ASSERT_EQ(
+        gpdfscene_writer_create(nullptr, &options, &writer), GPDFSCENE_OK);
+    GPDFSCENE_Element element = {};
+    element.type = "P";
+    element.parent = GPDFSCENE_NO_PARENT;
+    ASSERT_EQ(gpdfscene_writer_set_structure(writer, &element, 1, "en"),
+        GPDFSCENE_OK);
+    GPDF_Metadata metadata = {};
+    metadata.values[GPDF_INFO_TITLE] = "A title";
+    ASSERT_EQ(gpdf_doc_set_metadata(gpdfscene_writer_document(writer),
+                  &metadata, 1u << GPDF_INFO_TITLE),
+        GPDF_OK);
+    ASSERT_EQ(gpdfscene_writer_add_page(
+                  writer, s.list, WIDTH, HEIGHT, 0, nullptr),
+        GPDFSCENE_OK);
+    string out;
+    ASSERT_EQ(gpdfscene_writer_save(writer, nullptr, collect, &out),
+        GPDFSCENE_OK);
+    gpdfscene_writer_destroy(writer);
+    EXPECT_EQ(part_one_broken(out, level.second), std::set<string>());
+    EXPECT_EQ(part_one_broken(out, GPDF_CHECK_PDFUA_1), std::set<string>());
+  }
+}
+
+/* A CFF program of four glyphs that draw nothing, in the tables of the test
+ * TrueType in place of its outlines. */
+string cff_flavored() {
+  const auto offset = [](uint32_t v) {
+    return string{29, char(v >> 24), char(v >> 16), char(v >> 8), char(v)};
+  };
+  string cff{1, 0, 4, 1};
+  cff += string{0, 1, 1, 1, 2, 'A'};
+  const string top = offset(36) + char(17) + offset(4) + offset(48) + char(18);
+  cff += string{0, 1, 1, 1, char(1 + top.size())} + top;
+  cff += string{0, 0, 0, 0};
+  cff += string{0, 4, 1, 1, 2, 3, 4, 5, 14, 14, 14, 14};
+  /* The private dictionary: every glyph as wide as `hmtx` says, 500. */
+  cff += string{28, 1, char(244), 20};
+
+  const string whole = fonts::truetype({{3, 1, {{'A', 1}, {'B', 2}}}});
+  const auto at = [&](size_t i, int bytes) {
+    size_t v = 0;
+    for (int k = 0; k < bytes; k++) {
+      v = v << 8 | static_cast<unsigned char>(whole[i + k]);
+    }
+    return v;
+  };
+  std::vector<std::pair<string, string>> tables = {{"CFF ", cff}};
+  for (size_t i = 0; i < at(4, 2); i++) {
+    const size_t record = 12 + 16 * i;
+    const string tag = whole.substr(record, 4);
+    if (tag != "glyf" && tag != "loca") {
+      tables.push_back(
+          {tag, whole.substr(at(record + 8, 4), at(record + 12, 4))});
+    }
+  }
+  const auto put = [](string & out, size_t v, int bytes) {
+    for (int k = bytes; k-- > 0;) {
+      out.push_back(static_cast<char>(v >> 8 * k));
+    }
+  };
+  string out = "OTTO", body;
+  put(out, tables.size(), 2);
+  put(out, 64, 2);
+  put(out, 2, 2);
+  put(out, tables.size() * 16 - 64, 2);
+  for (const auto & table : tables) {
+    out += table.first;
+    put(out, 0, 4);
+    put(out, 12 + 16 * tables.size() + body.size(), 4);
+    put(out, table.second.size(), 4);
+    body += table.second + string((4 - table.second.size() % 4) % 4, '\0');
+  }
+  return out + body;
+}
+
+TEST(Write, PartOneEmbedsCffBare) {
+  Font font;
+  font.bytes = cff_flavored();
+  font.load();
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1});
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_TRUE(has(
+      write_as(s.list, GPDFSCENE_CONFORMANCE_PDFA_2B), "/Subtype /OpenType"));
+  const string one = write_as(s.list, GPDFSCENE_CONFORMANCE_PDFA_1B);
+  EXPECT_TRUE(has(one, "/Subtype /CIDFontType0C"));
+  EXPECT_FALSE(has(one, "/Subtype /OpenType"));
+  EXPECT_TRUE(has(one, "/CIDSet "));
+  EXPECT_EQ(part_one_broken(one, GPDF_CHECK_PDFA_1B), std::set<string>());
+}
+
 /* ---- PDF/UA ------------------------------------------------------------ */
 
 constexpr size_t NONE = GPDFSCENE_NO_PARENT;

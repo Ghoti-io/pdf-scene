@@ -12,7 +12,7 @@ gradients, meshes, images, patterns and masks PDF can state into PDF; the rest
 are refused, and reported, unless the caller gives a fallback that draws them
 as pictures. Given a tree of structure elements, and a list whose items say
 which they belong to, it writes a tagged PDF. Links and an outline (bookmarks)
-can be added to what it writes, and a document can be written as PDF/A-2, 3 or
+can be added to what it writes, and a document can be written as PDF/A-1, 2, 3 or
 4, or as PDF/UA-1 or 2.
 
 It also extracts a page's text, searches it and maps it to places on the page,

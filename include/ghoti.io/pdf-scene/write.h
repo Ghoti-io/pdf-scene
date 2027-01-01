@@ -111,6 +111,19 @@ typedef bool (*GPDFSCENE_Fallback)(void * context,
  * 3 is part 2 with attachments allowed.  Part 4 is written as PDF 2.0, which
  * has no information dictionary: what gpdf_doc_set_metadata() put there is left
  * in the XMP metadata only.
+ *
+ * Part 1 (levels 1A and 1B, which ask what 2A and 2B do) is written as PDF
+ * 1.4, with a cross-reference table and no object streams.  It has no
+ * transparency, so gpdfscene_writer_save() refuses, with
+ * ::GPDFSCENE_ERR_UNSUPPORTED, pages that paint with an opacity below 1, a
+ * blend mode other than normal, a mask, a gradient or an image that is partly
+ * transparent; an image whose pixels are each wholly opaque or wholly clear is
+ * written with a stencil mask.  It refuses likewise an image of more than 8
+ * bits a sample, ::GPDF_STRUCTURE_STREAMS, and what passes the limits of
+ * PDF 1.4: a number beyond 32767, an array of more than 8191 entries, a
+ * dictionary of more than 4095, a name of more than 127 bytes or a string of
+ * more than 65535.  Parts 1 to 3 refuse content that saves the graphics state
+ * more than 28 deep.
  */
 typedef enum {
   GPDFSCENE_CONFORMANCE_NONE = 0, ///< Nothing is claimed.
@@ -121,6 +134,8 @@ typedef enum {
   GPDFSCENE_CONFORMANCE_PDFA_3B,  ///< PDF/A-3b.
   GPDFSCENE_CONFORMANCE_PDFA_3U,  ///< PDF/A-3u.
   GPDFSCENE_CONFORMANCE_PDFA_4,   ///< PDF/A-4.
+  GPDFSCENE_CONFORMANCE_PDFA_1A,  ///< PDF/A-1a.
+  GPDFSCENE_CONFORMANCE_PDFA_1B,  ///< PDF/A-1b.
   GPDFSCENE_CONFORMANCE_COUNT     ///< Number of values; not itself one.
 } GPDFSCENE_Conformance;
 

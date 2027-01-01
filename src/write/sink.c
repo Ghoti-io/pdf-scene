@@ -59,6 +59,11 @@
 /* A form's box: further than any page, and within what a rasterizer's
  * coordinates reach. */
 #define FAR 4.0e6
+/* And the edge under PDF/A-1, which holds no number beyond this.  A page is at
+ * most 14400, and a coordinate past this is refused in the content itself. */
+#define FAR_PART_ONE 32767.0
+/* A distance in points past which no page reaches. */
+#define PAST_ANY_PAGE 20000.0
 
 /* A graphics state parameter dictionary the page uses. */
 typedef struct {
@@ -364,6 +369,11 @@ static const char * blend_name(uint32_t composite) {
   }
 }
 
+/* How far a box that is meant to hold everything reaches. */
+static double edge(const Gpdfw_Run * run) {
+  return gpdfw_part_one(run->document->conformance) ? FAR_PART_ONE : FAR;
+}
+
 /* `/Gn gs`, with the state made if the page has none like it. */
 static GSHSCENE_Result use_state(
     Gpdfw_Run * run, double fill, double stroke, uint32_t composite,
@@ -533,10 +543,11 @@ static GSHSCENE_Result frame_to_form(Gpdfw_Run * run, size_t * out_index) {
   for (size_t i = 0; i < run->frame_count; i++) {
     on_page = on_page && !run->frames[i].is_form;
   }
-  double width = FAR;
-  double height = FAR;
-  double x = -FAR;
-  double y = -FAR;
+  const double far = edge(run);
+  double width = far;
+  double height = far;
+  double x = -far;
+  double y = -far;
   if (on_page && run->target_map.kind == 0) {
     x = 0;
     y = 0;
@@ -1892,7 +1903,8 @@ static GSHSCENE_Result shading_mask(
     result = gpdfw_name(document, "Form", &values[1]);
   }
   if (result == GSHSCENE_OK) {
-    result = gpdfw_box(document, -FAR, -FAR, FAR, FAR, &values[2]);
+    result = gpdfw_box(
+        document, -edge(run), -edge(run), edge(run), edge(run), &values[2]);
   }
   static const char * const group_keys[2] = {"S", "CS"};
   const GPDF_Object * group[2] = {0};
@@ -4195,9 +4207,20 @@ static GSHSCENE_Result pattern_of(Gpdfw_Run * run,
   if (!(least > 0)) {
     return GSHSCENE_ERR_REFUSED;
   }
+  double margin[2] = {1e6 / least, 1e6 / least};
+  if (gpdfw_part_one(run->document->conformance)) {
+    const double cells[2] = {pattern.w, pattern.h};
+    for (int i = 0; i < 2; i++) {
+      const double most = FAR_PART_ONE - cells[i];
+      /* Where the pattern's units are too fine for that, the save says so. */
+      if (margin[i] > most && most * least >= PAST_ANY_PAGE) {
+        margin[i] = most;
+      }
+    }
+  }
   const double step[2] = {
-      pattern.repeat_x ? pattern.x_step : pattern.w + 1e6 / least,
-      pattern.repeat_y ? pattern.y_step : pattern.h + 1e6 / least};
+      pattern.repeat_x ? pattern.x_step : pattern.w + margin[0],
+      pattern.repeat_y ? pattern.y_step : pattern.h + margin[1]};
   int scale = 0;
   for (double s = 1.0; s < scaling && scale < 32; s *= 4.0) {
     scale++;
