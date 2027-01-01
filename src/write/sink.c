@@ -53,6 +53,10 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <float.h>
+
+/* Not isfinite: MinGW's narrows a double under -Wfloat-conversion. */
+#define gpdfscene_finite(x) (gmath_fabs(x) <= DBL_MAX)
 
 #define NAME "pdf"
 
@@ -1522,7 +1526,7 @@ static bool sweep_radius(const GSHSCENE_Gradient * gradient,
   }
   /* Past the farthest corner, so that the arcs do not fall short of it. */
   *out = far > 0 ? far * 1.05 : 1;
-  return isfinite(*out);
+  return gpdfscene_finite(*out);
 }
 
 /* The most patches a sweep is written as. */
@@ -1965,7 +1969,7 @@ static bool square_on(GSHSCENE_Gradient * gradient) {
   const double cross = dx * (gradient->p1[1] - gradient->p0[1]) -
       dy * (gradient->p1[0] - gradient->p0[0]);
   const double share = cross / (dx * dx + dy * dy);
-  if (!isfinite(share)) {
+  if (!gpdfscene_finite(share)) {
     return false;
   }
   gradient->p1[0] = gradient->p0[0] - share * dy;

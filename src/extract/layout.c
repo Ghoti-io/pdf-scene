@@ -26,6 +26,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <float.h>
+
+/* Not isfinite: MinGW's narrows a double under -Wfloat-conversion. */
+#define gpdfscene_finite(x) (gmath_fabs(x) <= DBL_MAX)
 
 /* A glyph in the frame of its own baseline: `u` runs along it, `v` down. */
 typedef struct Placed {
@@ -95,7 +99,7 @@ static bool place(const GPDFSCENE_Text * text, size_t i, Placed * out) {
   double u, v;
   size_t k;
 
-  if (g->hidden || !isfinite(along)) {
+  if (g->hidden || !gpdfscene_finite(along)) {
     return false;
   }
   if (!(along > 1e-9)) {
@@ -123,7 +127,7 @@ static bool place(const GPDFSCENE_Text * text, size_t i, Placed * out) {
     out->space = out->space && is_space(text->characters[g->first + k]);
   }
   out->after_space = false;
-  return isfinite(out->u0 + out->u1 + out->v0 + out->v1) &&
+  return gpdfscene_finite(out->u0 + out->u1 + out->v0 + out->v1) &&
       out->v1 > out->v0;
 }
 
