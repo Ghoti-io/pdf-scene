@@ -377,22 +377,6 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   *stencil = source.info.alpha_only && two_valued(&source, window);
   *masked = alpha && !*stencil;
 
-  const size_t row_bytes =
-      ((size_t)shape.width * (*stencil ? 1 : shape.colors * bits) + 7) / 8;
-  const size_t mask_row = ((size_t)shape.width * bits + 7) / 8;
-  unsigned char * data =
-      allocator->malloc_fn(allocator->ctx, row_bytes * shape.height);
-  unsigned char * mask = NULL;
-  if (data && *masked) {
-    mask = allocator->malloc_fn(allocator->ctx, mask_row * shape.height);
-  }
-  if (!data || (*masked && !mask)) {
-    if (data) {
-      allocator->free_fn(allocator->ctx, data);
-    }
-    return GSHSCENE_ERR_OOM;
-  }
-
   /* The data the samples came from, where all of the image is wanted.  A
    * standard's rules for spaces and filters are met only by a gray or RGB
    * JPEG. */
@@ -406,6 +390,49 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
           (original->space != GPDFSCENE_ORIGINAL_GRAY &&
               original->space != GPDFSCENE_ORIGINAL_RGB))) {
     original = NULL;
+  }
+  const bool premultiplied =
+      source.info.alpha_form == GSHSCENE_IMAGE_ALPHA_PREMULTIPLIED;
+  /* Bytes that are written as they are held. */
+  const bool plain = !source.info.alpha_only && !elsewhere &&
+      !premultiplied && !floats && source.info.bits == 8;
+  /* A color image of grays alone is written as a gray one, and one of black
+   * and white alone with a bit a sample. */
+  uint32_t color_bits = bits;
+  if (plain && !original && shape.colors == 3) {
+    bool neutral = true, two = true;
+    for (uint32_t y = window[1]; y < window[3] && neutral; y++) {
+      const unsigned char * from =
+          (const unsigned char *)gshscene_image_row(image, y) +
+          (size_t)window[0] * source.channels;
+      for (uint32_t x = 0; x < shape.width && neutral;
+           x++, from += source.channels) {
+        neutral = from[0] == from[1] && from[0] == from[2];
+        two = two && (from[0] == 0 || from[0] == 255);
+      }
+    }
+    if (neutral) {
+      shape.colors = 1;
+      color_bits = two ? 1 : bits;
+      shape.bits = color_bits;
+    }
+  }
+
+  const size_t row_bytes =
+      ((size_t)shape.width * (*stencil ? 1 : shape.colors * color_bits) + 7) /
+      8;
+  const size_t mask_row = ((size_t)shape.width * bits + 7) / 8;
+  unsigned char * data =
+      allocator->malloc_fn(allocator->ctx, row_bytes * shape.height);
+  unsigned char * mask = NULL;
+  if (data && *masked) {
+    mask = allocator->malloc_fn(allocator->ctx, mask_row * shape.height);
+  }
+  if (!data || (*masked && !mask)) {
+    if (data) {
+      allocator->free_fn(allocator->ctx, data);
+    }
+    return GSHSCENE_ERR_OOM;
   }
 
   GCOL_Transform * transform = NULL;
@@ -425,13 +452,10 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   layout.type = GCOL_SAMPLE_FLOAT64;
   layout.channel_count = 3;
 
-  Packer color = {data, *stencil ? 1 : bits, 0, 0};
+  Packer color = {data, *stencil ? 1 : color_bits, 0, 0};
+  const uint32_t color_top = (1u << color_bits) - 1;
   Packer through = {mask, bits, 0, 0};
-  const bool premultiplied =
-      source.info.alpha_form == GSHSCENE_IMAGE_ALPHA_PREMULTIPLIED;
-  /* Bytes that are written as they are held. */
-  const bool copied = !*stencil && !source.info.alpha_only && !transform &&
-      !premultiplied && !floats && source.info.bits == 8;
+  const bool copied = plain && color_bits == 8;
   for (uint32_t y = window[1]; y < window[3]; y++) {
     const void * row = gshscene_image_row(image, y);
     if (copied) {
@@ -487,7 +511,7 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
           }
         }
         for (uint32_t c = 0; c < shape.colors; c++) {
-          pack(&color, value[c], top);
+          pack(&color, value[c], color_top);
         }
         if (*masked) {
           pack(&through, a, top);
@@ -517,6 +541,7 @@ GSHSCENE_Result gpdfw_image_add(Gpdfw_Document * document,
   if (*masked) {
     Shape soft = shape;
     soft.colors = 1;
+    soft.bits = bits;
     size_t length = mask_row * shape.height;
     /* PDF/A-1 has no soft masks: one of 8 bits that only shows or hides is
      * written as a stencil, which shows where its bit is 0. */

@@ -4436,9 +4436,61 @@ static bool fine(const Interpreter * in, const gpdfscene_Image * image) {
       down <= most * image->height * image->height;
 }
 
-/* Fill the unit square with an image: its first row is at the top. */
-static GPDFSCENE_Result draw_image(
-    Interpreter * in, const gpdfscene_Image * image) {
+/* `image`'s colors put through `transfer`, as a new image in `*out`; NULL for
+ * one whose samples are not the bytes an image is read as. */
+static GPDFSCENE_Result transferred_image(Interpreter * in,
+    const Transfer * transfer, const gpdfscene_Image * image,
+    const GSHSCENE_Resource ** out) {
+  GSHSCENE_Image_Info info;
+  *out = NULL;
+  if (gshscene_resource_image(image->image, &info) != GSHSCENE_OK ||
+      info.layout != GSHSCENE_IMAGE_RGBA || info.bits != 8 ||
+      info.sample_type != GSHSCENE_IMAGE_UNORM ||
+      info.alpha_form != GSHSCENE_IMAGE_ALPHA_STRAIGHT) {
+    return GPDFSCENE_OK;
+  }
+  /* A channel's values are 256, so each is put through once. */
+  uint8_t table[3][256];
+  for (int i = 0; i < 256; i++) {
+    double rgb[3] = {i / 255.0, i / 255.0, i / 255.0};
+    transferred(transfer, rgb);
+    for (int c = 0; c < 3; c++) {
+      table[c][i] = (uint8_t)(rgb[c] * 255 + 0.5);
+    }
+  }
+  const GIMG_Pixel_Format rgba = GIMG_PIXEL_RGBA8;
+  GIMG_Raster * raster = NULL;
+  if (gimg_raster_create(info.width, info.height, &rgba, GIMG_RASTER_OWNED,
+          NULL, 0, &raster) != GIMG_OK) {
+    return GPDFSCENE_ERR_OOM;
+  }
+  for (uint32_t y = 0; y < info.height; y++) {
+    const uint8_t * from = gshscene_image_row(image->image, y);
+    uint8_t * to = (uint8_t *)gimg_raster_pixels(raster) +
+        gimg_raster_stride_bytes(raster) * y;
+    for (uint32_t x = 0; x < info.width; x++, from += 4, to += 4) {
+      for (int c = 0; c < 3; c++) {
+        to[c] = table[c][from[c]];
+      }
+      to[3] = from[3];
+    }
+  }
+  GSHSCENE_Image_Params params;
+  memset(&params, 0, sizeof params);
+  params.space = info.space;
+  const GSHSCENE_Result made =
+      gshscene_store_intern_image_take(in->store, raster, &params, out);
+  if (made != GSHSCENE_OK) {
+    gimg_raster_destroy(raster);
+    *out = NULL;
+  }
+  return from_scene(in, made);
+}
+
+/* Fill the unit square with `samples`, which are `image`'s or what has been
+ * made of them: the first row is at the top. */
+static GPDFSCENE_Result place_image(Interpreter * in,
+    const gpdfscene_Image * image, const GSHSCENE_Resource * samples) {
   State * state = &in->states[in->depth];
   const double linear[4] = {
       1.0 / image->width, 0, 0, -1.0 / image->height};
@@ -4459,15 +4511,11 @@ static GPDFSCENE_Result draw_image(
   if (image->profile_bad) {
     note(in, GPDFSCENE_APPROXIMATED_PROFILE);
   }
-  /* The samples themselves are not put through a transfer function. */
-  if (state->transfer && !image->stencil) {
-    note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
-  }
   if (image->damaged) {
     note(in, GPDFSCENE_SKIPPED_DAMAGE);
   }
   gshscene_image_paint_init(&placed);
-  placed.image = image->image;
+  placed.image = samples;
   placed.extend_x = placed.extend_y = GSHSCENE_IMAGE_EXTEND_PAD;
   placed.magnify = image->interpolate || fine(in, image)
       ? GSHSCENE_IMAGE_FILTER_LINEAR
@@ -4509,6 +4557,28 @@ static GPDFSCENE_Result draw_image(
   state->mask = held;
   result = pop_group(in, opened, result);
   gshscene_resource_release(paint.resource);
+  return result;
+}
+
+/* Fill the unit square with an image. */
+static GPDFSCENE_Result draw_image(
+    Interpreter * in, const gpdfscene_Image * image) {
+  const Transfer * transfer = in->states[in->depth].transfer;
+  const GSHSCENE_Resource * put = NULL;
+  /* A stencil's color is the fill's, which has been through it. */
+  if (transfer && !image->stencil) {
+    const GPDFSCENE_Result made =
+        transferred_image(in, transfer, image, &put);
+    if (made != GPDFSCENE_OK) {
+      return made;
+    }
+    if (!put) {
+      note(in, GPDFSCENE_SKIPPED_GRAPHICS_STATE);
+    }
+  }
+  const GPDFSCENE_Result result =
+      place_image(in, image, put ? put : image->image);
+  gshscene_resource_release(put);
   return result;
 }
 

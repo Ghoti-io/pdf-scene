@@ -3555,5 +3555,9 @@
   {"id": "originals-copy-unmasked", "file": "write/image.c", "find": "          *alpha_to++ = from[3];", "replace": "          *alpha_to++ = 255;", "tests": ["testRender", "testWrite"]},
   {"id": "originals-copy-one-channel", "file": "write/image.c", "find": "          *to++ = from[c];", "replace": "          *to++ = from[0];", "tests": ["testRender", "testWrite"]},
   {"id": "write-arc-unreported", "file": "write/sink.c", "find": "if (read == GSHGEOM_ERR_UNSUPPORTED ||", "replace": "if (read == GSHGEOM_ERR_OOM ||", "tests": ["testWrite"]},
-  {"id": "write-dot-after-arc", "file": "write/sink.c", "find": "expand = has_dot(run, path);", "replace": "expand = has_dot(run, path) && 0;", "tests": ["testWrite"]}
+  {"id": "write-dot-after-arc", "file": "write/sink.c", "find": "expand = has_dot(run, path);", "replace": "expand = has_dot(run, path) && 0;", "tests": ["testWrite"]},
+  {"id": "write-color-as-gray", "file": "write/image.c", "find": "neutral = from[0] == from[1] && from[0] == from[2];", "replace": "neutral = from[0] == from[1];", "tests": ["testWrite"]},
+  {"id": "write-gray-as-color", "file": "write/image.c", "find": "if (neutral) {", "replace": "if (neutral && !neutral) {", "tests": ["testWrite"]},
+  {"id": "write-two-tone-eight-bits", "file": "write/image.c", "find": "color_bits = two ? 1 : bits;", "replace": "color_bits = two ? bits : bits;", "tests": ["testWrite"]},
+  {"id": "image-transfer-ignored", "file": "render/render.c", "find": "put ? put : image->image", "replace": "image->image", "tests": ["testRender"]}
 ]

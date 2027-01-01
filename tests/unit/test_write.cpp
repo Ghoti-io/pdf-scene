@@ -2288,6 +2288,36 @@ TEST(Write, AnImageInAnotherSpaceIsWrittenInSrgb) {
   EXPECT_TRUE(has(pdf, string(red, sizeof red - 1)));
 }
 
+TEST(Write, AnImageOfGraysIsWrittenInGray) {
+  const auto written = [](std::function<uint32_t(uint32_t, uint32_t)> at) {
+    Scene s;
+    const GSHSCENE_Resource * image = image_of(s, 9, 1, rgb_format(), 3, 8,
+        [&](uint32_t x, uint32_t, uint32_t c) { return at(x, c); });
+    s.fill(s.box(2, 2, 36, 8), pictured(s, image, 2, 2, 4));
+    EXPECT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+    size_t refused = 9;
+    return write(s.list, &refused);
+  };
+  /* Black and white: a bit a sample, each row from a byte. */
+  const string two =
+      written([](uint32_t x, uint32_t) { return x % 2 ? 0u : 255u; });
+  EXPECT_TRUE(has(two, "/BitsPerComponent 1"));
+  EXPECT_TRUE(has(two, "/DeviceGray"));
+  EXPECT_TRUE(has(two, "stream\n\xaa\x80\n"));
+  const string grays = written([](uint32_t x, uint32_t) { return x * 30; });
+  EXPECT_TRUE(has(grays, "/BitsPerComponent 8"));
+  EXPECT_TRUE(has(grays, "/DeviceGray"));
+  EXPECT_TRUE(has(grays, string("\0\x1e\x3c\x5a", 4)));
+  /* One channel of one pixel apart is a color. */
+  for (uint32_t apart : {1u, 2u}) {
+    const string color = written([apart](uint32_t x, uint32_t c) {
+      return x == 8 && c == apart ? 1u : 0u;
+    });
+    EXPECT_TRUE(has(color, "/DeviceRGB")) << apart;
+    EXPECT_FALSE(has(color, "/DeviceGray")) << apart;
+  }
+}
+
 TEST(Write, AnImageContinuedPastItsEdgeIsDrawnAgain) {
   Scene s;
   /* Three by two, each texel its own color, so that a copy turned or placed

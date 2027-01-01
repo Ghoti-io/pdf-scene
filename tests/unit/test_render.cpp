@@ -2244,6 +2244,18 @@ TEST(Images, AStencilPaintsTheFillColorWhereItsSamplesAreZero) {
   }
 }
 
+TEST(Images, ATransferFunctionAppliesToAnImagesSamples) {
+  const string invert = "<</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>";
+  Loaded l(file_with("/G gs q 20 0 0 10 0 0 cm /I Do Q",
+      "/XObject <</I 5 0 R>> /ExtGState <</G <</TR2 " + invert + ">>>>",
+      {stream_of("/Type /XObject /Subtype /Image " + RGB2,
+          "ff0000 0000ff>")}));
+  l.draw();
+  EXPECT_EQ(l.at(2, 5), "00ffffff");
+  EXPECT_EQ(l.at(17, 5), "ffff00ff");
+  EXPECT_TRUE(gpdfscene_report_complete(&l.report));
+}
+
 TEST(Images, TheFillsAlphaAppliesToAnImage) {
   Loaded l(image_page(RGB2, "ff0000 0000ff>", "/A gs"));
   l.draw();
