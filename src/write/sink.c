@@ -2744,7 +2744,7 @@ static GSHSCENE_Result image_of(Gpdfw_Run * run, const GSHSCENE_Paint * paint,
   if (result != GSHSCENE_OK) {
     return result;
   }
-  double low[2], high[2];
+  double low[2] = {0}, high[2] = {0};
   const bool continues = image.extend_x != GSHSCENE_IMAGE_EXTEND_NONE ||
       image.extend_y != GSHSCENE_IMAGE_EXTEND_NONE;
   const bool measured =
