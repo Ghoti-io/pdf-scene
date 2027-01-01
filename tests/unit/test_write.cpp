@@ -2923,6 +2923,15 @@ TEST(Write, EveryAllocationFailureIsReported) {
   font.show(s, {1, 2}, 10, "AB", {0, 1}, 0.5);
   font.show(s, {2, 1}, 40, "cd", {1, 0});
   font.show(s, {3}, 70, nullptr);
+  /* A Type 1 program, with glyphs enough for a second font. */
+  Font one;
+  one.bytes = fonts::type1(300);
+  one.load();
+  std::vector<uint32_t> many;
+  for (uint32_t id = 1; id <= 260; id++) {
+    many.push_back(id);
+  }
+  one.show(s, many, 10, nullptr);
   ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
 
   struct Budget {
@@ -3772,6 +3781,64 @@ TEST(Write, ABareCffIsEmbeddedWholeAsText) {
     EXPECT_EQ(part_one_broken(write_as(s.list, level.first), level.second),
         std::set<string>());
   }
+}
+
+void both_parts_of_pdfa(const GSHSCENE_List * list) {
+  for (const auto level : {std::pair(GPDFSCENE_CONFORMANCE_PDFA_1B,
+                               GPDF_CHECK_PDFA_1B),
+           std::pair(GPDFSCENE_CONFORMANCE_PDFA_2B, GPDF_CHECK_PDFA_2B)}) {
+    EXPECT_EQ(part_one_broken(write_as(list, level.first), level.second),
+        std::set<string>());
+  }
+}
+
+TEST(Write, Type1TextIsASimpleFontOverTheWholeProgram) {
+  Font font;
+  font.bytes = fonts::type1();
+  font.load();
+  Scene s;
+  font.show(s, {1, 2}, 10, "AB", {0, 1});
+  const string pdf = check("type 1", s, true);
+  EXPECT_TRUE(has(pdf, "/Subtype /Type1"));
+  EXPECT_TRUE(has(pdf, "/FontFile "));
+  EXPECT_TRUE(has(pdf, "/Length1 "));
+  /* The text, the enciphered part and the trailer, each with its length. */
+  EXPECT_FALSE(has(pdf, "/Length2 0"));
+  EXPECT_FALSE(has(pdf, "/Length3 0"));
+  EXPECT_TRUE(has(pdf, "[0 /sq /b]"));
+  EXPECT_TRUE(has(pdf, "<00> Tj"));
+  EXPECT_TRUE(has(pdf, "<01> Tj"));
+  EXPECT_FALSE(has(pdf, "\nf\n"));
+  EXPECT_EQ(said(pdf), U"AB");
+  /* Part 1 asks a subset, which this may be taken for, to name its glyphs. */
+  EXPECT_TRUE(has(write_as(s.list, GPDFSCENE_CONFORMANCE_PDFA_1B), "/CharSet "));
+  both_parts_of_pdfa(s.list);
+}
+
+TEST(Write, Type1GlyphsPast256GoToAnotherFontOfTheSameProgram) {
+  Font font;
+  font.bytes = fonts::type1(300);
+  font.load();
+  Scene s;
+  std::vector<uint32_t> ids;
+  for (uint32_t id = 1; id <= 300; id++) {
+    ids.push_back(id);
+  }
+  /* The run's own text, one character to a glyph. */
+  const string text(ids.size(), 'x');
+  std::vector<uint32_t> clusters;
+  for (uint32_t i = 0; i < ids.size(); i++) {
+    clusters.push_back(i);
+  }
+  font.show(s, ids, 10, text.c_str(), clusters);
+  /* One met before keeps its font and code. */
+  font.show(s, {1, 300}, 20, "xx", {0, 1});
+  const string pdf = check("type 1 in two", s, true);
+  EXPECT_TRUE(has(pdf, "/F0 "));
+  EXPECT_TRUE(has(pdf, "/F1048576 "));
+  EXPECT_TRUE(has(pdf, "<FF> Tj"));
+  EXPECT_EQ(said(pdf), std::u32string(302, U'x'));
+  both_parts_of_pdfa(s.list);
 }
 
 /* ---- PDF/UA ------------------------------------------------------------ */

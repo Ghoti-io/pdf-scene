@@ -73,7 +73,22 @@ struct Gpdfw_Font {
   bool changed;
   bool whole; /* The program could not be cut down, and is embedded whole. */
   GPDF_Ref refs[PARTS];
+  /* A Type 1 program is drawn by simple fonts, whose codes are one byte: a
+   * glyph is given the next code when it is first used, and each 256 of them
+   * are a font of their own over the one program. */
+  GFNT_Blob * type1;  /* The program as a PFB; else NULL. */
+  uint32_t * codes;   /* A glyph's code and 256 for each font before its own,
+                         plus 1; 0 for none yet. */
+  uint32_t * drawn;   /* The glyphs in the order of their codes. */
+  uint32_t coded;
+  /* The dictionary and `ToUnicode` of each font after the first, whose are
+   * `refs[TYPE0]` and `refs[TOUNICODE]`. */
+  GPDF_Ref (*more)[2];
+  uint32_t more_count;
 };
+
+/* The codes of one simple font. */
+#define SIMPLE_CODES 256u
 
 static GSHSCENE_Result font_result(GFNT_Result result) {
   return result == GFNT_OK      ? GSHSCENE_OK
@@ -88,6 +103,10 @@ static void font_free(Gpdfw_Document * document, Gpdfw_Font * font) {
   gfnt_blob_destroy(font->blob);
   a->free_fn(a->ctx, font->data);
   a->free_fn(a->ctx, font->cids);
+  gfnt_blob_destroy(font->type1);
+  a->free_fn(a->ctx, font->codes);
+  a->free_fn(a->ctx, font->drawn);
+  a->free_fn(a->ctx, font->more);
   a->free_fn(a->ctx, font->glyphs);
   a->free_fn(a->ctx, font->pool);
   a->free_fn(a->ctx, font);
@@ -341,9 +360,10 @@ static GSHSCENE_Result examine(Gpdfw_Document * document, Gpdfw_Font * font) {
   if (result != GSHSCENE_OK) {
     return result;
   }
+  const bool type1 = gfnt_face_flavour(font->face) == GFNT_FLAVOUR_TYPE1;
   font->truetype =
       gfnt_face_has_table(font->face, GFNT_TAG('g', 'l', 'y', 'f'));
-  if (!font->truetype &&
+  if (!type1 && !font->truetype &&
       !gfnt_face_has_table(font->face, GFNT_TAG('C', 'F', 'F', ' '))) {
     return GSHSCENE_ERR_REFUSED;
   }
@@ -365,8 +385,20 @@ static GSHSCENE_Result examine(Gpdfw_Document * document, Gpdfw_Font * font) {
   /* A bare CFF has no tables to cut a subset from, and goes in whole: one met
    * in a PDF has been cut down already. */
   font->bare = gfnt_face_flavour(font->face) == GFNT_FLAVOUR_BARE_CFF;
-  font->whole = font->bare;
-  if (!font->bare) {
+  font->whole = font->bare || type1;
+  if (type1) {
+    result = font_result(gfnt_write_type1(font->face, GFNT_TYPE1_FORMAT_PFB,
+        NULL, a, &font->type1, &error));
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+    font->codes = a->calloc_fn(a->ctx, font->glyph_count, sizeof *font->codes);
+    font->drawn = a->calloc_fn(a->ctx, font->glyph_count, sizeof *font->drawn);
+    if (!font->codes || !font->drawn) {
+      return GSHSCENE_ERR_OOM;
+    }
+  }
+  else if (!font->bare) {
     /* A subset of nothing but `.notdef` says whether this can be subset. */
     GFNT_SubsetOptions options;
     GFNT_Blob * trial = NULL;
@@ -383,7 +415,7 @@ static GSHSCENE_Result examine(Gpdfw_Document * document, Gpdfw_Font * font) {
   }
 
   bool keyed = false;
-  if (!font->truetype &&
+  if (!type1 && !font->truetype &&
       gfnt_face_is_cid_keyed(font->face, &keyed, &error) != GFNT_OK) {
     return GSHSCENE_ERR_REFUSED;
   }
@@ -493,7 +525,10 @@ GPDF_Ref gpdfw_font_ref(const Gpdfw_Document * document, size_t index) {
   if (index & GPDFW_BLANK_FONT) {
     return document->blank->fonts[index & ~GPDFW_BLANK_FONT][0];
   }
-  return document->fonts[index]->refs[TYPE0];
+  const Gpdfw_Font * font =
+      document->fonts[index & ((1u << GPDFW_PART_SHIFT) - 1)];
+  const size_t part = index >> GPDFW_PART_SHIFT;
+  return part ? font->more[part - 1][0] : font->refs[TYPE0];
 }
 
 uint32_t gpdfw_font_glyphs(const Gpdfw_Font * font) {
@@ -501,7 +536,58 @@ uint32_t gpdfw_font_glyphs(const Gpdfw_Font * font) {
 }
 
 uint32_t gpdfw_font_code(const Gpdfw_Font * font, uint32_t glyph) {
+  if (font->type1) {
+    return (font->codes[glyph] - 1) % SIMPLE_CODES;
+  }
   return font->cids ? font->cids[glyph] : glyph;
+}
+
+uint32_t gpdfw_font_part(const Gpdfw_Font * font, uint32_t glyph) {
+  return font->type1 ? (font->codes[glyph] - 1) / SIMPLE_CODES : 0;
+}
+
+int gpdfw_font_digits(const Gpdfw_Font * font) {
+  return font->type1 ? 2 : 4;
+}
+
+static GSHSCENE_Result add_object(Gpdfw_Document * document, GPDF_Ref * ref) {
+  const GPDF_Object * none = NULL;
+  GSHSCENE_Result result =
+      gpdfw_result(gpdf_object_new_null(document->arena, &none));
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_doc_add(document->doc, none, ref));
+  }
+  return result;
+}
+
+/* Give a glyph of a Type 1 font its code, and a new font its two objects. */
+static GSHSCENE_Result assign(
+    Gpdfw_Document * document, Gpdfw_Font * font, uint32_t glyph) {
+  const GPDF_Allocator * a = document->allocator;
+  if (!font->type1 || font->codes[glyph]) {
+    return GSHSCENE_OK;
+  }
+  if (font->coded && !(font->coded % SIMPLE_CODES) &&
+      font->coded / SIMPLE_CODES > font->more_count) {
+    GPDF_Ref (*more)[2] = a->realloc_fn(
+        a->ctx, font->more, (font->more_count + 1) * sizeof *more);
+    if (!more) {
+      return GSHSCENE_ERR_OOM;
+    }
+    font->more = more;
+    GSHSCENE_Result result = add_object(document, &more[font->more_count][0]);
+    if (result == GSHSCENE_OK) {
+      result = add_object(document, &more[font->more_count][1]);
+    }
+    if (result != GSHSCENE_OK) {
+      return result;
+    }
+    font->more_count++;
+  }
+  font->drawn[font->coded] = glyph;
+  font->codes[glyph] = ++font->coded;
+  font->changed = true;
+  return GSHSCENE_OK;
 }
 
 /* Give a glyph its characters if it has none yet; whether it then has these. */
@@ -585,6 +671,10 @@ GSHSCENE_Result gpdfw_font_use(Gpdfw_Document * document, Gpdfw_Font * font,
     if (!font->glyphs[glyphs[i].id].used) {
       font->glyphs[glyphs[i].id].used = true;
       font->changed = true;
+    }
+    result = assign(document, font, glyphs[i].id);
+    if (result != GSHSCENE_OK) {
+      return result;
     }
   }
   if (!text) {
@@ -772,6 +862,37 @@ static GSHSCENE_Result set_stream(Gpdfw_Document * document, GPDF_Ref ref,
   return result;
 }
 
+/* PDF/A-1 asks a Type 1 subset, which a program from a PDF file often is, for
+ * the names of all its glyphs. */
+static GSHSCENE_Result char_set(Gpdfw_Document * document,
+    const Gpdfw_Font * font, const GPDF_Object ** out) {
+  Gpdfw_Buffer names = {0};
+  names.allocator = document->allocator;
+  names.limit = SIZE_MAX;
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (uint32_t glyph = 0; result == GSHSCENE_OK && glyph < font->glyph_count;
+       glyph++) {
+    char * name = NULL;
+    GFNT_Error error;
+    result = font_result(gfnt_face_glyph_name(
+        font->face, glyph, document->allocator, &name, NULL, &error));
+    if (result == GSHSCENE_OK && strcmp(name, ".notdef") != 0) {
+      gpdfw_text(&names, "/");
+      gpdfw_text(&names, name);
+    }
+    gfnt_glyph_name_free(document->allocator, name);
+  }
+  if (result == GSHSCENE_OK) {
+    result = names.failed;
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_string(
+        document->arena, (const char *)names.data, names.length, out));
+  }
+  gpdfw_free(&names);
+  return result;
+}
+
 static GSHSCENE_Result descriptor(Gpdfw_Document * document,
     const Gpdfw_Font * font, const GPDF_Object * name) {
   const GFNT_Head * head = NULL;
@@ -828,12 +949,19 @@ static GSHSCENE_Result descriptor(Gpdfw_Document * document,
   const GPDF_Object * with[11];
   memcpy(all, keys, sizeof keys);
   memcpy(with, values, sizeof values);
-  all[9] = font->truetype ? "FontFile2" : "FontFile3";
+  all[9] = font->type1 ? "FontFile"
+      : font->truetype ? "FontFile2" : "FontFile3";
   if (result == GSHSCENE_OK) {
     result = reference(document, font->refs[PROGRAM], &with[9]);
   }
   size_t entries = 10;
-  if (result == GSHSCENE_OK && gpdfw_part_one(document->conformance)) {
+  if (result == GSHSCENE_OK && font->type1 &&
+      gpdfw_part_one(document->conformance)) {
+    all[10] = "CharSet";
+    result = char_set(document, font, &with[10]);
+    entries = 11;
+  }
+  else if (result == GSHSCENE_OK && gpdfw_part_one(document->conformance)) {
     all[10] = "CIDSet";
     result = reference(document, font->refs[CIDSET], &with[10]);
     entries = 11;
@@ -1060,7 +1188,165 @@ static GSHSCENE_Result dictionaries(Gpdfw_Document * document,
   return result;
 }
 
+/* The PFB's three segments as the stream of `FontFile`, with their lengths. */
+static GSHSCENE_Result type1_program(
+    Gpdfw_Document * document, const Gpdfw_Font * font) {
+  const GPDF_Allocator * a = document->allocator;
+  const uint8_t * pfb = gfnt_blob_data(font->type1);
+  const size_t size = gfnt_blob_size(font->type1);
+  static const char * const keys[3] = {"Length1", "Length2", "Length3"};
+  size_t lengths[3] = {0, 0, 0};
+  uint8_t * bytes = a->malloc_fn(a->ctx, size ? size : 1);
+  if (!bytes) {
+    return GSHSCENE_ERR_OOM;
+  }
+  size_t at = 0;
+  size_t length = 0;
+  int part = 0;
+  /* Each segment is 0x80, its kind (1 text, 2 binary, 3 the end) and its
+   * length; adjoining segments of a kind are one part. */
+  while (size - at >= 6 && pfb[at] == 0x80 && pfb[at + 1] != 3) {
+    const size_t segment = (size_t)pfb[at + 2] | (size_t)pfb[at + 3] << 8 |
+        (size_t)pfb[at + 4] << 16 | (size_t)pfb[at + 5] << 24;
+    const bool binary = pfb[at + 1] == 2;
+    at += 6;
+    if (segment > size - at) {
+      break;
+    }
+    part = binary ? 1 : part ? 2 : 0;
+    memcpy(bytes + length, pfb + at, segment);
+    lengths[part] += segment;
+    length += segment;
+    at += segment;
+  }
+  const GPDF_Object * values[3] = {0};
+  GSHSCENE_Result result = GSHSCENE_OK;
+  for (int i = 0; result == GSHSCENE_OK && i < 3; i++) {
+    result = integer(document, (int64_t)lengths[i], &values[i]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = set_stream(
+        document, font->refs[PROGRAM], keys, values, 3, bytes, length);
+  }
+  a->free_fn(a->ctx, bytes);
+  return result;
+}
+
+/* The simple font of the codes from `first`, `count` of them. */
+static GSHSCENE_Result type1_font(Gpdfw_Document * document,
+    const Gpdfw_Font * font, const GPDF_Object * name, uint32_t first,
+    uint32_t count, GPDF_Ref ref, GPDF_Ref map_ref) {
+  const GPDF_Allocator * a = document->allocator;
+  const GPDF_Object * widths[SIMPLE_CODES];
+  const GPDF_Object * differences[SIMPLE_CODES + 1];
+  GFNT_PdfToUnicodeEntry entries[SIMPLE_CODES];
+  size_t mapped_count = 0;
+  GSHSCENE_Result result = integer(document, 0, &differences[0]);
+  for (uint32_t code = 0; result == GSHSCENE_OK && code < count; code++) {
+    const uint32_t glyph = font->drawn[first + code];
+    char * own = NULL;
+    GFNT_Error error;
+    result = scaled(document, font, own_advance(font, glyph), &widths[code]);
+    if (result == GSHSCENE_OK) {
+      result = font_result(gfnt_face_glyph_name(
+          font->face, glyph, a, &own, NULL, &error));
+    }
+    if (result == GSHSCENE_OK) {
+      result = gpdfw_name(document, own, &differences[code + 1]);
+    }
+    gfnt_glyph_name_free(a, own);
+    if (mapped(font, &font->glyphs[glyph])) {
+      entries[mapped_count].code = code;
+      entries[mapped_count].codepoints = font->pool + font->glyphs[glyph].start;
+      entries[mapped_count].count = font->glyphs[glyph].count;
+      mapped_count++;
+    }
+  }
+  static const char * const encoding_keys[2] = {"Type", "Differences"};
+  const GPDF_Object * encoding[2] = {0};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Encoding", &encoding[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_array(
+        document->arena, differences, count + 1, &encoding[1]));
+  }
+  static const char * const keys[9] = {"Type", "Subtype", "BaseFont",
+      "FirstChar", "LastChar", "Widths", "Encoding", "FontDescriptor",
+      "ToUnicode"};
+  const GPDF_Object * values[9] = {0};
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Font", &values[0]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_name(document, "Type1", &values[1]);
+  }
+  values[2] = name;
+  if (result == GSHSCENE_OK) {
+    result = integer(document, 0, &values[3]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = integer(document, (int64_t)count - 1, &values[4]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_result(gpdf_object_new_array(
+        document->arena, widths, count, &values[5]));
+  }
+  if (result == GSHSCENE_OK) {
+    result = gpdfw_dictionary(
+        document, encoding_keys, encoding, 2, &values[6]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = reference(document, font->refs[DESCRIPTOR], &values[7]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = reference(document, map_ref, &values[8]);
+  }
+  if (result == GSHSCENE_OK) {
+    result = set_dictionary(document, ref, keys, values, 9);
+  }
+  GFNT_Blob * map = NULL;
+  GFNT_Error error;
+  if (result == GSHSCENE_OK) {
+    result = font_result(gfnt_pdf_tounicode(
+        entries, mapped_count, 1, NULL, a, &map, &error));
+  }
+  if (result == GSHSCENE_OK) {
+    result = set_stream(document, map_ref, NULL, NULL, 0,
+        gfnt_blob_data(map), gfnt_blob_size(map));
+  }
+  gfnt_blob_destroy(map);
+  return result;
+}
+
+static GSHSCENE_Result type1_build(
+    Gpdfw_Document * document, const Gpdfw_Font * font) {
+  char name[72];
+  const GPDF_Object * base = NULL;
+  subset_name(document, font, name);
+  GSHSCENE_Result result = gpdfw_name(document, name, &base);
+  if (result == GSHSCENE_OK) {
+    result = type1_program(document, font);
+  }
+  if (result == GSHSCENE_OK) {
+    result = descriptor(document, font, base);
+  }
+  for (uint32_t first = 0; result == GSHSCENE_OK && first < font->coded;
+       first += SIMPLE_CODES) {
+    const uint32_t part = first / SIMPLE_CODES;
+    const uint32_t left = font->coded - first;
+    result = type1_font(document, font, base, first,
+        left < SIMPLE_CODES ? left : SIMPLE_CODES,
+        part ? font->more[part - 1][0] : font->refs[TYPE0],
+        part ? font->more[part - 1][1] : font->refs[TOUNICODE]);
+  }
+  return result;
+}
+
 static GSHSCENE_Result build(Gpdfw_Document * document, Gpdfw_Font * font) {
+  if (font->type1) {
+    return type1_build(document, font);
+  }
   const GPDF_Allocator * a = document->allocator;
   uint32_t * glyph_of_code =
       a->malloc_fn(a->ctx, 0x10000 * sizeof *glyph_of_code);

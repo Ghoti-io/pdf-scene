@@ -1823,7 +1823,7 @@
     "find": "      gshscene_resource_glyph_run(resource, &glyphs) != GSHSCENE_OK) {",
     "replace": "      gshscene_resource_glyph_run(resource, &glyphs) != GSHSCENE_OK ||\n      glyphs.source != GSHSCENE_GLYPHS_FROM_OUTLINES) {",
     "tests": [
-      "testRender"
+      "testWrite"
     ]
   },
   {
@@ -3526,7 +3526,7 @@
   {"id": "write-flatten-any-page", "file": "write/document.c", "find": "result = probe(writer, &request, &writer->config->picture);", "replace": "writer->config->picture = true;", "tests": ["testWrite"]},
   {"id": "write-flatten-not-recorded", "file": "write/document.c", "find": "writer->flattened[writer->flattened_count++] =\n", "replace": "writer->flattened[writer->flattened_count] =\n", "tests": ["testWrite"]},
   {"id": "write-flatten-page-not-named", "file": "write/document.c", "find": "why = writer->why;\n", "replace": "(void)writer->why;\n", "tests": ["testWrite"]},
-  {"id": "write-flatten-visible-text", "file": "write/sink.c", "find": "run->unseen ? \"3 Tr\\n\" : \"\", (unsigned)index);", "replace": "\"\", (unsigned)index);", "tests": ["testWrite"]},
+  {"id": "write-flatten-visible-text", "file": "write/sink.c", "find": "run->unseen ? \"BT\\n3 Tr\\n\" : \"BT\\n\"", "replace": "\"BT\\n\"", "tests": ["testWrite"]},
   {"id": "write-flatten-draws-over", "file": "write/sink.c", "find": "run->unseen = true;\n", "replace": "run->unseen = false;\n", "tests": ["testWrite"]},
   {"id": "write-flatten-figure-placeless", "file": "write/sink.c", "find": "if (result == GSHSCENE_OK && !written && tag) {", "replace": "if (result == GSHSCENE_OK && !written && !tag) {", "tests": ["testWrite"]},
   {"id": "write-flatten-picture-untagged", "file": "write/sink.c", "find": "result = mark_open(run, 0);\n  }\n  if (result == GSHSCENE_OK) {\n    gpdfw_text(content(run), \"q\\n\");\n    gpdfw_matrix", "replace": "result = GSHSCENE_OK;\n  }\n  if (result == GSHSCENE_OK) {\n    gpdfw_text(content(run), \"q\\n\");\n    gpdfw_matrix", "tests": ["testWrite"]},
@@ -3536,5 +3536,9 @@
   {"id": "write-flatten-alpha-unseen", "file": "write/pdfa.c", "find": "        number != 1.0) {", "replace": "        number < 0) {", "tests": ["testWrite"]},
   {"id": "extract-reads-images", "file": "render/render.c", "find": "in->unpainted = text || seen;", "replace": "in->unpainted = false;", "tests": ["testRender"]},
   {"id": "write-bare-cff-unseen", "file": "write/font.c", "find": "font->bare = gfnt_face_flavour(font->face) == GFNT_FLAVOUR_BARE_CFF;", "replace": "font->bare = false;", "tests": ["testWrite"]},
-  {"id": "write-bare-cff-widthless", "file": "write/font.c", "find": "return metrics.width / 65536.0;", "replace": "return 0;", "tests": ["testWrite"]}
+  {"id": "write-bare-cff-widthless", "file": "write/font.c", "find": "return metrics.width / 65536.0;", "replace": "return 0;", "tests": ["testWrite"]},
+  {"id": "write-type1-unseen", "file": "write/font.c", "find": "const bool type1 = gfnt_face_flavour(font->face) == GFNT_FLAVOUR_TYPE1;", "replace": "const bool type1 = false;", "tests": ["testWrite"]},
+  {"id": "write-type1-one-font", "file": "write/font.c", "find": "return font->type1 ? (font->codes[glyph] - 1) / SIMPLE_CODES : 0;", "replace": "return 0;", "tests": ["testWrite"]},
+  {"id": "write-type1-segments", "file": "write/font.c", "find": "part = binary ? 1 : part ? 2 : 0;", "replace": "part = 0;", "tests": ["testWrite"]},
+  {"id": "write-type1-charset", "file": "write/font.c", "find": "all[10] = \"CharSet\";", "replace": "all[10] = \"CharSett\";", "tests": ["testWrite"]}
 ]

@@ -197,14 +197,20 @@ GSHSCENE_Result gpdfw_add_page(Gpdfw_Document * document, double width,
     double height, const void * content, size_t length,
     const GPDF_Object * resources, bool transparency, int64_t struct_parents);
 
+/* A page's name for a font is its index, with the part above these bits. */
+#define GPDFW_PART_SHIFT 20
+
 /* The font of a face resource and its index among the document's; `*out` is
  * NULL for one that cannot be embedded, whose runs are drawn as paths. */
 GSHSCENE_Result gpdfw_font_find(Gpdfw_Document * document,
     const GSHSCENE_Resource * face, size_t * out_index, Gpdfw_Font ** out);
 GPDF_Ref gpdfw_font_ref(const Gpdfw_Document * document, size_t index);
 uint32_t gpdfw_font_glyphs(const Gpdfw_Font * font);
-/* The two-byte code that draws a glyph. */
+/* The code that draws a glyph, of gpdfw_font_digits() hex digits, in the
+ * font of gpdfw_font_part(): both for a glyph gpdfw_font_use() has had. */
 uint32_t gpdfw_font_code(const Gpdfw_Font * font, uint32_t glyph);
+uint32_t gpdfw_font_part(const Gpdfw_Font * font, uint32_t glyph);
+int gpdfw_font_digits(const Gpdfw_Font * font);
 /* Note that a run draws these glyphs for this text (NULL: unknown).  `*plain`
  * is false where the run must carry the text itself. */
 GSHSCENE_Result gpdfw_font_use(Gpdfw_Document * document, Gpdfw_Font * font,

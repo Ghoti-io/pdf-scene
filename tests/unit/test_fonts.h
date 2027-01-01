@@ -70,7 +70,8 @@ inline string box_program(int x, int y) {
 
 /* The glyphs are named `sq`, `b` and `c`; the program's own encoding puts
  * them at codes 65, 66 and 67. */
-inline string type1() {
+/* `more` glyphs follow the three, each drawing the first's box. */
+inline string type1(int more = 0) {
   const char * const names[] = {"sq", "b", "c"};
   string clear = "%!PS-AdobeFont-1.0\n12 dict begin\n/FontName /T def\n"
                  "/FontType 1 def\n/PaintType 0 def\n"
@@ -93,10 +94,13 @@ inline string type1() {
       "/ND {noaccess def} executeonly def\n"
       "/NP {noaccess put} executeonly def\n"
       "/password 5839 def\n/lenIV 4 def\n"
-      "2 index /CharStrings 4 dict dup begin\n";
+      "2 index /CharStrings " + std::to_string(4 + more) + " dict dup begin\n";
   secret += entry(".notdef", number(0) + number(500) + "\x0d\x0e");
   for (int i = 0; i < 3; i++) {
     secret += entry(names[i], box_program(BOXES[i][0], BOXES[i][1]));
+  }
+  for (int i = 0; i < more; i++) {
+    secret += entry("g" + std::to_string(i), box_program(BOXES[0][0], BOXES[0][1]));
   }
   secret += "end\nend\nreadonly put\nnoaccess put\n"
             "dup /FontName get exch definefont pop\n"

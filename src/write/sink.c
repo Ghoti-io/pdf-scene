@@ -2902,8 +2902,10 @@ static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
   bool plain = true;
   result = gpdfw_font_use(run->document, font, glyphs.glyphs,
       glyphs.glyph_count, known ? &text : NULL, &plain);
-  if (result == GSHSCENE_OK) {
-    result = set_add(run, &top(run)->fonts, (uint32_t)index);
+  for (size_t i = 0; result == GSHSCENE_OK && i < glyphs.glyph_count; i++) {
+    result = set_add(run, &top(run)->fonts,
+        (uint32_t)index |
+            gpdfw_font_part(font, glyphs.glyphs[i].id) << GPDFW_PART_SHIFT);
   }
   gpdfw_text(content(run), "q\n");
   if (result == GSHSCENE_OK && rgba[3] < 1.0) {
@@ -2922,16 +2924,23 @@ static GSHSCENE_Result fill_text(Gpdfw_Run * run, const GSHSCENE_Item * item,
     gpdfw_actual_text(content(run), &text);
   }
   char operand[24];
-  snprintf(operand, sizeof operand, "BT\n%s/F%u ",
-      run->unseen ? "3 Tr\n" : "", (unsigned)index);
-  gpdfw_text(content(run), operand);
-  gpdfw_number(content(run), glyphs.size, 6);
-  gpdfw_text(content(run), "Tf\n");
+  gpdfw_text(content(run), run->unseen ? "BT\n3 Tr\n" : "BT\n");
+  uint32_t selected = UINT32_MAX;
   for (size_t i = 0; i < glyphs.glyph_count; i++) {
+    const uint32_t part = gpdfw_font_part(font, glyphs.glyphs[i].id);
+    if (part != selected) {
+      selected = part;
+      snprintf(operand, sizeof operand, "/F%u ",
+          (unsigned)((uint32_t)index | part << GPDFW_PART_SHIFT));
+      gpdfw_text(content(run), operand);
+      gpdfw_number(content(run), glyphs.size, 6);
+      gpdfw_text(content(run), "Tf\n");
+    }
     gpdfw_text(content(run), "1 0 0 -1 ");
     gpdfw_number(content(run), glyphs.glyphs[i].x, 6);
     gpdfw_number(content(run), glyphs.glyphs[i].y, 6);
-    snprintf(operand, sizeof operand, "Tm <%04X> Tj\n",
+    snprintf(operand, sizeof operand, "Tm <%0*X> Tj\n",
+        gpdfw_font_digits(font),
         (unsigned)gpdfw_font_code(font, glyphs.glyphs[i].id));
     gpdfw_text(content(run), operand);
   }

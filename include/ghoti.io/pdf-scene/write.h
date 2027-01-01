@@ -42,8 +42,8 @@
  * report says so, unless the options give a fallback to draw them.
  *
  * Glyphs named by a font are written as text with a subset of the font, or with
- * the whole of it where the font is a bare CFF program, or as outlines under
- * invisible text where the font cannot be embedded.
+ * the whole of it where the font is a bare CFF or a Type 1 program, or as
+ * outlines under invisible text where the font cannot be embedded.
  */
 
 #ifndef GHOTI_IO_GPDFSCENE_WRITE_H
