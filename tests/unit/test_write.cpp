@@ -2039,6 +2039,44 @@ TEST(Write, AConicWrittenAsCubicsIsReported) {
   EXPECT_EQ(conics(s.list), 3u);
 }
 
+/* A quarter circle from (4, 4) to (30, 30), as an arc. */
+void quarter(GSHGEOM_Path * p) {
+  GSHGEOM_Arc_Kind kind = GSHGEOM_ARC_KIND_NOTHING;
+  gshgeom_path_move_to(p, P(4, 4));
+  EXPECT_EQ(gshgeom_path_arc_endpoint_to(
+                p, P(30, 30), 26, 26, 0, GSHGEOM_ANGLE_DEGREES, 0, 1, &kind),
+      GSHGEOM_OK);
+}
+
+TEST(Write, AnArcWrittenAsCubicsIsReported) {
+  Scene s;
+  s.fill(s.path(quarter), rgba(1, 0, 0));
+  s.stroke(s.path(quarter),
+      s.style([](GSHSCENE_Stroke_Style & st) { st.width = 2; }),
+      rgba(0, 1, 0));
+  s.clip(s.path(quarter));
+  s.unclip();
+  ASSERT_EQ(gshscene_list_close(s.list), GSHSCENE_OK);
+  EXPECT_EQ(conics(s.list), 3u);
+}
+
+/* PDF draws no square cap on a subpath of no length, so such a stroke is
+ * written as its outline, wherever in the path the subpath lies. */
+TEST(Write, ADotAfterAnArcIsStillDrawn) {
+  Scene s;
+  s.stroke(s.path([](GSHGEOM_Path * p) {
+    quarter(p);
+    gshgeom_path_move_to(p, P(80, 20));
+    gshgeom_path_line_to(p, P(80, 20));
+  }), s.style([](GSHSCENE_Stroke_Style & st) {
+    st.width = 10;
+    st.cap = GSHSCENE_STROKE_CAP_SQUARE;
+    st.degenerate = GSHSCENE_STROKE_DEGENERATE_DRAW;
+  }), rgba(0, 0, 1));
+  const string pdf = check("arc-dot", s, false);
+  EXPECT_FALSE(has(pdf, "\nS\n"));
+}
+
 TEST(Write, AGradientAStrokeAndOneThatCannotBeSaid) {
   Scene s;
   s.stroke(s.path([](GSHGEOM_Path * p) {

@@ -2423,8 +2423,8 @@
   {
     "id": "write-conic-unreported",
     "file": "write/sink.c",
-    "find": "            element.verb == GSHGEOM_VERB_ARC)) {",
-    "replace": "            element.verb == GSHGEOM_VERB_ARC) && !count) {",
+    "find": "element.verb == GSHGEOM_VERB_RATIONAL_CUBIC))) {",
+    "replace": "element.verb == GSHGEOM_VERB_RATIONAL_CUBIC) && !count)) {",
     "tests": [
       "testWrite"
     ]
@@ -3553,5 +3553,7 @@
   {"id": "originals-cmyk-under-pdfa", "file": "write/image.c", "find": "original->space != GPDFSCENE_ORIGINAL_RGB))) {", "replace": "original->space != GPDFSCENE_ORIGINAL_RGB && original->space == GPDFSCENE_ORIGINAL_GRAY))) {", "tests": ["testRender"]},
   {"id": "originals-opaque-masked", "file": "write/image.c", "find": "  /* A mask that hides nothing is none. */\n  if (*masked) {", "replace": "  if (*masked && gpdfw_part_one(document->conformance)) {", "tests": ["testRender", "testWrite"]},
   {"id": "originals-copy-unmasked", "file": "write/image.c", "find": "          *alpha_to++ = from[3];", "replace": "          *alpha_to++ = 255;", "tests": ["testRender", "testWrite"]},
-  {"id": "originals-copy-one-channel", "file": "write/image.c", "find": "          *to++ = from[c];", "replace": "          *to++ = from[0];", "tests": ["testRender", "testWrite"]}
+  {"id": "originals-copy-one-channel", "file": "write/image.c", "find": "          *to++ = from[c];", "replace": "          *to++ = from[0];", "tests": ["testRender", "testWrite"]},
+  {"id": "write-arc-unreported", "file": "write/sink.c", "find": "if (read == GSHGEOM_ERR_UNSUPPORTED ||", "replace": "if (read == GSHGEOM_ERR_OOM ||", "tests": ["testWrite"]},
+  {"id": "write-dot-after-arc", "file": "write/sink.c", "find": "expand = has_dot(run, path);", "replace": "expand = has_dot(run, path) && 0;", "tests": ["testWrite"]}
 ]

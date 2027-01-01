@@ -40,6 +40,7 @@
 #include <ghoti.io/color/color.h>
 #include <ghoti.io/shape-scene/filter.h>
 #include <ghoti.io/color/transform.h>
+#include <ghoti.io/shape-geometry/arc.h>
 #include <ghoti.io/shape-geometry/device.h>
 #include <ghoti.io/shape-geometry/stroke_curves.h>
 #include <ghoti.io/shape-scene/glyph.h>
@@ -3150,10 +3151,12 @@ static GSHSCENE_Result report_curves(Gpdfw_Run * run,
   const size_t elements = path ? gshgeom_path_element_count(path) : 0;
   for (size_t i = 0; i < elements; i++) {
     GSHGEOM_Element element;
-    if (gshgeom_path_element(path, i, &element) == GSHGEOM_OK &&
-        (element.verb == GSHGEOM_VERB_RATIONAL_QUADRATIC ||
-            element.verb == GSHGEOM_VERB_RATIONAL_CUBIC ||
-            element.verb == GSHGEOM_VERB_ARC)) {
+    /* An arc is not read as an element: it is refused as unsupported. */
+    const GSHGEOM_Result read = gshgeom_path_element(path, i, &element);
+    if (read == GSHGEOM_ERR_UNSUPPORTED ||
+        (read == GSHGEOM_OK &&
+            (element.verb == GSHGEOM_VERB_RATIONAL_QUADRATIC ||
+                element.verb == GSHGEOM_VERB_RATIONAL_CUBIC))) {
       return gshscene_job_report(run->job, GSHSCENE_ENTRY_APPROXIMATED,
           GSHSCENE_REASON_CURVE_AS_CUBIC, chain, count);
     }
@@ -3280,7 +3283,14 @@ static GSHSCENE_Result clip_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
 /* ---- Strokes ----------------------------------------------------------- */
 
 /* Whether a subpath that draws something never leaves its start. */
-static int has_dot(const GSHGEOM_Path * path) {
+static int has_dot(Gpdfw_Run * run, const GSHGEOM_Path * given) {
+  /* With its arcs as curves, every element can be read.  A path that cannot
+   * be lowered is expanded, which says why. */
+  GSHGEOM_Path * path = NULL;
+  if (gshgeom_path_lower_arcs(given, &run->sink->allocator, NULL, &path) !=
+      GSHGEOM_OK) {
+    return 1;
+  }
   size_t count = gshgeom_path_element_count(path);
   GSHGEOM_Point start = {0, 0, 0};
   int draws = 0;
@@ -3306,6 +3316,7 @@ static int has_dot(const GSHGEOM_Path * path) {
           element.curve.p[k].y != start.y;
     }
   }
+  gshgeom_path_destroy(path);
   return dot;
 }
 
@@ -3622,7 +3633,7 @@ static GSHSCENE_Result stroke_unit(Gpdfw_Run * run, const GSHSCENE_Item * item,
     expand = expand || shaded;
     if (!expand && style.degenerate == GSHSCENE_STROKE_DEGENERATE_DRAW &&
         (style.cap == GSHSCENE_STROKE_CAP_SQUARE || style.dash_count)) {
-      expand = has_dot(path);
+      expand = has_dot(run, path);
     }
     result = expand
         ? stroke_outline(run, item, path, &map, rgba,
